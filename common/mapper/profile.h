@@ -42,6 +42,7 @@ typedef struct {
     uint16_t screen_w, screen_h;   // 遊戲方向的像素尺寸，用來保持比例
     uint8_t joy_up, joy_left, joy_down, joy_right;   // 全為 0 = 不用搖桿
     uint16_t joy_x, joy_y, joy_r;  // joy_r：相對螢幕高度
+    uint16_t sprint_percent;       // 奔跑鈕在輪盤正上方多遠，占輪盤半徑的百分比；0 = 不用
     uint16_t look_x, look_y, look_w, look_h;         // 視角區域左上角和大小；w = 0 = 不用
     uint16_t sens_x, sens_y;       // 每個鼠標計數移動多少像素，256 = 1 像素
     uint8_t look_mode;             // LOOK_*

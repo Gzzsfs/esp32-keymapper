@@ -115,6 +115,40 @@ int main(void)
     S.keys[0] = 0x1A; step(40); assert(M.touch[0].down); S.keys[0] = 0; step(1); assert(!M.touch[0].down);
     S.keys[0] = 0x16; step(1); assert(M.touch[0].down && M.joy_px == 0 && M.joy_py == 0);
 
+    // 奔跑：預設關閉；開啟後 Shift + 前進把同一觸點拖到正上方
+    reset(); S.mods = 2; S.keys[0] = 0x1A; step(200); assert(joy_at(0, -1));
+    S.mods = 0; S.keys[0] = 0; step(1); assert(!downs());
+    P.sprint_percent = 280;
+    for (int n = 0; n < 500; n++) {
+        reset(); M.offset_seed = n * 7919u + 1;
+        S.mods = n & 1 ? 2 : 0x20; step(5); assert(!downs());      // 只按 Shift 不動
+        S.mods = 0; S.keys[0] = 0x1A; step(200); assert(joy_at(0, -1));
+        S.mods = n & 1 ? 2 : 0x20;
+        for (int i = 0; i < 100; i++) { step(1); assert(downs() == 1 && M.touch[0].down && M.touch[0].y > .72f - .14f * 2.8f - .004f); }
+        for (int i = 0; i < 500; i++) { step(1); assert(joy_at(0, -2.8f)); }
+        S.keys[1] = 0x07; step(100); assert(joy_at(.32f, -2.8f)); S.keys[1] = 0;
+        if (n % 3 == 0) {                                          // 放開 Shift：退回輪盤
+            S.mods = 0; step(120); assert(M.touch[0].down && joy_at(0, -1));
+            S.keys[0] = 0; step(1); assert(!downs());              // 走路時放開仍立即抬起
+            continue;
+        }
+        S.keys[0] = 0; touch_t last = M.touch[0]; int ms = 0, settled = 0;   // 奔跑中放開 W：回中心停一下才抬起
+        while (step(1), M.touch[0].down) {
+            last = M.touch[0]; settled = M.joy_px == 0 && M.joy_py == 0 ? settled + 1 : 0;
+            assert(++ms < 100);
+            if (n % 3 == 2 && ms == 40) break;
+        }
+        if (n % 3 == 1) { assert(settled >= 18 && hypotf((last.x - .18f) * 2400, (last.y - .72f) * 1080) < 3.2f); continue; }
+        S.mods = 0; S.keys[0] = 0x16; ms = 0;                      // 回程中又按方向鍵：同一觸點接著走，仍至少 90 ms
+        do { step(1); ms++; assert(M.touch[0].down); } while (hypotf(M.joy_px, M.joy_py - 1) > 1e-5f && ms < 200);
+        assert(ms >= 90 && ms <= 125);
+        S.keys[0] = 0; step(1); assert(!downs());
+    }
+    reset(); S.mods = 2; S.keys[0] = 0x1A; step(1); assert(M.joy_px == 0 && M.joy_py == 0); step(130); assert(joy_at(0, -2.8f));   // 一開始就奔跑
+    S.keys[0] = 0x16; step(250); assert(joy_at(0, 1)); S.keys[0] = 0x04; step(120); assert(joy_at(-1, 0));                     // 後退、橫移不奔跑
+    P.sprint_percent = 800; S.keys[0] = 0x1A; step(400); assert(M.touch[0].y >= 0 && M.touch[0].y < .02f);                    // 不出螢幕
+    P.sprint_percent = 0; S.mods = 0; S.keys[0] = 0;
+
     // 每次按下可有不同落點，同一次長按或轉向不重抽。
     reset();
     float first_x = 0, first_j = 0;

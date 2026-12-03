@@ -7,6 +7,9 @@
 #define JOY_TURN_MS    40       // 改向時每移動一個輪盤半徑的時間
 #define JOY_BOW_MIN    .06f     // 拖動軌跡的側向弧度（相對行程），左右方向隨機
 #define JOY_BOW_MAX    .12f
+#define JOY_RETURN_MS  60       // 奔跑中放開方向鍵，先拉回中心的時間
+#define JOY_CENTER_MS  20       // 回到中心後停多久再抬起（略多於 60fps 一幀），避免遊戲鎖定自動奔跑
+#define SPRINT_SIDE    .32f     // 斜跑時的側向偏移（輪盤半徑），奔跑鈕半徑約 .49
 #define JOY_WANDER_PX  5.f      // 推到底後的微動範圍半徑（設定畫面像素），0 = 關閉
 #define JOY_WANDER_R   .04f     // 微動範圍不超過輪盤半徑的這個比例
 #define JOY_WANDER_MIN_MS 70    // 每段微動的時間範圍
@@ -118,13 +121,19 @@ static uint32_t random_ms(mapper_t *m, uint32_t lo, uint32_t hi)
 // 推到底後的下一段微動。範圍是輪盤內側、與 (tx, ty) 相切的小圓，所以不會超出輪盤半徑。
 static void joy_wander_next(mapper_t *m, float tx, float ty, float radius, uint32_t now)
 {
-    float x, y, gx, gy;
+    float x, y, gx, gy, in = 1 - radius / hypotf(tx, ty);
     do {                                                  // 太近的點不要，避免看起來又停住
         disc_sample(m, &x, &y);
-        gx = tx * (1 - radius) + x * radius;
-        gy = ty * (1 - radius) + y * radius;
+        gx = tx * in + x * radius;
+        gy = ty * in + y * radius;
     } while (hypotf(gx - m->joy_px, gy - m->joy_py) < radius * .6f);
     joy_segment(m, gx, gy, 0, random_ms(m, JOY_WANDER_MIN_MS, JOY_WANDER_MAX_MS), now);
+}
+
+static float random_bow(mapper_t *m)
+{
+    float s = offset_sample(m), bow = JOY_BOW_MIN + fabsf(s) * (JOY_BOW_MAX - JOY_BOW_MIN);
+    return s < 0 ? -bow : bow;
 }
 
 static void step_joystick(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint32_t now)
@@ -132,41 +141,53 @@ static void step_joystick(mapper_t *m, const profile_t *p, const kmlink_state_t 
     float tx = mapper_code_down(in, p->joy_right) - mapper_code_down(in, p->joy_left);
     float ty = mapper_code_down(in, p->joy_down) - mapper_code_down(in, p->joy_up);
     touch_t *t = &m->touch[0];
-    if (tx == 0 && ty == 0) {
-        t->down = false;
-        m->joy_px = m->joy_py = 0;
-        return;
-    }
-    if (tx != 0 && ty != 0) { tx *= 0.7071f; ty *= 0.7071f; }
     float r = frac(p->joy_r) * p->screen_h;
+    bool idle = tx == 0 && ty == 0, returning = t->down && m->joy_tx == 0 && m->joy_ty == 0;
+    if (idle) {
+        // 在輪盤內直接抬起；在奔跑鈕附近抬起可能鎖定自動奔跑，所以先拉回中心
+        if (t->down && !returning && hypotf(m->joy_px, m->joy_py) > 1.001f) {
+            joy_segment(m, 0, 0, random_bow(m), JOY_RETURN_MS, now);
+            m->joy_tx = m->joy_ty = 0;
+        } else if (!returning || now - m->joy_seg_ms >= JOY_RETURN_MS + JOY_CENTER_MS) {
+            t->down = false;
+            m->joy_px = m->joy_py = 0;
+            return;
+        }
+    } else if (p->sprint_percent && ty < 0 && (in->mods & 0x22) && r > 0) {
+        // 左右 Shift + 前進：同一根手指拖到輪盤正上方的奔跑鈕
+        tx *= SPRINT_SIDE;
+        ty = -fmaxf(1, fminf(p->sprint_percent / 100.f, frac(p->joy_y) * p->screen_h / r));
+    } else if (tx != 0 && ty != 0) {
+        tx *= 0.7071f; ty *= 0.7071f;
+    }
     bool press = !t->down;
     if (press) {
         contact_offset(m, p, fminf(3.0f, r * .03f), &m->joy_dx, &m->joy_dy);
         m->joy_px = m->joy_py = 0;                        // 一定從中心按下
-        m->joy_push_end = now + random_ms(m, JOY_PUSH_MIN_MS, JOY_PUSH_MAX_MS);
     }
+    if (press || (returning && !idle)) m->joy_push_end = now + random_ms(m, JOY_PUSH_MIN_MS, JOY_PUSH_MAX_MS);
     if (press || tx != m->joy_tx || ty != m->joy_ty) {
         // 起步或改向：從目前位置沿弧線走到新方向。起步途中改向（如 W 後緊接 D）不會縮短推出時間
         uint32_t len = (uint32_t)(hypotf(tx - m->joy_px, ty - m->joy_py) * JOY_TURN_MS);
         int32_t rest = (int32_t)(m->joy_push_end - now);
-        if (rest > 0 && rest <= JOY_PUSH_MAX_MS && (press || (uint32_t)rest > len)) len = rest;
-        float s = offset_sample(m);
-        float bow = JOY_BOW_MIN + fabsf(s) * (JOY_BOW_MAX - JOY_BOW_MIN);
-        joy_segment(m, tx, ty, s < 0 ? -bow : bow, len, now);
+        if (rest > 0 && rest <= JOY_PUSH_MAX_MS && (uint32_t)rest > len) len = rest;
+        joy_segment(m, tx, ty, random_bow(m), len, now);
         m->joy_tx = tx; m->joy_ty = ty;
     }
     if (now - m->joy_seg_ms >= m->joy_seg_len) {
         m->joy_px = m->joy_gx; m->joy_py = m->joy_gy;
         // 按住不放：在目標附近持續緩動，讓遊戲一直收到移動事件
         float wander = r > 0 ? fminf(JOY_WANDER_PX / r, JOY_WANDER_R) : 0;
-        if (wander > 0) joy_wander_next(m, tx, ty, wander, now);
+        if (wander > 0 && !idle) joy_wander_next(m, tx, ty, wander, now);
     } else {
         float u = (now - m->joy_seg_ms) / (float)m->joy_seg_len, k = u * u * (3 - 2 * u);
         float ex = m->joy_gx - m->joy_fx, ey = m->joy_gy - m->joy_fy, side = 4 * k * (1 - k) * m->joy_bow;
         float x = m->joy_fx + k * ex - side * ey, y = m->joy_fy + k * ey + side * ex;
-        float len = fmaxf(1, hypotf(x, y));               // 弧線不超出輪盤
-        m->joy_px = x / len;
-        m->joy_py = y / len;
+        // 弧線不超出輪盤；進出奔跑鈕時以起終點較遠的一端為限
+        float limit = fmaxf(1, fmaxf(hypotf(m->joy_fx, m->joy_fy), hypotf(m->joy_gx, m->joy_gy)));
+        float over = fmaxf(1, hypotf(x, y) / limit);
+        m->joy_px = x / over;
+        m->joy_py = y / over;
     }
     t->down = true;
     t->x = clampf(frac(p->joy_x) + m->joy_dx + m->joy_px * r / p->screen_w, 0, 1);

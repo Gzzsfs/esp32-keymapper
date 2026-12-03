@@ -22,10 +22,14 @@ final class Profile {
     boolean joyOn = true, lookOn = true;
     int[] joyCodes = {0x1A, 0x04, 0x16, 0x07};                    // 上左下右 = WASD
     float joyX = .17f, joyY = .72f, joyR = .14f;                  // 半徑相對螢幕高度
+    boolean sprintOn = false;                                     // 輪盤正上方的奔跑鈕，Shift + 前進觸發
+    float sprintReach = 2.8f;                                     // 鈕心到輪盤中心的距離，相對輪盤半徑
     float lookX = .48f, lookY = .12f, lookW = .34f, lookH = .62f;
     float sensX = 1f, sensY = 1f;                                 // 每個鼠標計數移動的像素
     int lookMode = 0;                                             // 邊緣換手：0 單指 1 雙指接力 2 單指穩定
     final List<Node> nodes = new ArrayList<>();
+
+    float sprintY() { return Math.max(0, joyY - joyR * sprintReach); }
 
     static Profile defaults(String name) {
         Profile p = new Profile();
@@ -57,7 +61,7 @@ final class Profile {
         frac(o, joyX); frac(o, joyY); frac(o, joyR);
         frac(o, lookX); frac(o, lookY); frac(o, lookOn ? lookW : 0); frac(o, lookOn ? lookH : 0);
         u16(o, Math.round(sensX * 256)); u16(o, Math.round(sensY * 256));
-        u16(o, lookMode); u16(o, 0);
+        u16(o, lookMode); u16(o, sprintOn ? Math.round(sprintReach * 100) : 0);
         for (int i = 0; i < n; i++) {
             Node k = nodes.get(i);
             o.write(k.type); o.write(k.code);

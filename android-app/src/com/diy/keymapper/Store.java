@@ -52,7 +52,7 @@ final class Store {
         o.put("joyOn", p.joyOn).put("joyX", p.joyX).put("joyY", p.joyY).put("joyR", p.joyR);
         JSONArray jc = new JSONArray();
         for (int c : p.joyCodes) jc.put(c);
-        o.put("joyCodes", jc);
+        o.put("joyCodes", jc).put("sprintOn", p.sprintOn).put("sprintReach", p.sprintReach);
         o.put("lookOn", p.lookOn).put("lookX", p.lookX).put("lookY", p.lookY).put("lookW", p.lookW).put("lookH", p.lookH);
         o.put("sensX", p.sensX).put("sensY", p.sensY).put("lookMode", p.lookMode);
         JSONArray ns = new JSONArray();
@@ -67,6 +67,8 @@ final class Store {
         p.rotation = o.getInt("rotation"); p.screenW = o.getInt("w"); p.screenH = o.getInt("h"); p.toggleCode = o.getInt("toggle");
         p.joyOn = o.getBoolean("joyOn"); p.joyX = f(o, "joyX"); p.joyY = f(o, "joyY"); p.joyR = f(o, "joyR");
         for (int i = 0; i < 4; i++) p.joyCodes[i] = o.getJSONArray("joyCodes").getInt(i);
+        p.sprintOn = o.optBoolean("sprintOn", false);    // 舊存檔沒有這兩項
+        p.sprintReach = Math.max(1.1f, Math.min(8f, (float) o.optDouble("sprintReach", 2.8)));
         p.lookOn = o.getBoolean("lookOn"); p.lookX = f(o, "lookX"); p.lookY = f(o, "lookY"); p.lookW = f(o, "lookW"); p.lookH = f(o, "lookH");
         p.sensX = f(o, "sensX"); p.sensY = f(o, "sensY");
         p.lookMode = o.optInt("lookMode", 0);            // 舊存檔沒有這一項

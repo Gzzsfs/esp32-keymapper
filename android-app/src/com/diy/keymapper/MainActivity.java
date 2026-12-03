@@ -55,6 +55,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         start = button(root, "", this::toggleOverlay);
         TextView help = new TextView(this);
         help.setText("用法：選擇遊戲 → 啟動懸浮球 → 進入遊戲 → 點懸浮球編輯 → 保存。\n"
+                + "遊戲輪盤上方有奔跑鈕時：編輯中點搖桿，開啟 Shift 奔跑，再上下拖動奔跑鈕對準。\n"
                 + "啟動懸浮球並關閉編輯後，按住左 Alt 顯示遊戲游標，左鍵點擊或拖曳，放開 Alt 恢復視角。左 Alt 請勿另行綁定。\n"
                 + "遊戲中按 ` 鍵（Esc 下方）切換遊戲模式和普通鼠標。\n"
                 + "懸浮球會擋住它下面的觸控，請拖到沒有按鍵的位置。");

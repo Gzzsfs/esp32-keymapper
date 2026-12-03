@@ -339,6 +339,8 @@ public class OverlayService extends Service implements UsbLink.Listener {
         } else if (item == EditorView.JOYSTICK) {
             String[] names = {"上", "左", "下", "右"};
             for (int i = 0; i < 4; i++) { int k = i; keyField(names[i], p.joyCodes[i], c -> p.joyCodes[k] = c); }
+            panel.addView(button("Shift 奔跑：" + (p.sprintOn ? "開" : "關"), () -> { p.sprintOn = !p.sprintOn; select(item); }));
+            if (p.sprintOn) label("先把綠圈對準遊戲輪盤，再上下拖動奔跑鈕對準遊戲的奔跑圖示，然後按保存。按住 Shift 和前進鍵奔跑。");
             panel.addView(button("移除搖桿", () -> { p.joyOn = false; select(null); }));
         } else {
             slider("水平靈敏度", p.sensX, v -> p.sensX = v);
