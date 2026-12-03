@@ -68,6 +68,24 @@ void mapper_to_panel(uint8_t rot, float x, float y, float *px, float *py)
     }
 }
 
+// 每段接觸只取一次圓內偏移。單位為畫面像素，避免寬高比拉伸。
+static float offset_sample(mapper_t *m)
+{
+    m->offset_seed = m->offset_seed * 1664525u + 1013904223u;
+    return (m->offset_seed >> 8) / 8388608.0f - 1.0f;
+}
+
+static void contact_offset(mapper_t *m, const profile_t *p, float radius, float *dx, float *dy)
+{
+    float x, y;
+    do {
+        x = offset_sample(m);
+        y = offset_sample(m);
+    } while (x*x + y*y > 1);
+    *dx = x * radius / p->screen_w;
+    *dy = y * radius / p->screen_h;
+}
+
 static void step_joystick(mapper_t *m, const profile_t *p, const kmlink_state_t *in, float dt)
 {
     float tx = mapper_code_down(in, p->joy_right) - mapper_code_down(in, p->joy_left);
@@ -79,15 +97,17 @@ static void step_joystick(mapper_t *m, const profile_t *p, const kmlink_state_t 
         return;
     }
     if (tx != 0 && ty != 0) { tx *= 0.7071f; ty *= 0.7071f; }
-    if (t->down) {                                        // 第一幀按在中心，之後漸進推出
+    float r = frac(p->joy_r) * p->screen_h;
+    if (!t->down) {
+        contact_offset(m, p, fminf(3.0f, r * .03f), &m->joy_dx, &m->joy_dy);
+    } else {
         float ex = tx - m->joy_px, ey = ty - m->joy_py, dist = sqrtf(ex * ex + ey * ey), step = dt / JOY_MS;
         if (dist <= step) { m->joy_px = tx; m->joy_py = ty; }
         else { m->joy_px += ex / dist * step; m->joy_py += ey / dist * step; }
     }
     t->down = true;
-    float r = frac(p->joy_r) * p->screen_h;
-    t->x = clampf(frac(p->joy_x) + m->joy_px * r / p->screen_w, 0, 1);
-    t->y = clampf(frac(p->joy_y) + m->joy_py * r / p->screen_h, 0, 1);
+    t->x = clampf(frac(p->joy_x) + m->joy_dx + m->joy_px * r / p->screen_w, 0, 1);
+    t->y = clampf(frac(p->joy_y) + m->joy_dy + m->joy_py * r / p->screen_h, 0, 1);
 }
 
 // 換手後的起點：往移動方向的反側偏，讓下一段行程接近整個區域，而不是半個
@@ -216,8 +236,8 @@ static void step_nodes(mapper_t *m, const profile_t *p, const kmlink_state_t *in
                 bool release;
                 if (n->type == NODE_SWIPE) {
                     float k = clampf(age / (float)SWIPE_MS, 0, 1);
-                    t->x = frac(n->x) + (frac(n->x2) - frac(n->x)) * k;
-                    t->y = frac(n->y) + (frac(n->y2) - frac(n->y)) * k;
+                    t->x = frac(n->x) + (frac(n->x2) - frac(n->x)) * k + m->node[i].dx;
+                    t->y = frac(n->y) + (frac(n->y2) - frac(n->y)) * k + m->node[i].dy;
                     release = age > SWIPE_MS + 10;
                 } else if (n->type == NODE_TOGGLE && !is_wheel) {
                     if (down && !m->node[i].pressed) m->node[i].latched = false;
@@ -240,7 +260,14 @@ static void step_nodes(mapper_t *m, const profile_t *p, const kmlink_state_t *in
                     *slot = (int8_t)s;
                     m->node[i].start_ms = now;
                     m->node[i].latched = true;
-                    m->touch[s] = (touch_t){true, frac(n->x), frac(n->y)};
+                    float x = frac(n->x), y = frac(n->y), dx, dy;
+                    float x2 = n->type == NODE_SWIPE ? frac(n->x2) : x;
+                    float y2 = n->type == NODE_SWIPE ? frac(n->y2) : y;
+                    contact_offset(m, p, 5.0f, &dx, &dy);
+                    // 滑動鍵整段平移，起終點均留在畫面內。
+                    m->node[i].dx = clampf(dx, -fminf(x, x2), 1 - fmaxf(x, x2));
+                    m->node[i].dy = clampf(dy, -fminf(y, y2), 1 - fmaxf(y, y2));
+                    m->touch[s] = (touch_t){true, x + m->node[i].dx, y + m->node[i].dy};
                 }
             }
             m->node[i].pressed = down;

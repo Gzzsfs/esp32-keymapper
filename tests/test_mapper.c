@@ -34,6 +34,27 @@ int main(void)
     S.keys[1] = 0x07; step(60); assert(near(M.touch[0].x, .18f + .14f * .7071f * 1080 / 2400));
     S.keys[0] = S.keys[1] = 0; step(1); assert(!M.touch[0].down);
 
+    // 每次按下可有不同落點，同一次長按或轉向不重抽。
+    reset();
+    float first_x = 0, first_j = 0;
+    bool varied = false, joy_varied = false;
+    for (int i = 0; i < 128; ++i) {
+        S.buttons = 1; S.keys[0] = P.joy_up; step(1);
+        touch_t b = M.touch[2], j = M.touch[0];
+        assert(b.down && j.down);
+        assert(hypotf((b.x - P.nodes[0].x / 65535.f)*2400, (b.y - P.nodes[0].y / 65535.f)*1080) <= 5.01f);
+        assert(hypotf((j.x - P.joy_x / 65535.f)*2400, (j.y - P.joy_y / 65535.f)*1080) <= 3.01f);
+        if (!i) { first_x = b.x; first_j = j.x; }
+        varied |= b.x != first_x; joy_varied |= j.x != first_j;
+        step(60);
+        assert(M.touch[2].x == b.x && M.touch[2].y == b.y);
+        assert(M.touch[0].x == j.x && near(M.touch[0].y, j.y - .14f));
+        S.keys[0] = P.joy_right; step(65);
+        assert(M.touch[0].y == j.y && near(M.touch[0].x, j.x + .14f*1080/2400));
+        S.buttons = S.keys[0] = 0; step(30); assert(!downs());
+    }
+    assert(varied && joy_varied);
+
     // 視角：三種換手方式都不能丟位移；統計換手次數和最長停頓
     static const char *names[] = {"單指", "雙指接力", "單指穩定"};
     for (int speed = 1; speed <= 5; speed += 2) for (int mode = 0; mode < 3; mode++) for (int dir = -1; dir <= 1; dir += 2) {

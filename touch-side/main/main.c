@@ -264,6 +264,7 @@ void app_main(void)
     lock = xSemaphoreCreateMutex();
     assert(lock);
     mapper_init(&mapper);
+    mapper.offset_seed = (uint32_t)esp_timer_get_time();
     load_profile();
     usb_init();
     applink_start();

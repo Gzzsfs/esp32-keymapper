@@ -22,7 +22,8 @@ typedef struct {
     bool has_base, toggle_prev;
     uint8_t session;
     uint16_t base_x, base_y, base_wheel;
-    float joy_px, joy_py;
+    uint32_t offset_seed;
+    float joy_px, joy_py, joy_dx, joy_dy;
     float look_px, look_py, carry_x, carry_y;
     float look_vx, look_vy;                // 近期移動方向（約 50ms 平均）
     float look_fx, look_fy;                // 反應較快的速度（約 8ms），用來算接力提前量
@@ -30,7 +31,7 @@ typedef struct {
     bool look_lifting, look_rejoin, relay;
     uint8_t catchup_steps;                 // 剩餘幾步補完換手期間累積的位移
     uint8_t look_slot;                     // 目前負責視角的手指
-    struct { bool pressed, latched; int8_t slot; uint32_t start_ms; } node[PROFILE_MAX_NODES];
+    struct { bool pressed, latched; int8_t slot; uint32_t start_ms; float dx, dy; } node[PROFILE_MAX_NODES];
 } mapper_t;
 
 void mapper_init(mapper_t *m);
