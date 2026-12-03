@@ -14,6 +14,11 @@ static int downs(void) { int c = 0; for (int i = 0; i < MAPPER_SLOTS; i++) c += 
 static bool near(float a, float b) { return fabsf(a - b) < 0.003f; }
 static void reset(void) { mapper_init(&M); memset(&S, 0, sizeof S); step(2); }
 #define F(v) ((uint16_t)((v) * 65535))
+// 輪盤觸點是否在指定方向的末端附近（起步偏移 3 px + 微動範圍直徑 10 px）
+static bool joy_at(float ux, float uy)
+{
+    return hypotf((M.touch[0].x - .18f - ux * .14f * 1080 / 2400) * 2400, (M.touch[0].y - .72f - uy * .14f) * 1080) < 13.2f;
+}
 
 int main(void)
 {
@@ -30,9 +35,85 @@ int main(void)
     // 搖桿：先按在中心，再推到半徑處；斜向不超過半徑；鬆開即抬起
     reset(); S.keys[0] = 0x1A; step(1);
     assert(M.touch[0].down && near(M.touch[0].y, .72f));
-    step(60); assert(near(M.touch[0].y, .72f - .14f) && near(M.touch[0].x, .18f));
-    S.keys[1] = 0x07; step(60); assert(near(M.touch[0].x, .18f + .14f * .7071f * 1080 / 2400));
+    step(130); assert(joy_at(0, -1));
+    S.keys[1] = 0x07; step(60); assert(joy_at(.7071f, -.7071f));
     S.keys[0] = S.keys[1] = 0; step(1); assert(!M.touch[0].down);
+
+    // 按住不放：觸點持續微動、不跳動、不超出輪盤；轉向時從目前位置接續
+    static const uint8_t dirs[][2] = {{0x1A, 0}, {0x04, 0}, {0x16, 0}, {0x07, 0}, {0x1A, 0x07}, {0x16, 0x04}};
+    static const float dxy[][2] = {{0, -1}, {-1, 0}, {0, 1}, {1, 0}, {.7071f, -.7071f}, {-.7071f, .7071f}};
+    reset();
+    float still_worst = 0, peak_step = 0, deepest = 1, xmin = 9, xmax = -9;
+    for (int d = 0; d < 6; d++) {
+        S.keys[0] = dirs[d][0]; S.keys[1] = dirs[d][1];
+        touch_t a = M.touch[0];
+        for (int i = 0; i < 20000; i++) {
+            step(1);
+            touch_t c = M.touch[0];
+            assert(c.down);
+            float mv = hypotf((c.x - a.x) * 2400, (c.y - a.y) * 1080);
+            if (a.down) assert(mv < .14f * 1080 / 40 * 1.75f);    // 含轉向；平滑曲線峰值 1.5 倍，另加弧線
+            a = c;
+            if (i < 130) continue;                                // 起步最長 120 ms
+            assert(joy_at(dxy[d][0], dxy[d][1]));
+            float len = hypotf(M.joy_px, M.joy_py);
+            assert(len <= 1.0001f);
+            deepest = fminf(deepest, len);
+            peak_step = fmaxf(peak_step, mv);
+            if (!d) { xmin = fminf(xmin, M.joy_px); xmax = fmaxf(xmax, M.joy_px); }
+        }
+        // 統計最長多久移動不足 0.5 px
+        float bx = M.joy_px, by = M.joy_py; int still = 0;
+        for (int i = 0; i < 20000; i++) {
+            step(1);
+            if (hypotf(M.joy_px - bx, M.joy_py - by) * .14f * 1080 < .5f) still++;
+            else { still_worst = fmaxf(still_worst, still); still = 0; bx = M.joy_px; by = M.joy_py; }
+        }
+    }
+    printf("輪盤微動：最長 %.0f ms 移動不足 0.5 px，單步最大 %.2f px，最淺半徑 %.3f，W 左右 %.1f..%.1f px\n",
+           still_worst, peak_step, deepest, xmin * 151.2f, xmax * 151.2f);
+    assert(still_worst < 100 && deepest > .9f && xmin < 0 && xmax > 0);
+    S.keys[0] = S.keys[1] = 0; step(1); assert(!M.touch[0].down);
+    // 輪盤半徑為 0 也不能出錯
+    uint16_t jr = P.joy_r; P.joy_r = 0; S.keys[0] = 0x1A; step(500);
+    assert(M.touch[0].down && near(M.touch[0].x, .18f) && near(M.touch[0].y, .72f));
+    P.joy_r = jr; S.keys[0] = 0; step(1);
+
+    // 起步：從中心按下，弧線推出，每次 90..120 ms；四個方向都一樣
+    int tmin = 999, tmax = 0; float bmin = 9, bmax = 0, first_move = 0; bool left_bow = false, right_bow = false;
+    for (int n = 0; n < 4000; n++) {
+        int d = n % 6;
+        reset(); M.offset_seed = n * 7919u + 1;
+        S.keys[0] = dirs[d][0]; S.keys[1] = dirs[d][1]; step(1);
+        assert(M.touch[0].down && M.joy_px == 0 && M.joy_py == 0);
+        float prev = 0, bow = 0; int ms = 0;
+        while (1) {
+            step(1); ms++;
+            float along = M.joy_px * dxy[d][0] + M.joy_py * dxy[d][1], side = M.joy_px * dxy[d][1] - M.joy_py * dxy[d][0];
+            if (hypotf(M.joy_px - dxy[d][0], M.joy_py - dxy[d][1]) < 1e-5f) break;
+            assert(along >= prev - 1e-4f && ms < 130);            // 一路向前，不回頭
+            prev = along;
+            if (fabsf(side) > fabsf(bow)) bow = side;
+            if (ms == 8) first_move = fmaxf(first_move, along);
+        }
+        if (ms < tmin) tmin = ms;
+        if (ms > tmax) tmax = ms;
+        bmin = fminf(bmin, fabsf(bow)); bmax = fmaxf(bmax, fabsf(bow));
+        left_bow |= bow < 0; right_bow |= bow > 0;
+    }
+    printf("輪盤起步：%d..%d ms，側向弧度 %.3f..%.3f R，按下 8 ms 後最多移動 %.3f R\n", tmin, tmax, bmin, bmax, first_move);
+    assert(tmin == 90 && tmax == 120 && bmin > .05f && bmax < .125f && left_bow && right_bow);
+    // 起步途中改向：仍不早於 90 ms 到達；中途放開立即抬起，再按又從中心開始
+    for (int n = 0; n < 500; n++) {
+        reset(); M.offset_seed = n * 7919u + 1;
+        S.keys[0] = 0x1A; step(11); S.keys[1] = 0x07;
+        int ms = 10;                                              // 按下那一步算 0 ms
+        do { step(1); ms++; } while (ms < 200 && hypotf(M.joy_px - .7071f, M.joy_py + .7071f) > 1e-5f);
+        assert(ms >= 90 && ms <= 120);
+    }
+    S.keys[0] = S.keys[1] = 0; step(1); assert(!M.touch[0].down);
+    S.keys[0] = 0x1A; step(40); assert(M.touch[0].down); S.keys[0] = 0; step(1); assert(!M.touch[0].down);
+    S.keys[0] = 0x16; step(1); assert(M.touch[0].down && M.joy_px == 0 && M.joy_py == 0);
 
     // 每次按下可有不同落點，同一次長按或轉向不重抽。
     reset();
@@ -41,16 +122,17 @@ int main(void)
     for (int i = 0; i < 128; ++i) {
         S.buttons = 1; S.keys[0] = P.joy_up; step(1);
         touch_t b = M.touch[2], j = M.touch[0];
+        float jdx = M.joy_dx, jdy = M.joy_dy;
         assert(b.down && j.down);
         assert(hypotf((b.x - P.nodes[0].x / 65535.f)*2400, (b.y - P.nodes[0].y / 65535.f)*1080) <= 5.01f);
         assert(hypotf((j.x - P.joy_x / 65535.f)*2400, (j.y - P.joy_y / 65535.f)*1080) <= 3.01f);
         if (!i) { first_x = b.x; first_j = j.x; }
         varied |= b.x != first_x; joy_varied |= j.x != first_j;
-        step(60);
+        step(130);
         assert(M.touch[2].x == b.x && M.touch[2].y == b.y);
-        assert(M.touch[0].x == j.x && near(M.touch[0].y, j.y - .14f));
+        assert(joy_at(0, -1) && M.joy_dx == jdx && M.joy_dy == jdy);
         S.keys[0] = P.joy_right; step(65);
-        assert(M.touch[0].y == j.y && near(M.touch[0].x, j.x + .14f*1080/2400));
+        assert(joy_at(1, 0) && M.joy_dx == jdx && M.joy_dy == jdy);
         S.buttons = S.keys[0] = 0; step(30); assert(!downs());
     }
     assert(varied && joy_varied);

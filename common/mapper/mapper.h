@@ -24,6 +24,8 @@ typedef struct {
     uint16_t base_x, base_y, base_wheel;
     uint32_t offset_seed;
     float joy_px, joy_py, joy_dx, joy_dy;
+    float joy_tx, joy_ty, joy_fx, joy_fy, joy_gx, joy_gy, joy_bow;   // 目標方向、本段移動的起點、終點和弧度
+    uint32_t joy_seg_ms, joy_seg_len, joy_push_end;
     float look_px, look_py, carry_x, carry_y;
     float look_vx, look_vy;                // 近期移動方向（約 50ms 平均）
     float look_fx, look_fy;                // 反應較快的速度（約 8ms），用來算接力提前量

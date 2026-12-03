@@ -2,7 +2,15 @@
 #include <math.h>
 #include <string.h>
 
-#define JOY_MS         40       // 搖桿從中心推到底的時間
+#define JOY_PUSH_MIN_MS 90      // 從中心推到底的時間，每次按下在此範圍內隨機
+#define JOY_PUSH_MAX_MS 120
+#define JOY_TURN_MS    40       // 改向時每移動一個輪盤半徑的時間
+#define JOY_BOW_MIN    .06f     // 拖動軌跡的側向弧度（相對行程），左右方向隨機
+#define JOY_BOW_MAX    .12f
+#define JOY_WANDER_PX  5.f      // 推到底後的微動範圍半徑（設定畫面像素），0 = 關閉
+#define JOY_WANDER_R   .04f     // 微動範圍不超過輪盤半徑的這個比例
+#define JOY_WANDER_MIN_MS 70    // 每段微動的時間範圍
+#define JOY_WANDER_MAX_MS 160
 #define LOOK_IDLE_MS   300      // 鼠標停多久後抬起視角手指
 #define LOOK_LIFT_MS   12       // 到邊界後抬起多久再按下；太短遊戲可能看不到抬起
 #define LOOK_SETTLE_MS 4        // 按下後停多久才移動，避免按下和位移被併成一步而丟失
@@ -75,18 +83,51 @@ static float offset_sample(mapper_t *m)
     return (m->offset_seed >> 8) / 8388608.0f - 1.0f;
 }
 
+static void disc_sample(mapper_t *m, float *x, float *y)
+{
+    do {
+        *x = offset_sample(m);
+        *y = offset_sample(m);
+    } while (*x * *x + *y * *y > 1);
+}
+
 static void contact_offset(mapper_t *m, const profile_t *p, float radius, float *dx, float *dy)
 {
     float x, y;
-    do {
-        x = offset_sample(m);
-        y = offset_sample(m);
-    } while (x*x + y*y > 1);
+    disc_sample(m, &x, &y);
     *dx = x * radius / p->screen_w;
     *dy = y * radius / p->screen_h;
 }
 
-static void step_joystick(mapper_t *m, const profile_t *p, const kmlink_state_t *in, float dt)
+// 從目前位置開始一段移動。bow 為側向弧度（相對行程），0 = 直線。
+static void joy_segment(mapper_t *m, float gx, float gy, float bow, uint32_t len, uint32_t now)
+{
+    m->joy_fx = m->joy_px; m->joy_fy = m->joy_py;
+    m->joy_gx = gx; m->joy_gy = gy;
+    m->joy_bow = bow;
+    m->joy_seg_ms = now;
+    m->joy_seg_len = len ? len : 1;
+}
+
+static uint32_t random_ms(mapper_t *m, uint32_t lo, uint32_t hi)
+{
+    offset_sample(m);
+    return lo + (m->offset_seed >> 8) % (hi - lo + 1);
+}
+
+// 推到底後的下一段微動。範圍是輪盤內側、與 (tx, ty) 相切的小圓，所以不會超出輪盤半徑。
+static void joy_wander_next(mapper_t *m, float tx, float ty, float radius, uint32_t now)
+{
+    float x, y, gx, gy;
+    do {                                                  // 太近的點不要，避免看起來又停住
+        disc_sample(m, &x, &y);
+        gx = tx * (1 - radius) + x * radius;
+        gy = ty * (1 - radius) + y * radius;
+    } while (hypotf(gx - m->joy_px, gy - m->joy_py) < radius * .6f);
+    joy_segment(m, gx, gy, 0, random_ms(m, JOY_WANDER_MIN_MS, JOY_WANDER_MAX_MS), now);
+}
+
+static void step_joystick(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint32_t now)
 {
     float tx = mapper_code_down(in, p->joy_right) - mapper_code_down(in, p->joy_left);
     float ty = mapper_code_down(in, p->joy_down) - mapper_code_down(in, p->joy_up);
@@ -98,12 +139,34 @@ static void step_joystick(mapper_t *m, const profile_t *p, const kmlink_state_t 
     }
     if (tx != 0 && ty != 0) { tx *= 0.7071f; ty *= 0.7071f; }
     float r = frac(p->joy_r) * p->screen_h;
-    if (!t->down) {
+    bool press = !t->down;
+    if (press) {
         contact_offset(m, p, fminf(3.0f, r * .03f), &m->joy_dx, &m->joy_dy);
+        m->joy_px = m->joy_py = 0;                        // 一定從中心按下
+        m->joy_push_end = now + random_ms(m, JOY_PUSH_MIN_MS, JOY_PUSH_MAX_MS);
+    }
+    if (press || tx != m->joy_tx || ty != m->joy_ty) {
+        // 起步或改向：從目前位置沿弧線走到新方向。起步途中改向（如 W 後緊接 D）不會縮短推出時間
+        uint32_t len = (uint32_t)(hypotf(tx - m->joy_px, ty - m->joy_py) * JOY_TURN_MS);
+        int32_t rest = (int32_t)(m->joy_push_end - now);
+        if (rest > 0 && rest <= JOY_PUSH_MAX_MS && (press || (uint32_t)rest > len)) len = rest;
+        float s = offset_sample(m);
+        float bow = JOY_BOW_MIN + fabsf(s) * (JOY_BOW_MAX - JOY_BOW_MIN);
+        joy_segment(m, tx, ty, s < 0 ? -bow : bow, len, now);
+        m->joy_tx = tx; m->joy_ty = ty;
+    }
+    if (now - m->joy_seg_ms >= m->joy_seg_len) {
+        m->joy_px = m->joy_gx; m->joy_py = m->joy_gy;
+        // 按住不放：在目標附近持續緩動，讓遊戲一直收到移動事件
+        float wander = r > 0 ? fminf(JOY_WANDER_PX / r, JOY_WANDER_R) : 0;
+        if (wander > 0) joy_wander_next(m, tx, ty, wander, now);
     } else {
-        float ex = tx - m->joy_px, ey = ty - m->joy_py, dist = sqrtf(ex * ex + ey * ey), step = dt / JOY_MS;
-        if (dist <= step) { m->joy_px = tx; m->joy_py = ty; }
-        else { m->joy_px += ex / dist * step; m->joy_py += ey / dist * step; }
+        float u = (now - m->joy_seg_ms) / (float)m->joy_seg_len, k = u * u * (3 - 2 * u);
+        float ex = m->joy_gx - m->joy_fx, ey = m->joy_gy - m->joy_fy, side = 4 * k * (1 - k) * m->joy_bow;
+        float x = m->joy_fx + k * ex - side * ey, y = m->joy_fy + k * ey + side * ex;
+        float len = fmaxf(1, hypotf(x, y));               // 弧線不超出輪盤
+        m->joy_px = x / len;
+        m->joy_py = y / len;
     }
     t->down = true;
     t->x = clampf(frac(p->joy_x) + m->joy_dx + m->joy_px * r / p->screen_w, 0, 1);
@@ -277,7 +340,6 @@ static void step_nodes(mapper_t *m, const profile_t *p, const kmlink_state_t *in
 
 void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint32_t now)
 {
-    static const uint32_t dt = 1;
     if (!m->has_base || m->session != in->session) {       // S3-A 重啟過，重新取位移基準
         m->has_base = true;
         m->session = in->session;
@@ -334,7 +396,7 @@ void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint
     m->mouse_buttons = 0;
 
     if (m->look_lifting) m->touch[1].down = false;         // 上一步已送出邊界位置
-    step_joystick(m, p, in, dt);
+    step_joystick(m, p, in, now);
     if (m->cursor_active) {
         m->cursor_x = clampf(m->cursor_x + dx / (float)p->screen_w, 0, 1);
         m->cursor_y = clampf(m->cursor_y + dy / (float)p->screen_h, 0, 1);
