@@ -1,0 +1,97 @@
+#include "applink.h"
+#include <string.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+#include "profile.h"
+#include "tinyusb.h"
+
+static QueueHandle_t key_events;
+
+static void send_frame(uint8_t cmd, const uint8_t *data, uint16_t len)
+{
+    const uint8_t head[5] = {0xAB, 0xCD, cmd, len & 0xFF, len >> 8};
+    const uint8_t *parts[2] = {head, data};
+    const uint16_t lens[2] = {sizeof head, len};
+    TickType_t start = xTaskGetTickCount();
+    for (int i = 0; i < 2; i++) {
+        for (uint16_t off = 0; off < lens[i];) {
+            uint32_t n = tud_vendor_write(parts[i] + off, lens[i] - off);
+            off += n;
+            if (n) continue;
+            tud_vendor_write_flush();
+            if (!tud_mounted() || xTaskGetTickCount() - start > pdMS_TO_TICKS(200)) return;   // APP 沒在讀
+            vTaskDelay(1);
+        }
+    }
+    tud_vendor_write_flush();
+}
+
+static void handle(uint8_t cmd, const uint8_t *d, uint16_t len)
+{
+    static uint8_t buf[PROFILE_MAX_LEN];
+    switch (cmd) {
+    case APP_SET_PROFILE: {
+        uint8_t ok = app_on_set_profile(d, len);
+        send_frame(0x81, &ok, 1);
+        break;
+    }
+    case APP_GET_PROFILE:
+        send_frame(0x82, buf, app_on_get_profile(buf, sizeof buf));
+        break;
+    case APP_SET_EDIT:
+        if (len == 1) app_on_edit(d[0]);
+        break;
+    case APP_PING: {
+        const uint8_t r[2] = {APP_PROTOCOL_VERSION, app_on_flags()};
+        send_frame(0x84, r, sizeof r);
+        break;
+    }
+    case APP_SET_ROTATION:
+        if (len == 1 && d[0] <= 3) app_on_rotation(d[0]);
+        break;
+    }
+}
+
+static void app_task(void *arg)
+{
+    static uint8_t rx[5 + PROFILE_MAX_LEN];
+    uint16_t n = 0;
+    TickType_t last_rx = 0, last_cmd = 0;
+    while (true) {
+        uint8_t ev[2];
+        while (xQueueReceive(key_events, ev, 0)) if (tud_mounted()) send_frame(APP_KEY_EVENT, ev, 2);
+
+        TickType_t now = xTaskGetTickCount();
+        if (now - last_cmd > pdMS_TO_TICKS(3000)) app_on_edit(false);        // APP 關掉或當掉時恢復遊戲
+        if (n && now - last_rx > pdMS_TO_TICKS(200)) n = 0;                  // 丟棄不完整的幀
+
+        uint8_t b;
+        if (!tud_vendor_available()) { vTaskDelay(pdMS_TO_TICKS(2)); continue; }
+        while (tud_vendor_available() && tud_vendor_read(&b, 1) == 1) {
+            last_rx = now;
+            if ((n == 0 && b != 0xAB) || (n == 1 && b != 0xCD)) { n = b == 0xAB; rx[0] = b; continue; }
+            rx[n++] = b;
+            if (n < 5) continue;
+            uint16_t len = rx[3] | rx[4] << 8;
+            if (len > PROFILE_MAX_LEN) { n = 0; continue; }
+            if (n < 5 + len) continue;
+            last_cmd = now;
+            handle(rx[2], rx + 5, len);
+            n = 0;
+        }
+    }
+}
+
+void applink_start(void)
+{
+    key_events = xQueueCreate(32, 2);
+    assert(key_events);
+    xTaskCreatePinnedToCore(app_task, "app", 4096, NULL, 4, NULL, 0);
+}
+
+void applink_key_event(uint8_t code, bool down)
+{
+    const uint8_t ev[2] = {code, down};
+    xQueueSend(key_events, ev, 0);
+}

@@ -1,0 +1,43 @@
+// 鍵鼠 -> 觸點。算法參考 QtScrcpyCore 的 inputconvertgame（Apache-2.0）：
+// 搖桿漸進推出、視角到邊界後抬起並回到中心、停止移動一段時間後抬起。純 C，可在電腦上測試。
+#pragma once
+#include "kmlink.h"
+#include "profile.h"
+
+#define MAPPER_SLOTS 8             // 0 搖桿，1 視角，2..7 按鍵（雙指接力時 2 也給視角）
+
+typedef struct { bool down; float x, y; } touch_t;      // 遊戲方向比例 0..1
+
+typedef struct {
+    touch_t touch[MAPPER_SLOTS];
+    bool game_mode;                // false = 普通鼠標，由呼叫端送出 mouse_*
+    int32_t mouse_dx, mouse_dy, mouse_wheel;
+    uint8_t mouse_buttons;
+
+    // 以下為內部狀態
+    bool has_base, toggle_prev;
+    uint8_t session;
+    uint16_t base_x, base_y, base_wheel;
+    float joy_px, joy_py;
+    float look_px, look_py, carry_x, carry_y;
+    float look_vx, look_vy;                // 近期移動方向（約 50ms 平均）
+    float look_fx, look_fy;                // 反應較快的速度（約 8ms），用來算接力提前量
+    uint32_t look_last_ms, look_lift_ms, look_press_ms, relay_ms;
+    bool look_lifting, look_rejoin, relay;
+    uint8_t catchup_steps;                 // 剩餘幾步補完換手期間累積的位移
+    uint8_t look_slot;                     // 目前負責視角的手指
+    struct { bool pressed, latched; int8_t slot; uint32_t start_ms; } node[PROFILE_MAX_NODES];
+} mapper_t;
+
+void mapper_init(mapper_t *m);
+// 鬆開全部手指（斷線、換設定、進入編輯時呼叫）。不改變遊戲/鼠標模式。
+void mapper_release(mapper_t *m);
+// 約每 1ms 呼叫一次
+void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint32_t now_ms);
+
+// 某個代碼目前是否按下（滾輪除外）
+bool mapper_code_down(const kmlink_state_t *in, uint8_t code);
+// 普通模式時要送給手機的標準鍵盤報告（8 byte）。遊戲模式時全 0；切換鍵不送出。
+void mapper_keyboard(const mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint8_t out[8]);
+// 遊戲方向 -> 手機直屏方向（Android 觸控屏座標固定為直屏）
+void mapper_to_panel(uint8_t rotation, float x, float y, float *px, float *py);

@@ -1,0 +1,17 @@
+#!/bin/bash
+# 不用 Gradle，直接用 SDK 工具編譯。輸出 android-app/build/keymapper.apk
+set -eo pipefail
+cd "$(dirname "$0")"
+T="$(cd .. && pwd)/.tools/android"; BT=$T/bt/android-14; JAR=$T/platform/android-34/android.jar
+export JAVA_HOME=$T/jdk/Contents/Home PATH="$T/jdk/Contents/Home/bin:$PATH"
+KEY=../.tools/android/debug.keystore          # 換掉這個檔案後，手機上的舊版要先卸載才能安裝
+[ -f $KEY ] || keytool -genkeypair -keystore $KEY -storepass android -keypass android -alias key -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Debug" 2>/dev/null
+rm -rf build; mkdir -p build/gen build/classes
+$BT/aapt2 compile --dir res -o build/res.zip
+$BT/aapt2 link -I $JAR --manifest AndroidManifest.xml --java build/gen -o build/base.apk build/res.zip
+javac -nowarn -Xlint:-options -encoding UTF-8 -source 11 -target 11 -classpath $JAR -d build/classes $(find src build/gen -name '*.java')
+$BT/d8 --min-api 26 --lib $JAR --output build $(find build/classes -name '*.class')
+(cd build && zip -q base.apk classes.dex)
+$BT/zipalign -f 4 build/base.apk build/aligned.apk
+$BT/apksigner sign --ks $KEY --ks-pass pass:android --out build/keymapper.apk build/aligned.apk
+$BT/apksigner verify build/keymapper.apk && ls -lh build/keymapper.apk

@@ -1,0 +1,190 @@
+package com.diy.keymapper;
+
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.hardware.usb.*;
+import android.os.Handler;
+import android.os.Looper;
+import java.nio.ByteBuffer;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeoutException;
+
+/** 與 S3-B 的 USB 通道，協議見 touch-side/main/applink.h。回呼都在主執行緒。 */
+final class UsbLink {
+    static final int VID = 0x303A, PID = 0x4010;
+    static final int SET_PROFILE = 1, SET_EDIT = 3, PING = 4, SET_ROTATION = 5;
+    private static final String PERMISSION = "com.diy.keymapper.USB_PERMISSION";
+
+    interface Listener {
+        default void onStatus() {}
+        default void onKey(int code, boolean down) {}
+        default void onProfileResult(int result) {}
+    }
+
+    private static UsbLink instance;
+    private final Context ctx;
+    private final UsbManager usb;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService writer = Executors.newSingleThreadExecutor();
+    private final java.util.concurrent.CopyOnWriteArrayList<Listener> listeners = new java.util.concurrent.CopyOnWriteArrayList<>();
+    private volatile Session session;
+    private boolean asking;
+    private long lastReply;
+    int flags;
+
+    private static final class Session {
+        UsbDeviceConnection conn;
+        UsbInterface itf;
+        UsbEndpoint in, out;
+        volatile boolean closed;
+    }
+
+    static synchronized UsbLink get(Context c) {
+        if (instance == null) instance = new UsbLink(c.getApplicationContext());
+        return instance;
+    }
+
+    private UsbLink(Context c) {
+        ctx = c;
+        usb = (UsbManager) c.getSystemService(Context.USB_SERVICE);
+        IntentFilter f = new IntentFilter(PERMISSION);
+        f.addAction(UsbManager.ACTION_USB_DEVICE_DETACHED);
+        f.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
+        ctx.registerReceiver(new BroadcastReceiver() {
+            @Override public void onReceive(Context x, Intent i) {
+                if (PERMISSION.equals(i.getAction())) {
+                    asking = false;
+                    if (i.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) connect(false);
+                } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(i.getAction())) {
+                    if (find() == null) close();
+                } else connect(false);
+            }
+        }, f);
+    }
+
+    void add(Listener l) { listeners.add(l); }
+    void remove(Listener l) { listeners.remove(l); }
+    boolean connected() { return session != null; }
+    boolean replying() { return session != null && android.os.SystemClock.elapsedRealtime() - lastReply < 3500; }
+
+    private UsbDevice find() {
+        for (UsbDevice d : usb.getDeviceList().values()) if (d.getVendorId() == VID && d.getProductId() == PID) return d;
+        return null;
+    }
+
+    boolean present() { return find() != null; }
+
+    void connect(boolean askPermission) {
+        if (session != null) return;
+        UsbDevice d = find();
+        if (d == null) return;
+        if (!usb.hasPermission(d)) {
+            if (!askPermission || asking) return;
+            asking = true;
+            Intent i = new Intent(PERMISSION).setPackage(ctx.getPackageName());
+            int fl = android.os.Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0;
+            usb.requestPermission(d, PendingIntent.getBroadcast(ctx, 0, i, fl));
+            return;
+        }
+        Session s = new Session();
+        for (int i = 0; i < d.getInterfaceCount(); i++)
+            if (d.getInterface(i).getInterfaceClass() == UsbConstants.USB_CLASS_VENDOR_SPEC) s.itf = d.getInterface(i);
+        if (s.itf == null) return;
+        for (int i = 0; i < s.itf.getEndpointCount(); i++) {
+            UsbEndpoint e = s.itf.getEndpoint(i);
+            if (e.getDirection() == UsbConstants.USB_DIR_IN) s.in = e; else s.out = e;
+        }
+        s.conn = usb.openDevice(d);
+        if (s.conn == null || s.in == null || s.out == null) return;
+        if (!s.conn.claimInterface(s.itf, true)) { s.conn.close(); return; }
+        session = s;
+        new Thread(() -> readLoop(s), "usb-read").start();
+        send(PING);
+        status();
+    }
+
+    private void close() {
+        Session s = session;
+        session = null;
+        flags = 0;
+        if (s != null) s.closed = true;             // 讀取執行緒負責釋放
+        status();
+    }
+
+    private void status() { main.post(() -> { for (Listener l : listeners) l.onStatus(); }); }
+
+    void send(int cmd, byte... data) {
+        Session s = session;
+        if (s == null) return;
+        byte[] f = new byte[5 + data.length];
+        f[0] = (byte) 0xAB; f[1] = (byte) 0xCD; f[2] = (byte) cmd;
+        f[3] = (byte) data.length; f[4] = (byte) (data.length >> 8);
+        System.arraycopy(data, 0, f, 5, data.length);
+        writer.execute(() -> {
+            for (int off = 0; off < f.length && !s.closed; ) {
+                int n = s.conn.bulkTransfer(s.out, f, off, Math.min(64, f.length - off), 500);
+                if (n <= 0) return;                 // 沒有回覆時由介面提示使用者重試
+                off += n;
+            }
+        });
+    }
+
+    private void readLoop(Session s) {
+        UsbRequest req = new UsbRequest();
+        boolean ok = req.initialize(s.conn, s.in);
+        ByteBuffer buf = ByteBuffer.allocate(64);
+        byte[] f = new byte[5 + 1024];
+        int n = 0;
+        boolean queued = false;
+        while (ok && !s.closed) {
+            if (!queued) { buf.clear(); if (!req.queue(buf)) break; queued = true; }
+            try {
+                if (s.conn.requestWait(500) == null) break;
+            } catch (TimeoutException e) {
+                continue;                            // 請求仍在佇列中，不會丟資料
+            }
+            queued = false;
+            buf.flip();
+            while (buf.hasRemaining()) {
+                byte b = buf.get();
+                if (n == 0 && b != (byte) 0xAB) continue;
+                if (n == 1 && b != (byte) 0xCD) { n = 0; continue; }
+                f[n++] = b;
+                if (n < 5) continue;
+                int len = (f[3] & 0xFF) | (f[4] & 0xFF) << 8;
+                if (len > 1024) { n = 0; continue; }
+                if (n < 5 + len) continue;
+                byte[] d = java.util.Arrays.copyOfRange(f, 5, n);
+                int cmd = f[2] & 0xFF;
+                n = 0;
+                main.post(() -> handle(s, cmd, d));
+            }
+        }
+        s.closed = true;
+        if (queued) req.cancel();
+        req.close();
+        writer.execute(() -> { s.conn.releaseInterface(s.itf); s.conn.close(); });   // 等正在進行的寫入結束
+        main.post(() -> { if (session == s) close(); });
+    }
+
+    private void handle(Session s, int cmd, byte[] d) {
+        if (session != s) return;
+        lastReply = android.os.SystemClock.elapsedRealtime();
+        if (cmd == 0x84 && d.length >= 2) { flags = d[1] & 0xFF; for (Listener l : listeners) l.onStatus(); }
+        else if (cmd == 0x81 && d.length >= 1) for (Listener l : listeners) l.onProfileResult(d[0]);
+        else if (cmd == 0x90 && d.length >= 2) for (Listener l : listeners) l.onKey(d[0] & 0xFF, d[1] != 0);
+    }
+
+    String describe() {
+        if (!present()) return "未偵測到 S3-B（檢查 USB 線和 OTG 開關）";
+        if (!connected()) return "已偵測到 S3-B，等待 USB 授權";
+        if (!replying()) return "S3-B 已連接，等待回應";
+        if ((flags & 1) == 0) return "S3-B 正常，但沒收到 S3-A 的鍵鼠資料";
+        return "連線正常　鍵盤：" + ((flags & 2) != 0 ? "有" : "無") + "　鼠標：" + ((flags & 4) != 0 ? "有" : "無")
+                + "　" + ((flags & 8) != 0 ? "編輯中" : (flags & 16) != 0 ? "遊戲模式" : "普通鼠標模式");
+    }
+}

@@ -1,0 +1,32 @@
+#include "profile.h"
+
+static uint16_t u16(const uint8_t *p) { return p[0] | (p[1] << 8); }
+
+// [0]'K' [1]'M' [2]版本 [3]rotation [4]toggle [5]node_count [6..7]w [8..9]h [10..13]上左下右
+// [14]joy_x [16]joy_y [18]joy_r [20]look_x [22]look_y [24]look_w [26]look_h [28]sens_x [30]sens_y
+// [32]look_mode（未知值當 0） [33..35]保留，之後每個節點 10 byte：type code x y x2 y2
+bool profile_parse(const uint8_t *d, size_t len, profile_t *out)
+{
+    if (len < PROFILE_HEADER_LEN || d[0] != 'K' || d[1] != 'M' || d[2] != PROFILE_VERSION) return false;
+    uint8_t n = d[5];
+    if (d[3] > 3 || n > PROFILE_MAX_NODES || len != PROFILE_HEADER_LEN + (size_t)n * PROFILE_NODE_LEN) return false;
+    if (u16(&d[6]) == 0 || u16(&d[8]) == 0) return false;
+    for (int i = 0; i < n; i++) {
+        uint8_t type = d[PROFILE_HEADER_LEN + i * PROFILE_NODE_LEN];
+        if (type < NODE_HOLD || type > NODE_SWIPE) return false;
+    }
+
+    *out = (profile_t){
+        .rotation = d[3], .toggle_code = d[4], .node_count = n,
+        .screen_w = u16(&d[6]), .screen_h = u16(&d[8]),
+        .joy_up = d[10], .joy_left = d[11], .joy_down = d[12], .joy_right = d[13],
+        .joy_x = u16(&d[14]), .joy_y = u16(&d[16]), .joy_r = u16(&d[18]),
+        .look_x = u16(&d[20]), .look_y = u16(&d[22]), .look_w = u16(&d[24]), .look_h = u16(&d[26]),
+        .sens_x = u16(&d[28]), .sens_y = u16(&d[30]), .look_mode = d[32] <= LOOK_STEADY ? d[32] : LOOK_SINGLE,
+    };
+    for (int i = 0; i < n; i++) {
+        const uint8_t *p = &d[PROFILE_HEADER_LEN + i * PROFILE_NODE_LEN];
+        out->nodes[i] = (profile_node_t){p[0], p[1], u16(p + 2), u16(p + 4), u16(p + 6), u16(p + 8)};
+    }
+    return true;
+}

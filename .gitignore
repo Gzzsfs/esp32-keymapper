@@ -1,0 +1,15 @@
+.tools/
+build/
+managed_components/
+sdkconfig
+sdkconfig.old
+
+# Local backups, recordings and machine-specific files
+/backup/
+/captures/
+.DS_Store
+*.log
+*.jks
+*.keystore
+local.properties
+__pycache__/

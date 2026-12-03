@@ -1,0 +1,53 @@
+// 鍵位設定。APP 產生這個二進位格式，經 USB 寫入 S3-B 並存進 Flash。
+// 所有座標都是「遊戲畫面方向」的比例：0 = 左/上，65535 = 右/下。多 byte 欄位為小端序。
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define PROFILE_VERSION    1
+#define PROFILE_MAX_NODES  40
+#define PROFILE_HEADER_LEN 36
+#define PROFILE_NODE_LEN   10
+#define PROFILE_MAX_LEN    (PROFILE_HEADER_LEN + PROFILE_MAX_NODES * PROFILE_NODE_LEN)
+
+// 按鍵代碼：0x04..0xE7 = HID 鍵盤 usage（0xE0..0xE7 為左右 Ctrl/Shift/Alt/Win）
+enum {
+    CODE_NONE = 0,
+    CODE_MOUSE_LEFT = 0xF0, CODE_MOUSE_RIGHT, CODE_MOUSE_MIDDLE, CODE_MOUSE_BACK, CODE_MOUSE_FORWARD,
+    CODE_WHEEL_UP = 0xF5, CODE_WHEEL_DOWN = 0xF6,
+};
+
+enum {
+    NODE_HOLD = 1,      // 按住 = 手指按住
+    NODE_TOGGLE = 2,    // 按一下按住，再按一下鬆開（例如把「長按開鏡」變成切換）
+    NODE_SWIPE = 3,     // 按下時從 (x,y) 滑到 (x2,y2)
+};
+
+// 視角手指到達區域邊緣時怎麼換手
+enum {
+    LOOK_SINGLE = 0,    // 單指：抬起、在另一側重新按下
+    LOOK_RELAY = 1,     // 雙指接力：第二根手指先按下，再抬起第一根；部分遊戲不支援
+    LOOK_STEADY = 2,    // 單指，抬起和按下各停一幀以上，給會漏掉快速抬按的遊戲用
+};
+
+typedef struct {
+    uint8_t type, code;
+    uint16_t x, y, x2, y2;
+} profile_node_t;
+
+typedef struct {
+    uint8_t rotation;              // Android Surface.ROTATION_*：0/1/2/3
+    uint8_t toggle_code;           // 切換「遊戲模式 / 普通鼠標」
+    uint16_t screen_w, screen_h;   // 遊戲方向的像素尺寸，用來保持比例
+    uint8_t joy_up, joy_left, joy_down, joy_right;   // 全為 0 = 不用搖桿
+    uint16_t joy_x, joy_y, joy_r;  // joy_r：相對螢幕高度
+    uint16_t look_x, look_y, look_w, look_h;         // 視角區域左上角和大小；w = 0 = 不用
+    uint16_t sens_x, sens_y;       // 每個鼠標計數移動多少像素，256 = 1 像素
+    uint8_t look_mode;             // LOOK_*
+    uint8_t node_count;
+    profile_node_t nodes[PROFILE_MAX_NODES];
+} profile_t;
+
+// 格式不合法時回傳 false，*out 不會被修改
+bool profile_parse(const uint8_t *data, size_t len, profile_t *out);

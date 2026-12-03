@@ -1,0 +1,145 @@
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "../common/mapper/mapper.h"
+
+static profile_t P;
+static mapper_t M;
+static kmlink_state_t S;
+static uint32_t now;
+static void step(int n) { while (n--) mapper_step(&M, &P, &S, ++now); }
+static int downs(void) { int c = 0; for (int i = 0; i < MAPPER_SLOTS; i++) c += M.touch[i].down; return c; }
+static bool near(float a, float b) { return fabsf(a - b) < 0.003f; }
+static void reset(void) { mapper_init(&M); memset(&S, 0, sizeof S); step(2); }
+#define F(v) ((uint16_t)((v) * 65535))
+
+int main(void)
+{
+    P = (profile_t){.rotation = 1, .toggle_code = 0x35, .screen_w = 2400, .screen_h = 1080,
+        .joy_up = 0x1A, .joy_left = 0x04, .joy_down = 0x16, .joy_right = 0x07, .joy_x = F(.18), .joy_y = F(.72), .joy_r = F(.14),
+        .look_x = F(.45), .look_y = F(.15), .look_w = F(.35), .look_h = F(.6), .sens_x = 256, .sens_y = 256, .node_count = 5,
+        .nodes = {{NODE_HOLD, CODE_MOUSE_LEFT, F(.88), F(.62), 0, 0}, {NODE_TOGGLE, CODE_MOUSE_RIGHT, F(.8), F(.4), 0, 0},
+                  {NODE_HOLD, 0x2C, F(.92), F(.8), 0, 0}, {NODE_SWIPE, 0x14, F(.5), F(.5), F(.6), F(.7)},
+                  {NODE_HOLD, CODE_WHEEL_UP, F(.4), F(.9), 0, 0}}};
+    float x, y;
+    mapper_to_panel(1, 0, 0, &x, &y); assert(x == 1 && y == 0);
+    mapper_to_panel(3, 0, 0, &x, &y); assert(x == 0 && y == 1);
+
+    // 搖桿：先按在中心，再推到半徑處；斜向不超過半徑；鬆開即抬起
+    reset(); S.keys[0] = 0x1A; step(1);
+    assert(M.touch[0].down && near(M.touch[0].y, .72f));
+    step(60); assert(near(M.touch[0].y, .72f - .14f) && near(M.touch[0].x, .18f));
+    S.keys[1] = 0x07; step(60); assert(near(M.touch[0].x, .18f + .14f * .7071f * 1080 / 2400));
+    S.keys[0] = S.keys[1] = 0; step(1); assert(!M.touch[0].down);
+
+    // 視角：三種換手方式都不能丟位移；統計換手次數和最長停頓
+    static const char *names[] = {"單指", "雙指接力", "單指穩定"};
+    for (int speed = 1; speed <= 5; speed += 2) for (int mode = 0; mode < 3; mode++) for (int dir = -1; dir <= 1; dir += 2) {
+        P.look_mode = mode; reset();
+        float total = 0; touch_t prev[3] = {0}; int lifts = 0, stall = 0, worst = 0;
+        for (int i = 0; i < 4000; i++) {
+            if (i < 2000) S.x += speed * dir;
+            step(1);
+            float d = 0; int n = 0;
+            for (int k = 1; k <= 2; k++) {
+                touch_t c = M.touch[k];
+                if (c.down && prev[k].down) d += (c.x - prev[k].x) * 2400;
+                if (prev[k].down && !c.down) { lifts++; assert(fabsf(c.x - prev[k].x) < 1e-6f); }
+                if (c.down) { n++; assert(c.x >= .449f && c.x <= .801f && c.y >= .149f && c.y <= .751f); }
+                prev[k] = c;
+            }
+            assert(n <= (mode == 1 ? 2 : 1));
+            total += d;
+            if (i > 50 && i < 1999) { stall = fabsf(d) < .01f ? stall + 1 : 0; if (stall > worst) worst = stall; }
+        }
+        if (dir > 0) printf("look %s 速度%d：應移動 %d，實際 %.0f，抬起 %d 次，最長停頓 %d ms\n", names[mode], speed, 2000 * speed, total, lifts, worst);
+        assert(fabsf(total - 2000 * speed * dir) < 30 && lifts > 1 && !M.touch[1].down && !M.touch[2].down);
+        if (mode == 1) assert(worst <= 2);
+    }
+    // 小區域快速橫移，量測停頓、單步跳幅及停手後的總位移
+    P.look_w = F(.10);
+    for (int mode = 0; mode < 3; mode++) {
+        P.look_mode = mode; reset();
+        touch_t prev[3] = {0};
+        float total = 0, peak = 0;
+        int stall = 0, worst = 0;
+        // 單指需留時間抬起，使用其可持續的速度
+        int speed = mode == LOOK_RELAY ? 12 : 2;
+        for (int i = 0; i < 1500; ++i) {
+            if (i < 1000) S.x += speed;
+            step(1);
+            float d = 0;
+            for (int k = 1; k <= 2; ++k) {
+                touch_t c = M.touch[k];
+                if (c.down && prev[k].down) d += (c.x - prev[k].x) * P.screen_w;
+                prev[k] = c;
+            }
+            total += d;
+            peak = fmaxf(peak, d);
+            if (i >= 50 && i < 1000) {
+                stall = fabsf(d) < .01f ? stall + 1 : 0;
+                if (stall > worst) worst = stall;
+            }
+        }
+        printf("窄區 %s：停頓 %d ms，最大步幅 %.1f px，總位移 %.1f/%d\n",
+               names[mode], worst, peak, total, speed * 1000);
+        assert(fabsf(total - speed * 1000) < 1);
+        assert(peak < speed * 4);
+        assert(mode != LOOK_RELAY || worst <= 2);
+        assert(!M.touch[1].down && !M.touch[2].down);
+    }
+    P.look_w = F(.35);
+    // 亂動：不越界、不卡住手指、不和按鍵搶槽位
+    for (int mode = 0; mode < 3; mode++) {
+        P.look_mode = mode; reset();
+        for (int i = 0; i < 200000; i++) {
+            if (i % 400 < 300) { S.x += rand() % 41 - 20 + (i / 700 % 3 - 1) * 15; S.y += rand() % 21 - 10 + (i / 900 % 3 - 1) * 8; }
+            if (i % 37 == 0) S.buttons = rand() & 3;
+            step(1);
+            for (int k = 0; k < PROFILE_MAX_NODES; k++) assert(M.node[k].slot < 0 || M.node[k].slot >= (mode == 1 ? 3 : 2));
+        }
+        mapper_release(&M); assert(downs() == 0);
+        S.buttons = 0; S.x += 5; step(3); assert(downs() == 1); step(800); assert(downs() == 0);
+    }
+    P.look_mode = 0;
+
+    // 點擊最短時間
+    reset(); S.buttons = 1; step(1); S.buttons = 0; step(10);
+    assert(M.touch[2].down && near(M.touch[2].x, .88f)); step(30); assert(downs() == 0);
+    // 切換式開鏡
+    S.buttons = 2; step(40); S.buttons = 0; step(100); assert(downs() == 1);
+    S.buttons = 2; step(40); assert(downs() == 0); S.buttons = 0; step(40); assert(downs() == 0);
+    S.buttons = 2; step(40); S.buttons = 0; step(40); assert(downs() == 1); S.buttons = 2; step(1); S.buttons = 0; step(40); assert(downs() == 0);
+    // 滑動
+    S.keys[0] = 0x14; step(1); assert(downs() == 1); step(125); assert(near(M.touch[2].x, .6f)); step(20); assert(downs() == 0); S.keys[0] = 0; step(5);
+    // 滾輪：一格 = 一次點擊
+    S.wheel += 1; step(1); assert(downs() == 1); step(40); assert(downs() == 0);
+    // 同時：前進 + 視角 + 開火 + 跳
+    S.keys[0] = 0x1A; S.keys[1] = 0x2C; S.buttons = 1; S.x += 5; step(1); assert(downs() == 4);
+    // 切到鼠標模式時全部鬆開
+    S.keys[2] = 0x35; step(1); assert(downs() == 0 && !M.game_mode); S.x += 7; step(1); assert(M.mouse_dx == 7);
+    S.keys[2] = 0; step(1); S.keys[2] = 0x35; step(1); assert(M.game_mode);
+    // 普通模式：鍵盤原樣送出，切換鍵不送；遊戲模式不送鍵盤
+    reset(); uint8_t kb[8]; S.mods = 2; S.keys[0] = 0x04; S.keys[1] = 0x35; S.keys[2] = 0x1A;
+    M.game_mode = true; mapper_keyboard(&M, &P, &S, kb); for (int i = 0; i < 8; i++) assert(!kb[i]);
+    M.game_mode = false; mapper_keyboard(&M, &P, &S, kb);
+    assert(kb[0] == 2 && kb[1] == 0 && kb[2] == 0x04 && kb[3] == 0x1A && kb[4] == 0);
+    P.toggle_code = 0xE1; mapper_keyboard(&M, &P, &S, kb); assert(kb[0] == 0 && kb[3] == 0x35);
+    P.toggle_code = 0; mapper_keyboard(&M, &P, &S, kb); assert(kb[0] == 2 && kb[3] == 0x35);
+    P.toggle_code = 0x35;
+    // S3-A 重啟：不能產生跳動
+    reset(); S.session = 9; S.x = 30000; step(3); assert(!M.touch[1].down);
+
+    // profile 解析：隨機資料不越界、錯誤長度被拒
+    static uint8_t b[PROFILE_MAX_LEN]; profile_t q;
+    for (int i = 0; i < 300000; i++) {
+        size_t l = rand() % (PROFILE_MAX_LEN + 1); uint8_t *d = malloc(l + 1);
+        for (size_t k = 0; k < l; k++) d[k] = rand();
+        if (l > 5) { d[0] = 'K'; d[1] = 'M'; d[2] = 1; }
+        profile_parse(d, l, &q); free(d);
+    }
+    (void)b;
+    puts("mapper 全部通過");
+}

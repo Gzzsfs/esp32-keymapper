@@ -1,0 +1,84 @@
+package com.diy.keymapper;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+import java.util.ArrayList;
+import java.util.List;
+
+/** 所有遊戲的鍵位，存在 SharedPreferences。 */
+final class Store {
+    private static Store instance;
+    private final SharedPreferences prefs;
+    final List<Profile> profiles = new ArrayList<>();
+    int selected;
+
+    static synchronized Store get(Context c) {
+        if (instance == null) instance = new Store(c.getApplicationContext());
+        return instance;
+    }
+
+    private Store(Context c) {
+        prefs = c.getSharedPreferences("profiles", Context.MODE_PRIVATE);
+        try {
+            JSONArray a = new JSONArray(prefs.getString("list", "[]"));
+            for (int i = 0; i < a.length(); i++) profiles.add(fromJson(a.getJSONObject(i)));
+        } catch (JSONException e) {
+            android.util.Log.e("keymapper", "鍵位存檔損壞", e);
+            // 保留原始內容，避免下次保存時覆蓋掉
+            prefs.edit().putString("list_broken", prefs.getString("list", "")).apply();
+        }
+        if (profiles.isEmpty()) profiles.add(Profile.defaults("我的遊戲"));
+        selected = Math.max(0, Math.min(prefs.getInt("selected", 0), profiles.size() - 1));
+    }
+
+    Profile current() { return profiles.get(selected); }
+
+    void save() {
+        try {
+            JSONArray a = new JSONArray();
+            for (Profile p : profiles) a.put(toJson(p));
+            prefs.edit().putString("list", a.toString()).putInt("selected", selected).apply();
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    static JSONObject toJson(Profile p) throws JSONException {
+        JSONObject o = new JSONObject();
+        o.put("name", p.name).put("rotation", p.rotation).put("w", p.screenW).put("h", p.screenH).put("toggle", p.toggleCode);
+        o.put("joyOn", p.joyOn).put("joyX", p.joyX).put("joyY", p.joyY).put("joyR", p.joyR);
+        JSONArray jc = new JSONArray();
+        for (int c : p.joyCodes) jc.put(c);
+        o.put("joyCodes", jc);
+        o.put("lookOn", p.lookOn).put("lookX", p.lookX).put("lookY", p.lookY).put("lookW", p.lookW).put("lookH", p.lookH);
+        o.put("sensX", p.sensX).put("sensY", p.sensY).put("lookMode", p.lookMode);
+        JSONArray ns = new JSONArray();
+        for (Profile.Node n : p.nodes)
+            ns.put(new JSONObject().put("type", n.type).put("code", n.code).put("x", n.x).put("y", n.y).put("x2", n.x2).put("y2", n.y2));
+        return o.put("nodes", ns);
+    }
+
+    static Profile fromJson(JSONObject o) throws JSONException {
+        Profile p = new Profile();
+        p.name = o.getString("name");
+        p.rotation = o.getInt("rotation"); p.screenW = o.getInt("w"); p.screenH = o.getInt("h"); p.toggleCode = o.getInt("toggle");
+        p.joyOn = o.getBoolean("joyOn"); p.joyX = f(o, "joyX"); p.joyY = f(o, "joyY"); p.joyR = f(o, "joyR");
+        for (int i = 0; i < 4; i++) p.joyCodes[i] = o.getJSONArray("joyCodes").getInt(i);
+        p.lookOn = o.getBoolean("lookOn"); p.lookX = f(o, "lookX"); p.lookY = f(o, "lookY"); p.lookW = f(o, "lookW"); p.lookH = f(o, "lookH");
+        p.sensX = f(o, "sensX"); p.sensY = f(o, "sensY");
+        p.lookMode = o.optInt("lookMode", 0);            // 舊存檔沒有這一項
+        JSONArray ns = o.getJSONArray("nodes");
+        for (int i = 0; i < ns.length(); i++) {
+            JSONObject j = ns.getJSONObject(i);
+            Profile.Node n = new Profile.Node(j.getInt("type"), j.getInt("code"), f(j, "x"), f(j, "y"));
+            n.x2 = f(j, "x2"); n.y2 = f(j, "y2");
+            p.nodes.add(n);
+        }
+        return p;
+    }
+
+    private static float f(JSONObject o, String k) throws JSONException { return (float) o.getDouble(k); }
+}
