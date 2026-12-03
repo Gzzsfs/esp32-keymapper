@@ -1,8 +1,16 @@
+// 更換 VID/PID 時，APP 端要同步改這兩處，並與韌體一起更新，否則 APP 找不到 S3-B：
+//   android-app/res/xml/usb_devices.xml                  vendor-id / product-id（十進位）
+//   android-app/src/com/diy/keymapper/UsbLink.java       VID / PID 常量
 #include "usb.h"
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
+#include "esp_mac.h"
 #include "tinyusb.h"
 #include "class/hid/hid_device.h"
+
+#define USB_VID 0x303A          // Espressif
+#define USB_PID 0x4010          // 開發用，等專屬 PID 下來再換
 
 #define RID_TOUCH    1
 #define RID_MAXCOUNT 2
@@ -56,10 +64,11 @@ _Static_assert(sizeof(touch_report_t) + 1 <= CFG_TUD_HID_EP_BUFSIZE, "HID buffer
 static const tusb_desc_device_t device_desc = {
     .bLength = sizeof(tusb_desc_device_t), .bDescriptorType = TUSB_DESC_DEVICE, .bcdUSB = 0x0200,
     .bMaxPacketSize0 = CFG_TUD_ENDPOINT0_SIZE,
-    .idVendor = 0x303A, .idProduct = 0x4010, .bcdDevice = 0x0110,   // APP 用這組 VID/PID 找裝置
+    .idVendor = USB_VID, .idProduct = USB_PID, .bcdDevice = 0x0110,
     .iManufacturer = 1, .iProduct = 2, .iSerialNumber = 3, .bNumConfigurations = 1,
 };
-static const char *strings[] = {(const char[]){0x09, 0x04}, "DIY", "ESP32-S3 KeyMapper", "0001", "KeyMapper Config"};
+static char serial[13];         // 晶片 MAC，12 位大寫十六進位，usb_init 開頭填入
+static const char *strings[] = {(const char[]){0x09, 0x04}, "CHY Lab", "Input Bridge", serial, "Config"};
 
 #define CFG_LEN (TUD_CONFIG_DESC_LEN + 2 * TUD_HID_DESC_LEN + TUD_VENDOR_DESC_LEN)
 static const uint8_t config_desc[] = {
@@ -90,6 +99,11 @@ uint32_t usb_touch_reports(void) { return touch_reports; }
 
 void usb_init(void)
 {
+    // 必須在 TinyUSB 啟動前填好，手機列舉時才讀得到
+    uint8_t mac[6];
+    ESP_ERROR_CHECK(esp_efuse_mac_get_default(mac));
+    snprintf(serial, sizeof serial, "%02X%02X%02X%02X%02X%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+
     const tinyusb_config_t cfg = {
         .device_descriptor = &device_desc,
         .string_descriptor = strings,
