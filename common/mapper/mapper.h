@@ -14,6 +14,10 @@ typedef struct {
     int32_t mouse_dx, mouse_dy, mouse_wheel;
     uint8_t mouse_buttons;
 
+    bool cursor_enabled, cursor_active, suppress_left, cursor_gap, left_prev;
+    float cursor_x, cursor_y;
+    uint32_t cursor_change_ms, cursor_press_ms;
+
     // 以下為內部狀態
     bool has_base, toggle_prev;
     uint8_t session;

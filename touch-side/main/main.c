@@ -116,6 +116,28 @@ uint8_t app_on_flags(void)
            edit_mode << 3 | mapper.game_mode << 4 | (raw_len ? 32 : 0);
 }
 
+// 只有新版懸浮窗在線時才接管左 Alt。USB 傳輸在鎖外執行。
+static bool cursor_requested;
+static uint32_t cursor_request_ms;
+
+void app_cursor_enable(bool on)
+{
+    xSemaphoreTake(lock, portMAX_DELAY);
+    cursor_requested = on;
+    cursor_request_ms = now_ms();
+    xSemaphoreGive(lock);
+}
+
+void app_cursor_state(uint8_t out[5])
+{
+    xSemaphoreTake(lock, portMAX_DELAY);
+    uint16_t x = mapper.cursor_x * 65535 + .5f, y = mapper.cursor_y * 65535 + .5f;
+    out[0] = mapper.cursor_active ? (mapper.touch[1].down ? 3 : 1) : 0;
+    out[1] = x; out[2] = x >> 8;
+    out[3] = y; out[4] = y >> 8;
+    xSemaphoreGive(lock);
+}
+
 // ---------------------------------------------------------------- 接收
 
 static void rx_task(void *arg)
@@ -196,6 +218,7 @@ static void map_task(void *arg)
         bool up = get_input(&in, now);
 
         xSemaphoreTake(lock, portMAX_DELAY);
+        mapper.cursor_enabled = cursor_requested && now_ms() - cursor_request_ms < 3000 && raw_len && !edit_mode;
         if (up != link_up) {
             ESP_LOGI(TAG, "鍵鼠輸入%s", up ? "已連線" : "斷線，鬆開所有按鍵");
             link_up = up;

@@ -9,6 +9,8 @@ enum {
     APP_SET_EDIT    = 0x03,    // [0/1] 編輯模式：停止觸控，鼠標當普通鼠標，並回報按鍵
     APP_PING        = 0x04,    // 回覆 84 [協議版本, 旗標]；編輯模式需每秒 ping，否則 3 秒後自動退出
     APP_SET_ROTATION = 0x05,   // [0..3] 螢幕方向改變時由 APP 通知
+    APP_CURSOR_ENABLE = 0x06, // 懸浮窗每秒續期，0 關閉
+    APP_CURSOR = 0x91,        // flags (顯示、按下), x/y 各 16 位小端，遊戲方向
     APP_KEY_EVENT   = 0x90,    // S3-B -> APP：[代碼, 1=按下 0=鬆開]
 };
 #define APP_PROTOCOL_VERSION 1
@@ -21,5 +23,7 @@ void app_on_edit(bool on);
 void app_on_rotation(uint8_t rotation);
 uint8_t app_on_flags(void);
 
+void app_cursor_enable(bool on);
+void app_cursor_state(uint8_t out[5]);
 void applink_start(void);
 void applink_key_event(uint8_t code, bool down);    // 可從其他任務呼叫

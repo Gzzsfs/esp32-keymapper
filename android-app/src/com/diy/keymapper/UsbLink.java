@@ -16,10 +16,11 @@ import java.util.concurrent.TimeoutException;
 /** 與 S3-B 的 USB 通道，協議見 touch-side/main/applink.h。回呼都在主執行緒。 */
 final class UsbLink {
     static final int VID = 0x303A, PID = 0x4010;
-    static final int SET_PROFILE = 1, SET_EDIT = 3, PING = 4, SET_ROTATION = 5;
+    static final int SET_PROFILE = 1, SET_EDIT = 3, PING = 4, SET_ROTATION = 5, CURSOR_ENABLE = 6;
     private static final String PERMISSION = "com.diy.keymapper.USB_PERMISSION";
 
     interface Listener {
+        default void onCursor(int flags, int x, int y) {}
         default void onStatus() {}
         default void onKey(int code, boolean down) {}
         default void onProfileResult(int result) {}
@@ -176,6 +177,11 @@ final class UsbLink {
         lastReply = android.os.SystemClock.elapsedRealtime();
         if (cmd == 0x84 && d.length >= 2) { flags = d[1] & 0xFF; for (Listener l : listeners) l.onStatus(); }
         else if (cmd == 0x81 && d.length >= 1) for (Listener l : listeners) l.onProfileResult(d[0]);
+        else if (cmd == 0x91 && d.length == 5) {
+            int x = (d[1] & 255) | ((d[2] & 255) << 8);
+            int y = (d[3] & 255) | ((d[4] & 255) << 8);
+            for (Listener l : listeners) l.onCursor(d[0], x, y);
+        }
         else if (cmd == 0x90 && d.length >= 2) for (Listener l : listeners) l.onKey(d[0] & 0xFF, d[1] != 0);
     }
 

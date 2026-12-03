@@ -29,6 +29,47 @@ public class OverlayService extends Service implements UsbLink.Listener {
     private UsbLink usb;
     private Store store;
     private TextView bubble;
+    private GameCursor cursor;
+    private final Runnable expireCursor = this::hideCursor;
+
+    private void hideCursor() {
+        h.removeCallbacks(expireCursor);
+        if (cursor == null) return;
+        wm.removeView(cursor);
+        cursor = null;
+        if (editor == null) bubble.setVisibility(View.VISIBLE);
+    }
+
+    @Override public void onCursor(int flags, int x, int y) {
+        if ((flags & 1) == 0 || editor != null) { hideCursor(); return; }
+        boolean first = cursor == null;
+        if (first) {
+            cursor = new GameCursor(this);
+            bubble.setVisibility(View.GONE);
+        }
+        int size = Math.round(28 * dp);
+        WindowManager.LayoutParams lp = first ? params(size, size)
+                : (WindowManager.LayoutParams) cursor.getLayoutParams();
+        lp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        lp.alpha = .75f;
+        Point screen = new Point();
+        display.getRealSize(screen);
+        // 箭頭尖端對準觸點，靠近右下邊緣時翻轉，保持整支箭頭可見。
+        int px = Math.round(x / 65535f * (screen.x - 1));
+        int py = Math.round(y / 65535f * (screen.y - 1));
+        boolean flipX = px + size >= screen.x, flipY = py + size >= screen.y;
+        int tip = Math.round(size * 2f / 28);
+        lp.x = px - (flipX ? size - tip : tip);
+        lp.y = py - (flipY ? size - tip : tip);
+        cursor.setScaleX(flipX ? -1 : 1);
+        cursor.setScaleY(flipY ? -1 : 1);
+        cursor.setPressed((flags & 2) != 0);
+        cursor.invalidate();
+        if (first) wm.addView(cursor, lp);
+        else wm.updateViewLayout(cursor, lp);
+        h.removeCallbacks(expireCursor);
+        h.postDelayed(expireCursor, 1000);
+    }
     private FrameLayout editor;
     private EditorView canvas;
     private LinearLayout panel;
@@ -46,6 +87,8 @@ public class OverlayService extends Service implements UsbLink.Listener {
         @Override public void run() {
             usb.connect(false);
             usb.send(UsbLink.PING);
+            sendRotation();
+            usb.send(UsbLink.CURSOR_ENABLE, (byte) (editor == null ? 1 : 0));
             if (editor != null) usb.send(UsbLink.SET_EDIT, (byte) 1);
             h.postDelayed(this, 1000);
         }
@@ -100,6 +143,8 @@ public class OverlayService extends Service implements UsbLink.Listener {
     }
 
     @Override public void onDestroy() {
+        hideCursor();
+        usb.send(UsbLink.CURSOR_ENABLE, (byte) 0);
         closeEditor();
         usb.send(UsbLink.SET_ROTATION, (byte) store.current().rotation);   // 之後沒人通知方向，恢復成保存時的方向
         h.removeCallbacksAndMessages(null);
@@ -154,6 +199,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
 
     private void openEditor() {
         if (editor != null) return;
+        hideCursor();
         Profile p = store.current();
         display.getRealSize(editSize);
         boolean narrow = editSize.x < 620 * dp;
@@ -383,7 +429,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
         return b;
     }
 
-    @Override public void onStatus() { if (editor != null) status.setText(usb.describe()); }
+    @Override public void onStatus() { if (!usb.connected()) hideCursor(); if (editor != null) status.setText(usb.describe()); }
 
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
 }

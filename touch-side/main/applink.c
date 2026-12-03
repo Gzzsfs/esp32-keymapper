@@ -31,6 +31,9 @@ static void handle(uint8_t cmd, const uint8_t *d, uint16_t len)
 {
     static uint8_t buf[PROFILE_MAX_LEN];
     switch (cmd) {
+    case APP_CURSOR_ENABLE:
+        if (len == 1) app_cursor_enable(d[0] != 0);
+        break;
     case APP_SET_PROFILE: {
         uint8_t ok = app_on_set_profile(d, len);
         send_frame(0x81, &ok, 1);
@@ -57,12 +60,25 @@ static void app_task(void *arg)
 {
     static uint8_t rx[5 + PROFILE_MAX_LEN];
     uint16_t n = 0;
-    TickType_t last_rx = 0, last_cmd = 0;
+    TickType_t last_rx = 0, last_cmd = 0, sampled = 0, sent = 0;
+    uint8_t prev[5] = {0};
     while (true) {
         uint8_t ev[2];
         while (xQueueReceive(key_events, ev, 0)) if (tud_mounted()) send_frame(APP_KEY_EVENT, ev, 2);
 
         TickType_t now = xTaskGetTickCount();
+        // 只送最新位置，避免 USB 壅塞時排隊播放過期軌跡。
+        if (now - sampled >= pdMS_TO_TICKS(8)) {
+            sampled = now;
+            uint8_t cur[5];
+            app_cursor_state(cur);
+            if (tud_mounted() && (cur[0] || prev[0]) &&
+                (memcmp(cur, prev, sizeof cur) || now - sent >= pdMS_TO_TICKS(250))) {
+                send_frame(APP_CURSOR, cur, sizeof cur);
+                memcpy(prev, cur, sizeof cur);
+                sent = now;
+            }
+        }
         if (now - last_cmd > pdMS_TO_TICKS(3000)) app_on_edit(false);        // APP 關掉或當掉時恢復遊戲
         if (n && now - last_rx > pdMS_TO_TICKS(200)) n = 0;                  // 丟棄不完整的幀
 

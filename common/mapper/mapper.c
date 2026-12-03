@@ -22,21 +22,30 @@ static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ?
 void mapper_init(mapper_t *m)
 {
     memset(m, 0, sizeof *m);
+    m->cursor_x = m->cursor_y = .5f;
     m->game_mode = true;
     mapper_release(m);
 }
+
+static void reset_look(mapper_t *m);
 
 void mapper_release(mapper_t *m)
 {
     memset(m->touch, 0, sizeof m->touch);
     memset(m->node, 0, sizeof m->node);
     for (int i = 0; i < PROFILE_MAX_NODES; i++) m->node[i].slot = -1;
+    m->cursor_active = m->suppress_left = m->cursor_gap = m->left_prev = false;
+    reset_look(m);
+    m->joy_px = m->joy_py = 0;
+}
+
+static void reset_look(mapper_t *m)
+{
     m->look_lifting = m->look_rejoin = m->relay = false;
     m->catchup_steps = 0;
     m->look_slot = 1;
     m->look_vx = m->look_vy = m->look_fx = m->look_fy = 0;
     m->carry_x = m->carry_y = 0;
-    m->joy_px = m->joy_py = 0;
 }
 
 bool mapper_code_down(const kmlink_state_t *in, uint8_t c)
@@ -251,6 +260,37 @@ void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint
     int32_t wheel = (int16_t)(in->wheel - m->base_wheel);
     m->base_x = in->x; m->base_y = in->y; m->base_wheel = in->wheel;
 
+    // 懸浮窗在線時保留左 Alt。游標期間左鍵只控制游標觸點。
+    kmlink_state_t filtered = *in;
+    bool cursor = m->game_mode && m->cursor_enabled && (in->mods & 4);
+    bool left = (in->buttons & 1) != 0;
+    if (!left) m->suppress_left = false;
+    if (cursor != m->cursor_active) {
+        m->cursor_active = cursor;
+        m->suppress_left = left && (!cursor || m->left_prev);
+        bool was_down = m->touch[1].down || (p->look_mode == LOOK_RELAY && m->touch[2].down);
+        if (cursor) {
+            // 解除已按住或鎖定的衝突鍵，其他鍵位與搖桿繼續運作。
+            for (int i = 0; i < p->node_count; ++i) {
+                if (p->nodes[i].code != CODE_MOUSE_LEFT && p->nodes[i].code != 0xE2) continue;
+                int slot = m->node[i].slot;
+                if (slot >= 0) m->touch[slot].down = false;
+                m->node[i].slot = -1;
+                m->node[i].pressed = m->node[i].latched = false;
+            }
+        }
+        m->touch[1].down = false;
+        if (p->look_mode == LOOK_RELAY) m->touch[2].down = false;
+        reset_look(m);
+        // 同一觸點 ID 重用前，讓手機有時間收到抬起。
+        m->cursor_change_ms = now;
+        m->cursor_gap = was_down;
+    }
+    m->left_prev = left;
+    if (m->cursor_gap && now - m->cursor_change_ms >= 4) m->cursor_gap = false;
+    if (cursor) filtered.mods &= ~4;
+    if (cursor || m->suppress_left) filtered.buttons &= ~1;
+    if (m->game_mode) in = &filtered;
     bool toggle = mapper_code_down(in, p->toggle_code);
     if (toggle && !m->toggle_prev) {
         m->game_mode = !m->game_mode;
@@ -268,7 +308,23 @@ void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint
 
     if (m->look_lifting) m->touch[1].down = false;         // 上一步已送出邊界位置
     step_joystick(m, p, in, dt);
-    step_look(m, p, dx, dy, now);
+    if (m->cursor_active) {
+        m->cursor_x = clampf(m->cursor_x + dx / (float)p->screen_w, 0, 1);
+        m->cursor_y = clampf(m->cursor_y + dy / (float)p->screen_h, 0, 1);
+        touch_t *t = &m->touch[1];
+        if (!m->cursor_gap && left && !m->suppress_left) {
+            if (!t->down) m->cursor_press_ms = now;
+            *t = (touch_t){true, m->cursor_x, m->cursor_y};
+        } else if (now - m->cursor_press_ms >= MIN_TAP_MS) {
+            t->down = false;
+        }
+    } else if (!m->cursor_gap) {
+        step_look(m, p, dx, dy, now);
+    } else {
+        m->carry_x += dx * (p->sens_x / 256.0f);
+        m->carry_y += dy * (p->sens_y / 256.0f);
+        if (dx || dy) m->look_last_ms = now;
+    }
     step_nodes(m, p, in, wheel, now);
 }
 

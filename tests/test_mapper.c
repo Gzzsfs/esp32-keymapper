@@ -129,6 +129,31 @@ int main(void)
     P.toggle_code = 0xE1; mapper_keyboard(&M, &P, &S, kb); assert(kb[0] == 0 && kb[3] == 0x35);
     P.toggle_code = 0; mapper_keyboard(&M, &P, &S, kb); assert(kb[0] == 2 && kb[3] == 0x35);
     P.toggle_code = 0x35;
+    // 左 Alt 游標：保留搖桿、解除視角、點擊與拖曳不觸發原左鍵。
+    P.look_mode = LOOK_RELAY; reset();
+    S.mods = 4; step(1); assert(!M.cursor_active); // 沒有懸浮窗
+    M.cursor_enabled = true; S.mods = 0; S.keys[0] = P.joy_up;
+    S.x += 50; step(10); assert(M.touch[0].down && M.touch[1].down);
+    S.mods = 4; step(6);
+    assert(M.cursor_active && downs() == 1 && M.touch[0].down);
+    S.x += 240; S.y -= 108; step(1);
+    assert(near(M.cursor_x, .6f) && near(M.cursor_y, .4f));
+    S.buttons = 1; step(1);
+    assert(downs() == 2 && M.touch[1].down && near(M.touch[1].x, .6f));
+    S.x += 5000; S.y -= 5000; step(30);
+    assert(M.touch[1].x == 1 && M.touch[1].y == 0 && downs() == 2);
+    S.mods = 0; step(30);
+    assert(!M.cursor_active && downs() == 1 && M.touch[0].down);
+    S.buttons = 0; step(1); S.buttons = 1; step(1);
+    assert(downs() == 2); // 重新按下才恢復原綁定
+    S.mods = 4; step(10); assert(downs() == 1);
+    S.buttons = 0; step(1); S.buttons = 1; step(1); S.buttons = 0; step(1);
+    assert(M.touch[1].down); step(25); assert(!M.touch[1].down);
+    S.buttons = 1; step(1); M.cursor_enabled = false; step(6);
+    assert(!M.cursor_active && downs() == 1);
+    S.buttons = S.mods = 0; S.x += 10; step(6); assert(M.touch[1].down);
+    mapper_release(&M); assert(!M.cursor_active && !downs());
+
     // S3-A 重啟：不能產生跳動
     reset(); S.session = 9; S.x = 30000; step(3); assert(!M.touch[1].down);
 
