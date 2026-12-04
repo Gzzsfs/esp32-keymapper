@@ -9,7 +9,6 @@
 #define JOY_BOW_MAX    .12f
 #define JOY_RETURN_MS  60       // 奔跑中放開方向鍵，先拉回中心的時間
 #define JOY_CENTER_MS  20       // 回到中心後停多久再抬起（略多於 60fps 一幀），避免遊戲鎖定自動奔跑
-#define SPRINT_SIDE    .32f     // 斜跑時的側向偏移（輪盤半徑），奔跑鈕半徑約 .49
 #define JOY_WANDER_PX  5.f      // 推到底後的微動範圍半徑（設定畫面像素），0 = 關閉
 #define JOY_WANDER_R   .04f     // 微動範圍不超過輪盤半徑的這個比例
 #define JOY_WANDER_MIN_MS 70    // 每段微動的時間範圍
@@ -25,6 +24,8 @@
 #define CATCHUP_STEPS  12       // 分攤換手積壓，當前輸入仍即時送出
 #define MIN_TAP_MS     25       // 點擊至少按住多久，避免低幀率遊戲漏掉
 #define SWIPE_MS       120
+#define MENU_HOLD_MS   200      // 多功能鍵按住超過這個時間，鼠標改為拖動它的手指
+#define CURSOR_OFFSET_PX 2.f    // 游標點擊的隨機偏移半徑
 #define FIRST_TAP_SLOT 2
 
 static float frac(uint16_t v) { return v / 65535.0f; }
@@ -45,7 +46,7 @@ void mapper_release(mapper_t *m)
     memset(m->touch, 0, sizeof m->touch);
     memset(m->node, 0, sizeof m->node);
     for (int i = 0; i < PROFILE_MAX_NODES; i++) m->node[i].slot = -1;
-    m->cursor_active = m->suppress_left = m->cursor_gap = m->left_prev = false;
+    m->cursor_active = m->cursor_on = m->suppress_left = m->cursor_gap = m->left_prev = m->menu_active = false;
     reset_look(m);
     m->joy_px = m->joy_py = 0;
 }
@@ -154,9 +155,12 @@ static void step_joystick(mapper_t *m, const profile_t *p, const kmlink_state_t 
             return;
         }
     } else if (p->sprint_percent && ty < 0 && (in->mods & 0x22) && r > 0) {
-        // 左右 Shift + 前進：同一根手指拖到輪盤正上方的奔跑鈕
-        tx *= SPRINT_SIDE;
-        ty = -fmaxf(1, fminf(p->sprint_percent / 100.f, frac(p->joy_y) * p->screen_h / r));
+        // 左右 Shift + 前進：同一根手指拖到輪盤正上方的奔跑鈕。同時按左右鍵時，觸點保持奔跑距離、
+        // 繞輪盤中心往側邊轉 sprint_angle 度，遊戲依觸點相對輪盤中心的方向斜跑
+        float reach = fmaxf(1, fminf(p->sprint_percent / 100.f, frac(p->joy_y) * p->screen_h / r));
+        float a = (tx != 0) * p->sprint_angle * 0.0174533f;
+        tx = tx * reach * sinf(a);
+        ty = -reach * cosf(a);
     } else if (tx != 0 && ty != 0) {
         tx *= 0.7071f; ty *= 0.7071f;
     }
@@ -293,6 +297,25 @@ static void step_look(mapper_t *m, const profile_t *p, int32_t dx, int32_t dy, u
     t->y = clampf(m->look_py / p->screen_h, 0, 1);
 }
 
+// 按住超過 MENU_HOLD_MS 的多功能鍵；沒有則回傳 -1
+static int held_menu(const mapper_t *m, const profile_t *p, uint32_t now)
+{
+    for (int i = 0; i < p->node_count; i++)
+        if (p->nodes[i].type == NODE_MENU && m->node[i].slot >= 0 && now - m->node[i].start_ms >= MENU_HOLD_MS) return i;
+    return -1;
+}
+
+// 鼠標拖動多功能鍵的手指，不超出設定的圓
+static void step_menu(mapper_t *m, const profile_t *p, int i, int32_t dx, int32_t dy)
+{
+    const profile_node_t *n = &p->nodes[i];
+    float s = n->y2 / 256.0f, r = frac(n->x2) * p->screen_h;
+    float x = m->node[i].mx + dx * s, y = m->node[i].my + dy * s, len = hypotf(x, y);
+    if (len > r && len > 0) { x *= r / len; y *= r / len; }
+    m->node[i].mx = x;
+    m->node[i].my = y;
+}
+
 static int alloc_slot(const mapper_t *m, const profile_t *p)
 {
     for (int s = FIRST_TAP_SLOT + (p->look_mode == LOOK_RELAY); s < MAPPER_SLOTS; s++) {
@@ -323,6 +346,10 @@ static void step_nodes(mapper_t *m, const profile_t *p, const kmlink_state_t *in
                     t->x = frac(n->x) + (frac(n->x2) - frac(n->x)) * k + m->node[i].dx;
                     t->y = frac(n->y) + (frac(n->y2) - frac(n->y)) * k + m->node[i].dy;
                     release = age > SWIPE_MS + 10;
+                } else if (n->type == NODE_MENU) {
+                    t->x = clampf(frac(n->x) + m->node[i].dx + m->node[i].mx / p->screen_w, 0, 1);
+                    t->y = clampf(frac(n->y) + m->node[i].dy + m->node[i].my / p->screen_h, 0, 1);
+                    release = !down && age >= MIN_TAP_MS;
                 } else if (n->type == NODE_TOGGLE && !is_wheel) {
                     if (down && !m->node[i].pressed) m->node[i].latched = false;
                     release = !m->node[i].latched && age >= MIN_TAP_MS;
@@ -344,6 +371,7 @@ static void step_nodes(mapper_t *m, const profile_t *p, const kmlink_state_t *in
                     *slot = (int8_t)s;
                     m->node[i].start_ms = now;
                     m->node[i].latched = true;
+                    m->node[i].mx = m->node[i].my = 0;
                     float x = frac(n->x), y = frac(n->y), dx, dy;
                     float x2 = n->type == NODE_SWIPE ? frac(n->x2) : x;
                     float y2 = n->type == NODE_SWIPE ? frac(n->y2) : y;
@@ -370,9 +398,13 @@ void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint
     int32_t wheel = (int16_t)(in->wheel - m->base_wheel);
     m->base_x = in->x; m->base_y = in->y; m->base_wheel = in->wheel;
 
-    // 懸浮窗在線時保留左 Alt。游標期間左鍵只控制游標觸點。
+    // 切換鍵按一下顯示游標，再按一下隱藏；懸浮窗不在時不顯示。游標期間左鍵只控制游標觸點。
+    bool toggle = mapper_code_down(in, p->toggle_code);
+    if (toggle && !m->toggle_prev && m->game_mode && m->cursor_enabled) m->cursor_on = !m->cursor_on;
+    m->toggle_prev = toggle;
+    if (!m->game_mode || !m->cursor_enabled) m->cursor_on = false;
     kmlink_state_t filtered = *in;
-    bool cursor = m->game_mode && m->cursor_enabled && (in->mods & 4);
+    bool cursor = m->cursor_on;
     bool left = (in->buttons & 1) != 0;
     if (!left) m->suppress_left = false;
     if (cursor != m->cursor_active) {
@@ -380,9 +412,11 @@ void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint
         m->suppress_left = left && (!cursor || m->left_prev);
         bool was_down = m->touch[1].down || (p->look_mode == LOOK_RELAY && m->touch[2].down);
         if (cursor) {
-            // 解除已按住或鎖定的衝突鍵，其他鍵位與搖桿繼續運作。
+            m->cursor_x = frac(p->cursor_x);              // 每次都從設定的位置出現
+            m->cursor_y = frac(p->cursor_y);
+            // 解除已按住或鎖定的左鍵，其他鍵位與搖桿繼續運作。
             for (int i = 0; i < p->node_count; ++i) {
-                if (p->nodes[i].code != CODE_MOUSE_LEFT && p->nodes[i].code != 0xE2) continue;
+                if (p->nodes[i].code != CODE_MOUSE_LEFT) continue;
                 int slot = m->node[i].slot;
                 if (slot >= 0) m->touch[slot].down = false;
                 m->node[i].slot = -1;
@@ -398,15 +432,8 @@ void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint
     }
     m->left_prev = left;
     if (m->cursor_gap && now - m->cursor_change_ms >= 4) m->cursor_gap = false;
-    if (cursor) filtered.mods &= ~4;
     if (cursor || m->suppress_left) filtered.buttons &= ~1;
     if (m->game_mode) in = &filtered;
-    bool toggle = mapper_code_down(in, p->toggle_code);
-    if (toggle && !m->toggle_prev) {
-        m->game_mode = !m->game_mode;
-        mapper_release(m);
-    }
-    m->toggle_prev = toggle;
 
     if (!m->game_mode) {
         m->mouse_dx += dx; m->mouse_dy += dy; m->mouse_wheel += wheel;
@@ -418,16 +445,30 @@ void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint
 
     if (m->look_lifting) m->touch[1].down = false;         // 上一步已送出邊界位置
     step_joystick(m, p, in, now);
+    int menu = m->cursor_active ? -1 : held_menu(m, p, now);
+    if ((menu >= 0) != m->menu_active) {                 // 多功能鍵長按：視角手指先抬起，鼠標改拖選單
+        m->menu_active = menu >= 0;
+        if (m->menu_active) {
+            m->touch[m->look_slot].down = false;
+            if (m->relay) m->touch[m->look_slot == 1 ? 2 : 1].down = false;
+            reset_look(m);
+        }
+    }
     if (m->cursor_active) {
         m->cursor_x = clampf(m->cursor_x + dx / (float)p->screen_w, 0, 1);
         m->cursor_y = clampf(m->cursor_y + dy / (float)p->screen_h, 0, 1);
         touch_t *t = &m->touch[1];
         if (!m->cursor_gap && left && !m->suppress_left) {
-            if (!t->down) m->cursor_press_ms = now;
-            *t = (touch_t){true, m->cursor_x, m->cursor_y};
+            if (!t->down) {
+                m->cursor_press_ms = now;
+                contact_offset(m, p, CURSOR_OFFSET_PX, &m->cursor_dx, &m->cursor_dy);
+            }
+            *t = (touch_t){true, clampf(m->cursor_x + m->cursor_dx, 0, 1), clampf(m->cursor_y + m->cursor_dy, 0, 1)};
         } else if (now - m->cursor_press_ms >= MIN_TAP_MS) {
             t->down = false;
         }
+    } else if (menu >= 0) {
+        step_menu(m, p, menu, dx, dy);
     } else if (!m->cursor_gap) {
         step_look(m, p, dx, dy, now);
     } else {
@@ -436,14 +477,4 @@ void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint
         if (dx || dy) m->look_last_ms = now;
     }
     step_nodes(m, p, in, wheel, now);
-}
-
-void mapper_keyboard(const mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint8_t out[8])
-{
-    memset(out, 0, 8);
-    if (m->game_mode) return;
-    uint8_t t = p->toggle_code;
-    out[0] = in->mods;
-    if (t >= 0xE0 && t <= 0xE7) out[0] &= (uint8_t)~(1 << (t - 0xE0));
-    for (int i = 0, n = 2; i < 6; i++) if (in->keys[i] && in->keys[i] != t) out[n++] = in->keys[i];
 }

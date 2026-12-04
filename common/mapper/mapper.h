@@ -10,12 +10,14 @@ typedef struct { bool down; float x, y; } touch_t;      // 遊戲方向比例 0.
 
 typedef struct {
     touch_t touch[MAPPER_SLOTS];
-    bool game_mode;                // false = 普通鼠標，由呼叫端送出 mouse_*
+    bool game_mode;                // false = 不輸出觸控（沒有鍵位、編輯中）；位移和滾輪累積在 mouse_*，由呼叫端取用後清零
     int32_t mouse_dx, mouse_dy, mouse_wheel;
     uint8_t mouse_buttons;
 
-    bool cursor_enabled, cursor_active, suppress_left, cursor_gap, left_prev;
-    float cursor_x, cursor_y;
+    bool cursor_enabled;           // 懸浮窗在線，才能顯示游標
+    bool cursor_on;                // 切換鍵按出來的游標
+    bool cursor_active, suppress_left, cursor_gap, left_prev, menu_active;
+    float cursor_x, cursor_y, cursor_dx, cursor_dy;
     uint32_t cursor_change_ms, cursor_press_ms;
 
     // 以下為內部狀態
@@ -33,7 +35,7 @@ typedef struct {
     bool look_lifting, look_rejoin, relay;
     uint8_t catchup_steps;                 // 剩餘幾步補完換手期間累積的位移
     uint8_t look_slot;                     // 目前負責視角的手指
-    struct { bool pressed, latched; int8_t slot; uint32_t start_ms; float dx, dy; } node[PROFILE_MAX_NODES];
+    struct { bool pressed, latched; int8_t slot; uint32_t start_ms; float dx, dy, mx, my; } node[PROFILE_MAX_NODES];   // mx/my：多功能鍵被鼠標拖動的距離（像素）
 } mapper_t;
 
 void mapper_init(mapper_t *m);
@@ -44,7 +46,5 @@ void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint
 
 // 某個代碼目前是否按下（滾輪除外）
 bool mapper_code_down(const kmlink_state_t *in, uint8_t code);
-// 普通模式時要送給手機的標準鍵盤報告（8 byte）。遊戲模式時全 0；切換鍵不送出。
-void mapper_keyboard(const mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint8_t out[8]);
 // 遊戲方向 -> 手機直屏方向（Android 觸控屏座標固定為直屏）
 void mapper_to_panel(uint8_t rotation, float x, float y, float *px, float *py);

@@ -25,6 +25,7 @@ int main(void)
     P = (profile_t){.rotation = 1, .toggle_code = 0x35, .screen_w = 2400, .screen_h = 1080,
         .joy_up = 0x1A, .joy_left = 0x04, .joy_down = 0x16, .joy_right = 0x07, .joy_x = F(.18), .joy_y = F(.72), .joy_r = F(.14),
         .look_x = F(.45), .look_y = F(.15), .look_w = F(.35), .look_h = F(.6), .sens_x = 256, .sens_y = 256, .node_count = 5,
+        .cursor_x = F(.5), .cursor_y = F(.5), .sprint_angle = 45,
         .nodes = {{NODE_HOLD, CODE_MOUSE_LEFT, F(.88), F(.62), 0, 0}, {NODE_TOGGLE, CODE_MOUSE_RIGHT, F(.8), F(.4), 0, 0},
                   {NODE_HOLD, 0x2C, F(.92), F(.8), 0, 0}, {NODE_SWIPE, 0x14, F(.5), F(.5), F(.6), F(.7)},
                   {NODE_HOLD, CODE_WHEEL_UP, F(.4), F(.9), 0, 0}}};
@@ -126,7 +127,8 @@ int main(void)
         S.mods = n & 1 ? 2 : 0x20;
         for (int i = 0; i < 100; i++) { step(1); assert(downs() == 1 && M.touch[0].down && M.touch[0].y > .72f - .14f * 2.8f - .004f); }
         for (int i = 0; i < 500; i++) { step(1); assert(joy_at(0, -2.8f)); }
-        S.keys[1] = 0x07; step(100); assert(joy_at(.32f, -2.8f)); S.keys[1] = 0;
+        S.keys[1] = 0x07; step(100); assert(joy_at(2.8f * .7071f, -2.8f * .7071f));   // 斜跑：同距離往右轉 45°
+        S.keys[1] = 0x04; step(150); assert(joy_at(-2.8f * .7071f, -2.8f * .7071f)); S.keys[1] = 0;
         if (n % 3 == 0) {                                          // 放開 Shift：退回輪盤
             S.mods = 0; step(120); assert(M.touch[0].down && joy_at(0, -1));
             S.keys[0] = 0; step(1); assert(!downs());              // 走路時放開仍立即抬起
@@ -255,41 +257,63 @@ int main(void)
     S.wheel += 1; step(1); assert(downs() == 1); step(40); assert(downs() == 0);
     // 同時：前進 + 視角 + 開火 + 跳
     S.keys[0] = 0x1A; S.keys[1] = 0x2C; S.buttons = 1; S.x += 5; step(1); assert(downs() == 4);
-    // 切到鼠標模式時全部鬆開
-    S.keys[2] = 0x35; step(1); assert(downs() == 0 && !M.game_mode); S.x += 7; step(1); assert(M.mouse_dx == 7);
-    S.keys[2] = 0; step(1); S.keys[2] = 0x35; step(1); assert(M.game_mode);
-    // 普通模式：鍵盤原樣送出，切換鍵不送；遊戲模式不送鍵盤
-    reset(); uint8_t kb[8]; S.mods = 2; S.keys[0] = 0x04; S.keys[1] = 0x35; S.keys[2] = 0x1A;
-    M.game_mode = true; mapper_keyboard(&M, &P, &S, kb); for (int i = 0; i < 8; i++) assert(!kb[i]);
-    M.game_mode = false; mapper_keyboard(&M, &P, &S, kb);
-    assert(kb[0] == 2 && kb[1] == 0 && kb[2] == 0x04 && kb[3] == 0x1A && kb[4] == 0);
-    P.toggle_code = 0xE1; mapper_keyboard(&M, &P, &S, kb); assert(kb[0] == 0 && kb[3] == 0x35);
-    P.toggle_code = 0; mapper_keyboard(&M, &P, &S, kb); assert(kb[0] == 2 && kb[3] == 0x35);
-    P.toggle_code = 0x35;
-    // 左 Alt 游標：保留搖桿、解除視角、點擊與拖曳不觸發原左鍵。
+    // 不再有普通鼠標：切換鍵（`）在沒有懸浮窗時什麼都不做，其他觸點不受影響
+    S.keys[2] = 0x35; step(1); assert(downs() == 4 && M.game_mode && !M.cursor_active);
+    S.keys[0] = S.keys[1] = S.keys[2] = 0; S.buttons = 0; step(40);
+
+    // 游標：` 按一下顯示、再按一下隱藏；每次從設定的位置出現；保留搖桿、解除視角、點擊不觸發原左鍵
     P.look_mode = LOOK_RELAY; reset();
-    S.mods = 4; step(1); assert(!M.cursor_active); // 沒有懸浮窗
-    M.cursor_enabled = true; S.mods = 0; S.keys[0] = P.joy_up;
+    S.mods = 4; step(5); assert(!M.cursor_active && !downs());           // 左 Alt 不再呼出游標
+    S.mods = 0; S.keys[1] = 0x35; step(1); S.keys[1] = 0; step(1); assert(!M.cursor_active);   // 沒有懸浮窗
+    M.cursor_enabled = true; S.keys[0] = P.joy_up;
     S.x += 50; step(10); assert(M.touch[0].down && M.touch[1].down);
-    S.mods = 4; step(6);
-    assert(M.cursor_active && downs() == 1 && M.touch[0].down);
+    S.keys[1] = 0x35; step(6);
+    assert(M.cursor_active && downs() == 1 && M.touch[0].down && near(M.cursor_x, .5f) && near(M.cursor_y, .5f));
+    S.keys[1] = 0; step(5); assert(M.cursor_active);                    // 放開切換鍵仍顯示
     S.x += 240; S.y -= 108; step(1);
     assert(near(M.cursor_x, .6f) && near(M.cursor_y, .4f));
     S.buttons = 1; step(1);
-    assert(downs() == 2 && M.touch[1].down && near(M.touch[1].x, .6f));
+    assert(downs() == 2 && M.touch[1].down && near(M.touch[1].x, .6f) && near(M.touch[1].y, .4f));
     S.x += 5000; S.y -= 5000; step(30);
-    assert(M.touch[1].x == 1 && M.touch[1].y == 0 && downs() == 2);
-    S.mods = 0; step(30);
+    assert(M.touch[1].x > .998f && M.touch[1].y < .002f && downs() == 2);
+    S.keys[1] = 0x35; step(1); S.keys[1] = 0; step(30);                  // 再按一下隱藏
     assert(!M.cursor_active && downs() == 1 && M.touch[0].down);
     S.buttons = 0; step(1); S.buttons = 1; step(1);
     assert(downs() == 2); // 重新按下才恢復原綁定
-    S.mods = 4; step(10); assert(downs() == 1);
+    S.keys[1] = 0x35; step(1); S.keys[1] = 0; step(10);
+    assert(downs() == 1 && near(M.cursor_x, .5f) && near(M.cursor_y, .5f));   // 再次出現仍在中心
     S.buttons = 0; step(1); S.buttons = 1; step(1); S.buttons = 0; step(1);
     assert(M.touch[1].down); step(25); assert(!M.touch[1].down);
-    S.buttons = 1; step(1); M.cursor_enabled = false; step(6);
+    S.buttons = 1; step(1); M.cursor_enabled = false; step(6);           // 懸浮窗關掉：游標消失
     assert(!M.cursor_active && downs() == 1);
-    S.buttons = S.mods = 0; S.x += 10; step(6); assert(M.touch[1].down);
-    mapper_release(&M); assert(!M.cursor_active && !downs());
+    S.buttons = 0; S.x += 10; step(6); assert(M.touch[1].down);
+    M.cursor_enabled = true; S.keys[1] = 0x35; step(1); S.keys[1] = 0; step(1); assert(M.cursor_active);
+    mapper_release(&M); assert(!M.cursor_active && !M.cursor_on && !downs());
+    P.cursor_x = F(.2); P.cursor_y = F(.9); M.cursor_enabled = true; S.keys[1] = 0x35; step(1); S.keys[1] = 0; step(1);
+    assert(M.cursor_active && near(M.cursor_x, .2f) && near(M.cursor_y, .9f));   // 出現位置可調
+    P.cursor_x = P.cursor_y = F(.5); P.look_mode = LOOK_SINGLE;
+
+    // 多功能鍵：短按 = 點擊；長按後鼠標拖動同一根手指（不超過半徑），視角暫停，放開時抬起
+    P.nodes[5] = (profile_node_t){NODE_MENU, 0x15, F(.6), F(.5), F(.1), 512};   // 半徑 = 10% 螢幕高 = 108 px，靈敏度 2
+    P.node_count = 6; reset();
+    S.keys[0] = 0x15; step(1); assert(downs() == 1);
+    int ms_slot = -1; for (int i = 2; i < MAPPER_SLOTS; i++) if (M.touch[i].down) ms_slot = i;
+    touch_t c0 = M.touch[ms_slot];
+    assert(hypotf((c0.x - .6f) * 2400, (c0.y - .5f) * 1080) <= 5.01f);
+    step(40); S.keys[0] = 0; step(1); assert(downs() == 0);              // 短按：點一下
+    S.keys[0] = 0x15; S.x += 30; step(1); step(100);
+    assert(M.touch[1].down && !M.menu_active);                           // 按住前 200 ms 鼠標仍是視角
+    step(120); assert(M.menu_active && !M.touch[1].down);
+    c0 = M.touch[ms_slot];
+    S.x += 20; S.y -= 10; step(1);
+    assert(!M.touch[1].down && near((M.touch[ms_slot].x - c0.x) * 2400, 40) && near((M.touch[ms_slot].y - c0.y) * 1080, -20));
+    S.x += 4000; step(1);
+    float off = hypotf((M.touch[ms_slot].x - .6f - M.node[5].dx) * 2400, (M.touch[ms_slot].y - .5f - M.node[5].dy) * 1080);
+    assert(fabsf(off - 108) < 1);                                        // 停在圓周上
+    S.keys[0] = 0; step(1); assert(downs() == 0);
+    step(2); assert(!M.menu_active);
+    S.x += 30; step(10); assert(M.touch[1].down);                        // 放開後視角恢復
+    P.node_count = 5; S.x = S.y = 0; reset();
 
     // S3-A 重啟：不能產生跳動
     reset(); S.session = 9; S.x = 30000; step(3); assert(!M.touch[1].down);
@@ -299,7 +323,7 @@ int main(void)
     for (int i = 0; i < 300000; i++) {
         size_t l = rand() % (PROFILE_MAX_LEN + 1); uint8_t *d = malloc(l + 1);
         for (size_t k = 0; k < l; k++) d[k] = rand();
-        if (l > 5) { d[0] = 'K'; d[1] = 'M'; d[2] = 1; }
+        if (l > 5) { d[0] = 'K'; d[1] = 'M'; d[2] = 1 + (i & 1); }
         profile_parse(d, l, &q); free(d);
     }
     (void)b;

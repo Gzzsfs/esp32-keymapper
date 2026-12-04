@@ -5,9 +5,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define PROFILE_VERSION    1
+#define PROFILE_VERSION    2         // 1 = APP 1.9.4 以前，頭 36 byte，仍可讀
 #define PROFILE_MAX_NODES  40
-#define PROFILE_HEADER_LEN 36
+#define PROFILE_HEADER_V1  36
+#define PROFILE_HEADER_LEN 44
+#define SPRINT_ANGLE_DEFAULT 45      // 版本 1 沒有這一項
 #define PROFILE_NODE_LEN   10
 #define PROFILE_MAX_LEN    (PROFILE_HEADER_LEN + PROFILE_MAX_NODES * PROFILE_NODE_LEN)
 
@@ -22,6 +24,8 @@ enum {
     NODE_HOLD = 1,      // 按住 = 手指按住
     NODE_TOGGLE = 2,    // 按一下按住，再按一下鬆開（例如把「長按開鏡」變成切換）
     NODE_SWIPE = 3,     // 按下時從 (x,y) 滑到 (x2,y2)
+    NODE_MENU = 4,      // 多功能：短按 = 點擊；長按後鼠標在 (x,y) 為中心的圓內拖動手指，放開選取（像 GTA 武器輪盤）
+                        // x2 = 圓的半徑（相對螢幕高度），y2 = 鼠標靈敏度（256 = 1 像素／計數）
 };
 
 // 視角手指到達區域邊緣時怎麼換手
@@ -38,7 +42,7 @@ typedef struct {
 
 typedef struct {
     uint8_t rotation;              // Android Surface.ROTATION_*：0/1/2/3
-    uint8_t toggle_code;           // 切換「遊戲模式 / 普通鼠標」
+    uint8_t toggle_code;           // 按一下顯示遊戲游標，再按一下隱藏
     uint16_t screen_w, screen_h;   // 遊戲方向的像素尺寸，用來保持比例
     uint8_t joy_up, joy_left, joy_down, joy_right;   // 全為 0 = 不用搖桿
     uint16_t joy_x, joy_y, joy_r;  // joy_r：相對螢幕高度
@@ -46,6 +50,8 @@ typedef struct {
     uint16_t look_x, look_y, look_w, look_h;         // 視角區域左上角和大小；w = 0 = 不用
     uint16_t sens_x, sens_y;       // 每個鼠標計數移動多少像素，256 = 1 像素
     uint8_t look_mode;             // LOOK_*
+    uint16_t cursor_x, cursor_y;   // 游標每次出現的位置
+    uint8_t sprint_angle;          // 奔跑時按左右鍵，觸點繞輪盤中心偏轉的角度（度）
     uint8_t node_count;
     profile_node_t nodes[PROFILE_MAX_NODES];
 } profile_t;

@@ -9,7 +9,7 @@ import android.view.View;
 
 /** 全螢幕鍵位編輯畫布：拖動移動，拖小方塊改大小，點一下開設定。 */
 final class EditorView extends View {
-    static final Object JOYSTICK = "joystick", LOOK = "look";
+    static final Object JOYSTICK = "joystick", LOOK = "look", CURSOR = "cursor";
     interface OnSelect { void select(Object item); }
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -17,18 +17,20 @@ final class EditorView extends View {
     private final int[] loc = new int[2];
     private final Profile p;
     private final OnSelect onSelect;
+    private final Runnable onMoved;
     private final int screenW, screenH;
     Object selected;
     private Object drag;
     private boolean handle, moved, sprint;
     private float downX, downY, lastX, lastY;
 
-    EditorView(Context c, Profile p, int screenW, int screenH, OnSelect s) {
+    EditorView(Context c, Profile p, int screenW, int screenH, OnSelect s, Runnable moved) {
         super(c);
         this.screenW = screenW;
         this.screenH = screenH;
         this.p = p;
         onSelect = s;
+        onMoved = moved;
         dp = getResources().getDisplayMetrics().density;
     }
 
@@ -53,21 +55,47 @@ final class EditorView extends View {
             stroke(0xFF66BB6A); c.drawCircle(x, y, r, paint);
             stroke(0xCCFFFFFF); c.drawCircle(x, y, r * .35f, paint);      // 遊戲輪盤中間的圓點，方便對準
             if (p.sprintOn) drawSprint(c, x, y - r, py(p.sprintY()), sprintR());
-            text(c, "搖桿", x, y);
+            text(c, "輪盤", x, y);
             grip(c, x + r, y);
         }
         for (Profile.Node n : p.nodes) {
-            float x = px(n.x), y = py(n.y);
-            int color = n.type == Profile.SWIPE ? 0xFFAB47BC : n.type == Profile.TOGGLE ? 0xFFFFA726 : 0xFFEF5350;
+            float x = px(n.x), y = py(n.y), r = radius(n);
+            int color = n.type == Profile.SWIPE ? 0xFFAB47BC : n.type == Profile.TOGGLE ? 0xFFFFA726 : n.type == Profile.MENU ? 0xFF26C6DA : 0xFFEF5350;
             if (n.type == Profile.SWIPE) {
                 stroke(color); c.drawLine(x, y, px(n.x2), py(n.y2), paint);
                 grip(c, px(n.x2), py(n.y2));
             }
-            fill((color & 0xFFFFFF) | (n == selected ? 0xEE000000 : 0x99000000)); c.drawCircle(x, y, 20 * dp, paint);
-            stroke(Color.WHITE); c.drawCircle(x, y, 20 * dp, paint);
+            if (n.type == Profile.MENU && (n == selected || p.nodes.size() < 12)) {   // 長按後手指能拖到的範圍
+                stroke(color & 0x99FFFFFF);
+                paint.setPathEffect(new android.graphics.DashPathEffect(new float[]{6 * dp, 5 * dp}, 0));
+                c.drawCircle(x, y, n.menuR * screenH, paint);
+                paint.setPathEffect(null);
+            }
+            lens(c, x, y, r, color);
+            if (n == selected) { stroke(Color.WHITE); c.drawCircle(x, y, r + 4 * dp, paint); }
             text(c, n.code == 0 ? "?" : Keys.name(n.code), x, y);
+            if (p.uses(n.code).size() > 1) {                // 同一個鍵還用在別處
+                float k = r * .76f;
+                fill(0xFFFFB867); c.drawCircle(x + k, y - k, 8 * dp, paint);
+                fill(0xFF14181D); paint.setTextSize(12 * dp); c.drawText("!", x + k, y - k + 4.2f * dp, paint);
+            }
         }
+        // 游標出現的位置：十字準星，可拖動
+        float cx = px(p.cursorX), cy = py(p.cursorY), k = 14 * dp;
+        stroke(selected == CURSOR ? Color.WHITE : 0xCCFFFFFF);
+        paint.setShadowLayer(3 * dp, 0, dp / 2, 0x99000000);
+        c.drawLine(cx - k, cy, cx - 4 * dp, cy, paint); c.drawLine(cx + 4 * dp, cy, cx + k, cy, paint);
+        c.drawLine(cx, cy - k, cx, cy - 4 * dp, paint); c.drawLine(cx, cy + 4 * dp, cx, cy + k, paint);
+        c.drawCircle(cx, cy, 9 * dp, paint);
+        paint.clearShadowLayer();
+        fill(Color.WHITE); paint.setTextSize(11 * dp);
+        paint.setShadowLayer(3 * dp, 0, dp / 2, 0xB3000000);
+        c.drawText("游標", cx, cy + k + 13 * dp, paint);
+        paint.clearShadowLayer();
     }
+
+    /** 按鍵圓圈的半徑（像素），可在面板調整，對準遊戲裡的按鈕大小。 */
+    private float radius(Profile.Node n) { return Math.max(12 * dp, n.size * Math.min(screenW, screenH)); }   // 以短邊為準，直屏預覽時不會變大
 
     private float sprintR() { return p.joyR * screenH * .49f; }
 
@@ -75,15 +103,30 @@ final class EditorView extends View {
     private void drawSprint(Canvas c, float x, float ringTop, float y, float b) {
         stroke(0xFFFFC04D);
         if (y + b < ringTop) c.drawLine(x, ringTop, x, y + b, paint);
-        fill(0x99101830); c.drawCircle(x, y, b, paint);
-        stroke(0xFFFFC04D); c.drawCircle(x, y, b, paint);
+        lens(c, x, y, b, 0xFFFFC04D);
         stroke(Color.WHITE);
+        paint.setShadowLayer(3 * dp, 0, dp / 2, 0x99000000);
         paint.setStrokeWidth(b * .12f);
         paint.setStrokeCap(Paint.Cap.ROUND);
         for (float[] s : RUNNER)
             for (int i = 0; i + 3 < s.length; i += 2) c.drawLine(x + s[i] * b, y + s[i + 1] * b, x + s[i + 2] * b, y + s[i + 3] * b, paint);
         paint.setStrokeCap(Paint.Cap.BUTT);
         fill(Color.WHITE); c.drawCircle(x + .18f * b, y - .54f * b, .13f * b, paint);
+        paint.clearShadowLayer();
+    }
+
+    /**
+     * 清玻璃圓鈕：只提亮一點，看得到底下遊戲的按鈕圖示，方便對準。
+     * 外圈是按鍵類別的顏色，裡面一圈細白邊在左上（光照方向）最亮。
+     */
+    private void lens(Canvas c, float x, float y, float r, int color) {
+        fill(0x1FFFFFFF); c.drawCircle(x, y, r, paint);
+        stroke(color); c.drawCircle(x, y, r - dp, paint);
+        paint.setStrokeWidth(dp);
+        paint.setShader(new android.graphics.LinearGradient(x - r, y - r, x + r, y + r,
+                new int[]{0xB3FFFFFF, 0x14FFFFFF, 0x59FFFFFF}, new float[]{0, .55f, 1}, android.graphics.Shader.TileMode.CLAMP));
+        c.drawCircle(x, y, r - 2.5f * dp, paint);
+        paint.setShader(null);
     }
 
     // 跑步小人：身體、前臂、後臂、前腿、後腿（相對鈕半徑）
@@ -92,11 +135,18 @@ final class EditorView extends View {
 
     private void fill(int color) { paint.setStyle(Paint.Style.FILL); paint.setColor(color); }
     private void stroke(int color) { paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(2 * dp); paint.setColor(color); }
-    private void grip(Canvas c, float x, float y) { fill(Color.YELLOW); c.drawRect(x - 7 * dp, y - 7 * dp, x + 7 * dp, y + 7 * dp, paint); }
+    private void grip(Canvas c, float x, float y) {
+        fill(Color.WHITE); c.drawCircle(x, y, 9 * dp, paint);
+        fill(0xFF0071E3); c.drawCircle(x, y, 6 * dp, paint);
+    }
     private void text(Canvas c, String s, float x, float y) {
         fill(Color.WHITE);
-        paint.setTextSize((s.length() > 3 ? 10 : 13) * dp);
+        paint.setTextSize((s.length() > 3 ? 11 : 14) * dp);
+        float w = paint.measureText(s);                   // 縮小的按鍵圈裡字也要放得下
+        if (w > 0) paint.setTextSize(paint.getTextSize() * Math.min(1, Math.max(.6f, 30 * dp / w * .9f)));
+        paint.setShadowLayer(3 * dp, 0, dp / 2, 0xB3000000);   // 清玻璃底下是遊戲畫面，字靠陰影分開
         c.drawText(s, x, y + 5 * dp, paint);
+        paint.clearShadowLayer();
     }
 
     private boolean near(float x, float y, float tx, float ty, float r) { return Math.hypot(x - tx, y - ty) <= r * dp; }
@@ -106,9 +156,10 @@ final class EditorView extends View {
         handle = sprint = false;
         for (int i = p.nodes.size() - 1; i >= 0; i--) {
             Profile.Node n = p.nodes.get(i);
-            if (near(x, y, px(n.x), py(n.y), 24)) { drag = n; return; }
+            if (near(x, y, px(n.x), py(n.y), Math.max(24, radius(n) / dp + 3))) { drag = n; return; }
             if (n.type == Profile.SWIPE && near(x, y, px(n.x2), py(n.y2), 20)) { drag = n; handle = true; return; }
         }
+        if (near(x, y, px(p.cursorX), py(p.cursorY), 22)) { drag = CURSOR; return; }
         if (p.joyOn) {
             float r = p.joyR * screenH;
             if (p.sprintOn && near(x, y, px(p.joyX), py(p.sprintY()), Math.max(24, sprintR() / dp))) { drag = JOYSTICK; sprint = true; return; }
@@ -140,7 +191,7 @@ final class EditorView extends View {
                 invalidate();
                 return true;
             case MotionEvent.ACTION_UP:
-                if (!moved) { selected = drag; onSelect.select(drag); invalidate(); }
+                if (moved) onMoved.run(); else onSelect.select(drag);
                 return true;
             default:
                 return true;
@@ -152,6 +203,8 @@ final class EditorView extends View {
             Profile.Node n = (Profile.Node) drag;
             if (handle) { n.x2 = clamp(n.x2 + dx, 0, 1); n.y2 = clamp(n.y2 + dy, 0, 1); }
             else { n.x = clamp(n.x + dx, 0, 1); n.y = clamp(n.y + dy, 0, 1); }
+        } else if (drag == CURSOR) {
+            p.cursorX = clamp(p.cursorX + dx, 0, 1); p.cursorY = clamp(p.cursorY + dy, 0, 1);
         } else if (drag == JOYSTICK) {
             if (sprint) p.sprintReach = clamp((p.joyY - p.sprintY() - dy) / p.joyR, 1.1f, 8f);     // 只能上下移動
             else if (handle) p.joyR = clamp(p.joyR + dx * screenW / screenH, .04f, .4f);

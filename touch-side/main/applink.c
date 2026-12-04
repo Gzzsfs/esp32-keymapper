@@ -7,6 +7,15 @@
 #include "tinyusb.h"
 
 static QueueHandle_t key_events;
+static volatile uint8_t cursor_ms = 4;          // 送出游標位置的間隔，預設 120 幀 × 2
+
+void app_cursor_rate(uint8_t fps)
+{
+    if (fps < 30) fps = 30;
+    if (fps > 240) fps = 240;
+    uint8_t ms = 500 / fps;                      // 畫面每幀至少收到兩次新位置
+    cursor_ms = ms < 2 ? 2 : ms;
+}
 
 static void send_frame(uint8_t cmd, const uint8_t *data, uint16_t len)
 {
@@ -33,6 +42,9 @@ static void handle(uint8_t cmd, const uint8_t *d, uint16_t len)
     switch (cmd) {
     case APP_CURSOR_ENABLE:
         if (len == 1) app_cursor_enable(d[0] != 0);
+        break;
+    case APP_CURSOR_RATE:
+        if (len == 1) app_cursor_rate(d[0]);
         break;
     case APP_SET_PROFILE: {
         uint8_t ok = app_on_set_profile(d, len);
@@ -68,7 +80,7 @@ static void app_task(void *arg)
 
         TickType_t now = xTaskGetTickCount();
         // 只送最新位置，避免 USB 壅塞時排隊播放過期軌跡。
-        if (now - sampled >= pdMS_TO_TICKS(8)) {
+        if (now - sampled >= pdMS_TO_TICKS(cursor_ms)) {
             sampled = now;
             uint8_t cur[5];
             app_cursor_state(cur);
@@ -83,7 +95,7 @@ static void app_task(void *arg)
         if (n && now - last_rx > pdMS_TO_TICKS(200)) n = 0;                  // 丟棄不完整的幀
 
         uint8_t b;
-        if (!tud_vendor_available()) { vTaskDelay(pdMS_TO_TICKS(2)); continue; }
+        if (!tud_vendor_available()) { vTaskDelay(1); continue; }
         while (tud_vendor_available() && tud_vendor_read(&b, 1) == 1) {
             last_rx = now;
             if ((n == 0 && b != 0xAB) || (n == 1 && b != 0xCD)) { n = b == 0xAB; rx[0] = b; continue; }

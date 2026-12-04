@@ -78,8 +78,8 @@ static void load_profile(void)
         ok = nvs_get_blob(h, "profile", buf, &len) == ESP_OK && apply(buf, len);
         nvs_close(h);
     }
-    if (!ok) mapper.game_mode = false;      // 還沒設定鍵位時當普通鼠標用
-    ESP_LOGI(TAG, "%s", ok ? "已載入鍵位" : "沒有鍵位，以普通鼠標運作");
+    if (!ok) mapper.game_mode = false;      // 還沒設定鍵位時不輸出觸控
+    ESP_LOGI(TAG, "%s", ok ? "已載入鍵位" : "沒有鍵位，等待 APP 寫入");
 }
 
 uint16_t app_on_get_profile(uint8_t *out, uint16_t max)
@@ -116,7 +116,7 @@ uint8_t app_on_flags(void)
            edit_mode << 3 | mapper.game_mode << 4 | (raw_len ? 32 : 0);
 }
 
-// 只有新版懸浮窗在線時才接管左 Alt。USB 傳輸在鎖外執行。
+// 懸浮窗在線時才能顯示游標。USB 傳輸在鎖外執行。
 static bool cursor_requested;
 static uint32_t cursor_request_ms;
 
@@ -243,11 +243,8 @@ static void map_task(void *arg)
             panel[i].down = mapper.touch[i].down;
             mapper_to_panel(profile.rotation, mapper.touch[i].x, mapper.touch[i].y, &panel[i].x, &panel[i].y);
         }
-        uint8_t kb[8] = {0};                          // 斷線和編輯模式時等於鬆開全部按鍵
-        if (up && !edit_mode) mapper_keyboard(&mapper, &profile, &in, kb);
-        usb_send_keyboard(kb);                        // 先送鍵盤；鼠標位移會累積到下一次，不會丟
-        if (usb_send_mouse(mapper.mouse_buttons, mapper.mouse_dx, mapper.mouse_dy, mapper.mouse_wheel))
-            mapper.mouse_dx = mapper.mouse_dy = mapper.mouse_wheel = 0;
+        // 不再當普通鼠標和鍵盤（多數 Android 遊戲不認），累積的位移直接丟掉
+        mapper.mouse_dx = mapper.mouse_dy = mapper.mouse_wheel = 0;
         xSemaphoreGive(lock);
         usb_send_touch(panel, now);
     }

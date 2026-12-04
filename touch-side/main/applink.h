@@ -10,6 +10,7 @@ enum {
     APP_PING        = 0x04,    // 回覆 84 [協議版本, 旗標]；編輯模式需每秒 ping，否則 3 秒後自動退出
     APP_SET_ROTATION = 0x05,   // [0..3] 螢幕方向改變時由 APP 通知
     APP_CURSOR_ENABLE = 0x06, // 懸浮窗每秒續期，0 關閉
+    APP_CURSOR_RATE = 0x07,   // [每秒幀數 30..240] 游標的畫面更新率，板子以兩倍頻率送出位置
     APP_CURSOR = 0x91,        // flags (顯示、按下), x/y 各 16 位小端，遊戲方向
     APP_KEY_EVENT   = 0x90,    // S3-B -> APP：[代碼, 1=按下 0=鬆開]
 };
@@ -24,6 +25,7 @@ void app_on_rotation(uint8_t rotation);
 uint8_t app_on_flags(void);
 
 void app_cursor_enable(bool on);
+void app_cursor_rate(uint8_t fps);
 void app_cursor_state(uint8_t out[5]);
 void applink_start(void);
 void applink_key_event(uint8_t code, bool down);    // 可從其他任務呼叫

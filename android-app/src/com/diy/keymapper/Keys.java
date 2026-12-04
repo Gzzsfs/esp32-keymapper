@@ -22,6 +22,23 @@ final class Keys {
         for (int i = 0; i < m.length; i++) ALL.put(0xE0 + i, m[i]);
     }
 
+    /** 選鍵畫面的分組，常用的在前。 */
+    static final Map<String, int[]> GROUPS = new LinkedHashMap<>();
+    static {
+        GROUPS.put("鼠標", range(0xF0, 0xF6));
+        GROUPS.put("常用", new int[]{0x2C, 0x2B, 0x28, 0x29, 0xE0, 0xE1, 0xE2, 0xE3, 0xE4, 0xE5, 0xE6, 0xE7, 0x39, 0x2A});
+        GROUPS.put("字母", range(0x04, 0x1D));
+        GROUPS.put("數字", range(0x1E, 0x27));
+        GROUPS.put("符號", range(0x2D, 0x38));
+        GROUPS.put("功能與方向", range(0x3A, 0x45, 0x49, 0x52));
+    }
+
+    private static int[] range(int... r) {
+        java.util.stream.IntStream s = java.util.stream.IntStream.empty();
+        for (int i = 0; i < r.length; i += 2) s = java.util.stream.IntStream.concat(s, java.util.stream.IntStream.rangeClosed(r[i], r[i + 1]));
+        return s.toArray();
+    }
+
     static String name(int code) {
         if (code == 0) return "未設定";
         String s = ALL.get(code);

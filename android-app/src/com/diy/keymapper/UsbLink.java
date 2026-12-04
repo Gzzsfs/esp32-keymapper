@@ -16,7 +16,7 @@ import java.util.concurrent.TimeoutException;
 /** 與 S3-B 的 USB 通道，協議見 touch-side/main/applink.h。回呼都在主執行緒。 */
 final class UsbLink {
     static final int VID = 0x303A, PID = 0x4010;
-    static final int SET_PROFILE = 1, SET_EDIT = 3, PING = 4, SET_ROTATION = 5, CURSOR_ENABLE = 6;
+    static final int SET_PROFILE = 1, GET_PROFILE = 2, SET_EDIT = 3, PING = 4, SET_ROTATION = 5, CURSOR_ENABLE = 6, CURSOR_RATE = 7;
     private static final String PERMISSION = "com.diy.keymapper.USB_PERMISSION";
 
     interface Listener {
@@ -36,6 +36,7 @@ final class UsbLink {
     private boolean asking;
     private long lastReply;
     int flags;
+    private byte[] board, pending;                       // S3-B 上的鍵位（null = 還不知道）、正在寫入的鍵位
 
     private static final class Session {
         UsbDeviceConnection conn;
@@ -105,6 +106,7 @@ final class UsbLink {
         session = s;
         new Thread(() -> readLoop(s), "usb-read").start();
         send(PING);
+        send(GET_PROFILE);
         status();
     }
 
@@ -112,11 +114,27 @@ final class UsbLink {
         Session s = session;
         session = null;
         flags = 0;
+        board = pending = null;
         if (s != null) s.closed = true;             // 讀取執行緒負責釋放
         status();
     }
 
     private void status() { main.post(() -> { for (Listener l : listeners) l.onStatus(); }); }
+
+    /** 每秒呼叫一次：保持連線，還不知道板上鍵位時再問一次。 */
+    void poll() {
+        connect(false);
+        send(PING);
+        if (session != null && board == null) send(GET_PROFILE);
+    }
+
+    void sendProfile(Profile p) {
+        pending = p.toBytes();
+        send(SET_PROFILE, pending);
+    }
+
+    boolean boardKnown() { return session != null && board != null; }
+    boolean onBoard(Profile p) { return boardKnown() && java.util.Arrays.equals(board, p.toBytes()); }
 
     void send(int cmd, byte... data) {
         Session s = session;
@@ -176,7 +194,13 @@ final class UsbLink {
         if (session != s) return;
         lastReply = android.os.SystemClock.elapsedRealtime();
         if (cmd == 0x84 && d.length >= 2) { flags = d[1] & 0xFF; for (Listener l : listeners) l.onStatus(); }
-        else if (cmd == 0x81 && d.length >= 1) for (Listener l : listeners) l.onProfileResult(d[0]);
+        else if (cmd == 0x81 && d.length >= 1) {
+            if (d[0] != 0 && pending != null) board = pending;
+            pending = null;
+            for (Listener l : listeners) l.onProfileResult(d[0]);
+            for (Listener l : listeners) l.onStatus();
+        }
+        else if (cmd == 0x82) { board = d; for (Listener l : listeners) l.onStatus(); }
         else if (cmd == 0x91 && d.length == 5) {
             int x = (d[1] & 255) | ((d[2] & 255) << 8);
             int y = (d[3] & 255) | ((d[4] & 255) << 8);
@@ -185,12 +209,17 @@ final class UsbLink {
         else if (cmd == 0x90 && d.length >= 2) for (Listener l : listeners) l.onKey(d[0] & 0xFF, d[1] != 0);
     }
 
+    /** 訊號鏈從手機端數起通了幾段：1 = S3-B，2 = S3-A，3 = 鍵盤或鼠標。 */
+    int links() { return !replying() ? 0 : (flags & 1) == 0 ? 1 : (flags & 6) == 0 ? 2 : 3; }
+
+    /** 現在的狀況，以及斷線時該做什麼。 */
     String describe() {
-        if (!present()) return "未偵測到 S3-B（檢查 USB 線和 OTG 開關）";
-        if (!connected()) return "已偵測到 S3-B，等待 USB 授權";
-        if (!replying()) return "S3-B 已連接，等待回應";
-        if ((flags & 1) == 0) return "S3-B 正常，但沒收到 S3-A 的鍵鼠資料";
-        return "連線正常　鍵盤：" + ((flags & 2) != 0 ? "有" : "無") + "　鼠標：" + ((flags & 4) != 0 ? "有" : "無")
-                + "　" + ((flags & 8) != 0 ? "編輯中" : (flags & 16) != 0 ? "遊戲模式" : "普通鼠標模式");
+        if (!present()) return "找不到 S3-B。檢查 USB 線，並打開手機的 OTG。";
+        if (!connected()) return "找到 S3-B，等待 USB 授權。請在彈出的視窗按允許。";
+        if (!replying()) return "S3-B 沒有回應。重新插拔 USB 線。";
+        if ((flags & 1) == 0) return "S3-B 正常，收不到 S3-A。檢查 S3-A 的供電和兩板連線。";
+        if ((flags & 6) == 0) return "兩塊板正常，沒偵測到鍵盤和鼠標。檢查 S3-A 的 USB 口。";
+        String mode = (flags & 8) != 0 ? "編輯中" : (flags & 16) != 0 ? "遊戲模式" : "普通鼠標模式";
+        return ((flags & 2) == 0 ? "沒偵測到鍵盤，鼠標正常" : (flags & 4) == 0 ? "沒偵測到鼠標，鍵盤正常" : "全部連線正常") + "・" + mode;
     }
 }

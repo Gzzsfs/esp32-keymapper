@@ -10,21 +10,39 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
 import android.widget.*;
 
+/** 三個分頁：控制（連線和啟動）、遊戲（選鍵位）、設定。細項放在底部面板。 */
 public class MainActivity extends Activity implements UsbLink.Listener {
     private final Handler h = new Handler(Looper.getMainLooper());
     private UsbLink usb;
     private Store store;
-    private TextView status;
-    private RadioGroup list;
-    private Button start;
-    private boolean waiting;
+    private Ui ui;
+    private FrameLayout root, stage;                     // stage = 玻璃底下的內容：背景和分頁
+    private View backdrop, dim;
+    private Ui.Pill pill;
+    private final ScrollView[] pages = new ScrollView[3];
+    private final FrameLayout[] roots = new FrameLayout[3];   // 每個分頁一層，推入的頁面也放在這裡
+    private final LinearLayout[] tabs = new LinearLayout[3];
+    private LinearLayout dock, items;
+    private GlassView sync, sheet, bar, lens;
+    private DragFrame sheetFrame, detail, tabFrame;
+    private Spring sheetMove, push, pos, lift, syncShow, flip;
+    private boolean syncOn, lifted;
+    private int shown = -1;
+    private Profile sheetGame;
+    private ChainView chain;
+    private TextView state, stateDetail, mode, syncText;
+    private Button write;
+    private boolean waiting, land;
+    private int tab, insetTop, insetBottom;
 
     private final Runnable tick = new Runnable() {
         @Override public void run() {
-            usb.connect(false);
-            usb.send(UsbLink.PING);
+            usb.poll();
             onStatus();
             h.postDelayed(this, 1000);
         }
@@ -34,59 +52,645 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         super.onCreate(b);
         usb = UsbLink.get(this);
         store = Store.get(this);
-        int pad = (int) (16 * getResources().getDisplayMetrics().density);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(pad, pad, pad, pad);
-        status = new TextView(this);
-        status.setTextSize(16);
-        status.setPadding(0, 0, 0, pad);
-        root.addView(status);
-        list = new RadioGroup(this);
-        root.addView(list);
-        button(root, "新增遊戲", () -> ask("遊戲名稱", "", s -> { store.profiles.add(Profile.defaults(s)); choose(store.profiles.size() - 1); }));
-        button(root, "改名", () -> ask("遊戲名稱", store.current().name, s -> { store.current().name = s; store.save(); refresh(); }));
-        button(root, "刪除", () -> {
-            if (store.profiles.size() == 1) { toast("至少保留一個"); return; }
-            new AlertDialog.Builder(this).setMessage("刪除「" + store.current().name + "」的鍵位？").setNegativeButton("取消", null)
-                    .setPositiveButton("刪除", (d, w) -> { store.profiles.remove(store.selected); choose(0); }).show();
+        ui = new Ui(this, true);                          // 背景圖偏暗，介面一律用白字和透明玻璃
+        tab = b == null ? 0 : b.getInt("tab");
+        setContentView(layout());
+        int f = View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
+        root.setSystemUiVisibility(f);
+        if (Build.VERSION.SDK_INT >= 29) getWindow().setNavigationBarContrastEnforced(false);
+        root.setOnApplyWindowInsetsListener((v, in) -> {
+            insets(in.getSystemWindowInsetLeft(), in.getSystemWindowInsetTop(), in.getSystemWindowInsetRight(), in.getSystemWindowInsetBottom());
+            return in.consumeSystemWindowInsets();
         });
-        button(root, "把選中的鍵位寫入 S3-B", this::send);
-        start = button(root, "", this::toggleOverlay);
-        TextView help = new TextView(this);
-        help.setText("用法：選擇遊戲 → 啟動懸浮球 → 進入遊戲 → 點懸浮球編輯 → 保存。\n"
-                + "遊戲輪盤上方有奔跑鈕時：編輯中點搖桿，開啟 Shift 奔跑，再上下拖動奔跑鈕對準。\n"
-                + "啟動懸浮球並關閉編輯後，按住左 Alt 顯示遊戲游標，左鍵點擊或拖曳，放開 Alt 恢復視角。左 Alt 請勿另行綁定。\n"
-                + "遊戲中按 ` 鍵（Esc 下方）切換遊戲模式和普通鼠標。\n"
-                + "懸浮球會擋住它下面的觸控，請拖到沒有按鍵的位置。");
-        help.setPadding(0, pad, 0, 0);
-        root.addView(help);
-        ScrollView sv = new ScrollView(this);
-        sv.addView(root);
-        setContentView(sv);
-        if (Build.VERSION.SDK_INT >= 33) requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
-        refresh();
+        if (b == null && Build.VERSION.SDK_INT >= 33) requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
     }
 
-    @Override protected void onResume() { super.onResume(); usb.add(this); usb.connect(true); h.post(tick); refresh(); }
+    @Override protected void onSaveInstanceState(Bundle b) { super.onSaveInstanceState(b); b.putInt("tab", tab); }
+    @Override protected void onResume() { super.onResume(); build(); usb.add(this); usb.connect(true); h.post(tick); }
     @Override protected void onPause() { h.removeCallbacksAndMessages(null); usb.remove(this); waiting = false; super.onPause(); }
-
-    private void choose(int i) { store.selected = i; store.save(); refresh(); }
-
-    private void refresh() {
-        list.setOnCheckedChangeListener(null);
-        list.removeAllViews();
-        for (int i = 0; i < store.profiles.size(); i++) {
-            RadioButton r = new RadioButton(this);
-            r.setId(i + 1);
-            r.setText(store.profiles.get(i).name);
-            r.setTextSize(18);
-            list.addView(r);
-        }
-        list.check(store.selected + 1);
-        list.setOnCheckedChangeListener((g, id) -> { if (id > 0) { store.selected = id - 1; store.save(); } });
-        start.setText(!Settings.canDrawOverlays(this) ? "授予懸浮窗權限" : OverlayService.running ? "停止懸浮球" : "啟動懸浮球");
+    @Override public void onBackPressed() {
+        if (sheet != null) closeSheet(0);
+        else if (detail != null) pop(0);
+        else if (tab != 0) show(0);
+        else super.onBackPressed();
     }
+
+    // ------------------------------------------------------------ 骨架
+
+    private View layout() {
+        root = new FrameLayout(this);
+        stage = new FrameLayout(this);
+        backdrop = new GlassView.Backdrop(ui);
+        ui.wall = backdrop;
+        stage.addView(backdrop, new FrameLayout.LayoutParams(-1, -1));
+        int width = Math.min(getResources().getDisplayMetrics().widthPixels, ui.px(560));
+        for (int i = 0; i < 3; i++) {
+            roots[i] = new FrameLayout(this);
+            pages[i] = scroller();
+            roots[i].addView(pages[i], new FrameLayout.LayoutParams(width, -1, Gravity.CENTER_HORIZONTAL));
+            stage.addView(roots[i], new FrameLayout.LayoutParams(-1, -1));
+        }
+        root.addView(stage, new FrameLayout.LayoutParams(-1, -1));
+
+        // 橫屏高度不夠，寫入提示和標籤列排成一行
+        land = getResources().getDisplayMetrics().widthPixels > getResources().getDisplayMetrics().heightPixels;
+        dock = land ? ui.line() : ui.column();
+        dock.setGravity(Gravity.CENTER);
+        dock.setClipChildren(false);
+        dock.setClipToPadding(false);
+        // 鍵位還沒寫入時才出現，浮在標籤列上方
+        sync = new GlassView(ui, stage, -1, ui.glassTop).floating();
+        LinearLayout row = ui.line();
+        row.setPadding(ui.px(20), ui.px(5), ui.px(5), ui.px(5));
+        syncText = ui.text("", 15, ui.text, true);
+        row.addView(syncText, Ui.lp(0, -2, 1));
+        write = ui.button("寫入", true, this::send);
+        GlassView.springy(write);
+        row.addView(write);
+        sync.addView(row);
+        LinearLayout.LayoutParams sp = Ui.lp(Math.min(width - ui.px(40), ui.px(340)), -2, 0);
+        if (land) sp.rightMargin = ui.px(10); else sp.bottomMargin = ui.px(10);
+        dock.addView(sync, sp);
+        sync.setVisibility(View.GONE);
+        syncShow = new Spring(.4f, .7f, .002f, v -> {
+            sync.setAlpha(Math.max(0, Math.min(1, v)));
+            sync.setScaleX(.86f + .14f * v);
+            sync.setScaleY(.86f + .14f * v);
+            sync.setTranslationY((1 - v) * ui.px(18));
+        });
+
+        dock.addView(tabBar(), Ui.lp(-2, -2, 0));
+        root.addView(dock, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        insets(0, 0, 0, 0);
+        return root;
+    }
+
+    private BounceScroll scroller() {
+        BounceScroll v = new BounceScroll(this);
+        v.setVerticalFadingEdgeEnabled(true);             // 內容滑到狀態列下方時淡出
+        v.setFadingEdgeLength(ui.px(28));
+        v.setClipToPadding(false);                        // 卡片的投影會伸進左右留白，不能被裁掉
+        v.setClipChildren(false);
+        return v;
+    }
+
+    // ------------------------------------------------------------ 標籤列：按住會浮起一片透鏡，可以左右拖到其他分頁
+
+    private View tabBar() {
+        int tw = ui.px(92), pad = ui.px(5);
+        tabFrame = new DragFrame(this);
+        tabFrame.setClipChildren(false);
+        bar = new GlassView(ui, stage, -1, ui.glassTop).floating();
+        FrameLayout track = new FrameLayout(this);
+        track.setPadding(pad, pad, pad, pad);
+        track.setClipChildren(false);
+        track.setClipToPadding(false);
+        bar.setClipChildren(false);
+        pill = new Ui.Pill(3, ui.dark ? 0x2EFFFFFF : 0x1A000000, pad, 0);   // 平常的選取底色
+        track.setBackground(pill);
+        items = ui.line();
+        int[] icons = {R.drawable.ic_link, R.drawable.ic_game, R.drawable.ic_tune};
+        String[] names = {"控制", "遊戲", "設定"};
+        for (int i = 0; i < 3; i++) {
+            int k = i;
+            tabs[i] = ui.iconButton(icons[i], names[i], ui.text, () -> show(k));   // 只給無障礙服務用，觸控由 tabFrame 處理
+            tabs[i].setBackground(null);
+            items.addView(tabs[i], Ui.lp(tw, -2, 0));
+        }
+        // 透鏡放在圖示下面，折射的是背景照片；滑過的圖示自己放大，看起來像被透鏡放大
+        lens = new GlassView(ui, stage, -1, ui.dark ? 0x00FFFFFF : 0x66FFFFFF).lens();   // 清玻璃，不提亮
+        lens.setAlpha(1);                                 // 選取的分頁平常就有一片透鏡，按住時放大
+        track.addView(lens, new FrameLayout.LayoutParams(tw, -1));
+        track.addView(items, new FrameLayout.LayoutParams(-2, -1));   // 兩個都 MATCH_PARENT，FrameLayout 才會把透鏡量成標籤列內側的高度
+        bar.addView(track);
+        tabFrame.addView(bar, new FrameLayout.LayoutParams(-2, -2));
+
+        pos = new Spring(.34f, .78f, .002f, v -> {
+            pill.set(v, pill.alpha);
+            lens.setTranslationX(v * tw);
+            float stretch = Math.min(.16f, Math.abs(pos.velocity) * .025f);   // 移動越快拉得越長
+            float base = 1 + .2f * lift.value;
+            lens.setScaleX(base * (1 + stretch));
+            lens.setScaleY(base * (1 - stretch * .5f));
+            magnify();
+            int n = Math.max(0, Math.min(2, Math.round(v)));
+            if (n != shown) {
+                shown = n;
+                for (int i = 0; i < 3; i++) Ui.recolor(tabs[i], i == n ? ui.accent : ui.text);
+                if (lifted) Ui.tick(tabFrame);
+            }
+        });
+        lift = new Spring(.3f, .65f, .002f, v -> {
+            pill.set(pill.pos, 0);
+            lens.setScaleX(1 + .2f * v);
+            lens.setScaleY(1 + .2f * v);
+            magnify();
+        });
+        tabFrame.drag = new DragFrame.Drag() {
+            float offset;
+            float at(float x) { return (x - bar.getLeft() - pad - tw / 2f) / tw; }
+            @Override public boolean grab(float x, float y) {
+                lifted = true;
+                lift.to(1);
+                int k = Math.max(0, Math.min(2, Math.round(at(x))));
+                if (k != Math.round(pos.target)) pos.to(k);  // 按到別的分頁：透鏡先滑過去
+                offset = pos.target - at(x);
+                return true;
+            }
+            @Override public void move(float x, float y, float dx, float dy) {
+                float t = at(x) + offset;
+                if (t < 0) t = -Spring.rubber(-t * tw, bar.getWidth()) / tw;
+                else if (t > 2) t = 2 + Spring.rubber((t - 2) * tw, bar.getWidth()) / tw;
+                pos.to(t);
+            }
+            @Override public void end(float vx, float vy) {
+                lifted = false;
+                int k = Math.max(0, Math.min(2, Math.round(pos.target + vx / tw * .06f)));
+                pos.to(k);
+                lift.to(0);
+                show(k);
+            }
+        };
+        pos.snap(tab);
+        lift.snap(0);
+        return tabFrame;
+    }
+
+    /** 透鏡浮起時，它正下方的圖示跟著放大。 */
+    private void magnify() {
+        if (lift == null || pos == null) return;
+        for (int i = 0; i < 3; i++) {
+            float k = 1 + .14f * lift.value * Math.max(0, 1 - Math.abs(i - pos.value));
+            tabs[i].setScaleX(k);
+            tabs[i].setScaleY(k);
+        }
+    }
+
+    private void insets(int l, int t, int r, int b) {
+        insetTop = t;
+        insetBottom = b;
+        if (detail != null) { ScrollView d = (ScrollView) detail.getChildAt(0); d.setPadding(ui.px(20) + l, 0, ui.px(20) + r, 0); pad(d.getChildAt(0)); }
+        for (ScrollView p : pages) { p.setPadding(ui.px(20) + l, 0, ui.px(20) + r, 0); if (p.getChildCount() > 0) pad(p.getChildAt(0)); }
+        dock.setPadding(l, ui.px(12), r, Math.max(b, ui.px(8)) + ui.px(8));
+    }
+
+    /** 上下留白放在內容裡，捲動時才會從狀態列和玻璃底下穿過。 */
+    private void pad(View content) { content.setPadding(0, insetTop + ui.px(land ? 8 : 20), 0, insetBottom + ui.px(land ? 96 : 164)); }
+
+    private void show(int k) {
+        int from = tab;
+        boolean change = k != from;
+        if (change && detail != null) dropDetail();
+        if (flip != null) { flip.stop(); settle(); }
+        tab = k;
+        for (int i = 0; i < 3; i++) {
+            roots[i].setVisibility(i == k || change && i == from ? View.VISIBLE : View.GONE);
+            tabs[i].setSelected(i == k);
+        }
+        if (!lifted && Math.round(pos.target) != k) pos.to(k);
+        if (!change) return;
+        // 彈簧換頁：兩頁一起整頁水平滑動，背景圖不動，玻璃從背景上滑過；結尾略微衝過頭再回來
+        View in = roots[k], out = roots[from];
+        float d = (k > from ? 1 : -1) * Math.max(1, root.getWidth());
+        flip = new Spring(.55f, .84f, .0005f, p -> {
+            in.setTranslationX(d * (1 - p));
+            out.setTranslationX(-d * p);
+        });
+        flip.snap(0);
+        flip.then(this::settle).to(1);
+    }
+
+    /** 換頁動畫結束或被打斷：藏起舊分頁，全部歸位。 */
+    private void settle() {
+        flip = null;
+        for (int i = 0; i < 3; i++) {
+            View v = roots[i];
+            v.setTranslationX(0);
+            v.setScaleX(1);
+            v.setScaleY(1);
+            v.setAlpha(1);
+            v.setVisibility(i == tab ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private LinearLayout page(int i) {
+        LinearLayout l = ui.column();
+        l.setClipChildren(false);
+        pad(l);
+        int y = pages[i].getScrollY();
+        pages[i].removeAllViews();
+        pages[i].addView(l, new FrameLayout.LayoutParams(-1, -2));
+        pages[i].post(() -> pages[i].scrollTo(0, y));
+        return l;
+    }
+
+    private void title(LinearLayout to, String s, View action) {
+        LinearLayout row = ui.line();
+        row.setPadding(ui.px(4), 0, 0, ui.px(16));
+        row.setMinimumHeight(ui.px(64));
+        TextView t = ui.onWall(s, 34, true);
+        t.setLetterSpacing(-.01f);
+        row.addView(t, Ui.lp(0, -2, 1));
+        if (action != null) row.addView(action, Ui.lp(ui.px(48), ui.px(48), 0));
+        to.addView(row);
+    }
+
+    private void build() {
+        buildControl();
+        buildGames();
+        buildSettings();
+        show(tab);
+        onStatus();
+    }
+
+    private void choose(int i) { store.selected = i; store.save(); build(); }
+    private void changed() { store.save(); onStatus(); }
+
+    // ------------------------------------------------------------ 控制
+
+    private GlassView tile(LinearLayout content) {
+        GlassView g = new GlassView(ui, backdrop, 25, ui.glass);
+        content.setPadding(ui.px(20), ui.px(18), ui.px(20), ui.px(18));
+        g.addView(content, new FrameLayout.LayoutParams(-1, -1));
+        return g;
+    }
+
+    private void buildControl() {
+        LinearLayout l = page(0);
+        title(l, "鍵鼠映射", null);
+
+        LinearLayout link = ui.column();
+        state = ui.text("", 22, ui.text, true);
+        stateDetail = ui.text("", 15, ui.text, false);
+        stateDetail.setPadding(0, ui.px(2), 0, 0);
+        chain = new ChainView(ui);
+        LinearLayout.LayoutParams cp = Ui.lp(-1, -2, 0);
+        cp.topMargin = ui.px(18);
+        link.addView(state);
+        link.addView(stateDetail);
+        link.addView(chain, cp);
+        l.addView(tile(link), Ui.lp(-1, -2, 0));
+
+        Profile p = store.current();
+        LinearLayout game = ui.column(), head = ui.line();
+        TextView name = ui.text(p.name, 20, ui.text, true);
+        name.setMaxLines(2);
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        head.addView(name, Ui.lp(0, -2, 1));
+        mode = ui.text("", 15, ui.text, false);
+        mode.setPadding(ui.px(12), 0, 0, 0);
+        head.addView(mode);
+        game.addView(head);
+        LinearLayout.LayoutParams mp = Ui.lp(-1, -2, 0);
+        mp.topMargin = ui.px(14);
+        game.addView(ui.clear(new MapView(ui, p), 18), mp);
+        GlassView gt = tile(game);
+        gt.setOnClickListener(v -> show(1));
+        gt.setContentDescription("目前遊戲：" + p.name + "，前往遊戲分頁");
+        GlassView.springy(gt);
+        LinearLayout.LayoutParams pp = Ui.lp(-1, -2, 0);
+        pp.topMargin = ui.px(12);
+        l.addView(gt, pp);
+
+        boolean allowed = Settings.canDrawOverlays(this), running = OverlayService.running;
+        Button start = ui.button(!allowed ? "允許顯示懸浮窗" : running ? "停止懸浮球" : "啟動懸浮球", !running, this::toggleOverlay);
+        start.setTextSize(18);
+        start.setMinHeight(ui.px(56));
+        GlassView.springy(start);
+        LinearLayout.LayoutParams sp = Ui.lp(-1, -2, 0);
+        sp.topMargin = ui.px(20);
+        l.addView(start, sp);
+        TextView hint = ui.text(!allowed ? "懸浮球和遊戲游標要顯示在遊戲上方，需要這項權限。"
+                : running ? "進入遊戲後點懸浮球，就能調整鍵位。" : "啟動後再進入遊戲。", 15, ui.text, false);
+        hint.setTextColor(0xFFFFFFFF);
+        hint.setShadowLayer(6 * ui.dp, 0, ui.dp, 0x73000000);
+        hint.setGravity(Gravity.CENTER);
+        hint.setPadding(0, ui.px(10), 0, 0);
+        l.addView(hint, Ui.lp(-1, -2, 0));
+    }
+
+    // ------------------------------------------------------------ 遊戲
+
+    private void buildGames() {
+        LinearLayout l = page(1);
+        GlassView add = new GlassView(ui, backdrop, -1, ui.glassTop).floating().clear();
+        add.addView(ui.icon(R.drawable.ic_plus, ui.text), new FrameLayout.LayoutParams(ui.px(24), ui.px(24), Gravity.CENTER));
+        add.setContentDescription("新增遊戲");
+        add.setOnClickListener(v -> ask("新增遊戲", "", s -> { store.profiles.add(Profile.defaults(s)); choose(store.profiles.size() - 1); }));
+        GlassView.springy(add);
+        title(l, "遊戲", add);
+        LinearLayout card = ui.card(l);
+        card.setPadding(ui.px(6), ui.px(6), ui.px(6), ui.px(6));
+        for (int i = 0; i < store.profiles.size(); i++) gameRow(card, i);
+        TextView t = ui.onWall("點名稱切換鍵位，點右邊的圖示調整設定。", 15, false);
+        t.setPadding(ui.px(16), ui.px(10), ui.px(16), 0);
+        l.addView(t);
+    }
+
+    private void gameRow(LinearLayout to, int i) {
+        Profile g = store.profiles.get(i);
+        boolean on = i == store.selected;
+        LinearLayout row = ui.line();
+        if (on) ui.clear(row, 20);
+        LinearLayout name = ui.line();
+        name.setMinimumHeight(ui.px(64));
+        name.setPadding(ui.px(12), ui.px(8), ui.px(4), ui.px(8));
+        ImageView check = ui.icon(R.drawable.ic_check, ui.accent);
+        check.setVisibility(on ? View.VISIBLE : View.INVISIBLE);
+        LinearLayout.LayoutParams cp = Ui.lp(ui.px(24), ui.px(24), 0);
+        cp.rightMargin = ui.px(12);
+        name.addView(check, cp);
+        LinearLayout words = ui.column();
+        words.addView(ui.text(g.name, 17, ui.text, true));
+        words.addView(ui.text(g.nodes.size() + " 個按鍵" + (g.joyOn && g.sprintOn ? "・Shift 奔跑" : ""), 14, ui.sub, false));
+        name.addView(words, Ui.lp(0, -2, 1));
+        name.setContentDescription(g.name + (on ? "，使用中" : "，點一下使用"));
+        name.setBackground(ui.ripple(0, 20));
+        name.setOnClickListener(v -> { if (store.selected != i) { Ui.tick(v); choose(i); } });
+        row.addView(name, Ui.lp(0, -2, 1));
+        ImageView tune = ui.icon(R.drawable.ic_tune, ui.accent);
+        tune.setContentDescription(g.name + " 的設定");
+        tune.setBackground(ui.ripple(0, 999));
+        tune.setOnClickListener(v -> gameSheet(g));
+        row.addView(tune, Ui.lp(ui.px(56), ui.px(56), 0));
+        to.addView(row);
+    }
+
+    private void gameSheet(Profile p) {
+        LinearLayout set = openSheet(p.name);
+        sheetGame = p;
+        if (p.lookOn) ui.lookSettings(set, p, this::changed);
+        if (p.joyOn) ui.toggle(set, "Shift 奔跑", "給輪盤正上方有奔跑鈕的遊戲用。開啟後到遊戲裡的編輯畫面對準位置。", p.sprintOn, v -> { p.sprintOn = v; changed(); });
+        if (p.joyOn) ui.slider(set, "奔跑時斜向角度", "%.0f°", p.sprintAngle, 0, 80, false, v -> p.sprintAngle = Math.round(v), this::changed);
+        action(set, "顯示／隱藏游標的按鍵　[ " + Keys.name(p.toggleCode) + " ]", ui.text, () -> pickToggle(p));
+        java.util.List<String> uses = p.uses(p.toggleCode);
+        if (uses.size() > 1) ui.note(set, "⚠ 同一個鍵同時用於：" + String.join("、", uses), ui.warn);
+        LinearLayout row = ui.line();
+        Button rename = ui.button("改名", false, () -> ask("改名", p.name, s -> { p.name = s; store.save(); closeSheet(0); build(); }));
+        Button copy = ui.button("複製", false, () -> {
+            Profile k = new Profile();
+            k.copyFrom(p);
+            k.name = p.name + " 副本";
+            int at = store.profiles.indexOf(p) + 1;
+            store.profiles.add(at, k);
+            closeSheet(0);
+            choose(at);
+        });
+        Button delete = ui.button("刪除", false, () -> delete(p));
+        delete.setTextColor(ui.danger);
+        delete.setVisibility(store.profiles.size() > 1 ? View.VISIBLE : View.GONE);
+        for (Button b : new Button[]{rename, copy, delete}) {
+            LinearLayout.LayoutParams lp = Ui.lp(0, -2, 1);
+            lp.setMargins(ui.px(3), 0, ui.px(3), 0);
+            row.addView(b, lp);
+        }
+        row.setPadding(0, ui.px(12), 0, 0);
+        set.addView(row);
+    }
+
+    private void delete(Profile g) {
+        new AlertDialog.Builder(this).setTitle("刪除「" + g.name + "」？").setMessage("這套鍵位會從手機移除，無法復原。")
+                .setNegativeButton("取消", null).setPositiveButton("刪除", (d, w) -> {
+                    Profile now = store.current();
+                    store.profiles.remove(g);
+                    closeSheet(0);
+                    choose(Math.max(0, store.profiles.indexOf(now)));
+                }).show().getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(ui.danger);
+    }
+
+    private void pickToggle(Profile p) {
+        Integer[] codes = Keys.ALL.keySet().toArray(new Integer[0]);
+        String[] names = Keys.ALL.values().toArray(new String[0]);
+        new AlertDialog.Builder(this).setTitle("顯示／隱藏游標的按鍵").setNegativeButton("取消", null)
+                .setSingleChoiceItems(names, java.util.Arrays.asList(codes).indexOf(p.toggleCode), (d, k) -> {
+                    p.toggleCode = codes[k];
+                    d.dismiss();
+                    changed();
+                    gameSheet(p);
+                }).show();
+    }
+
+    // ------------------------------------------------------------ 設定
+
+    private void buildSettings() {
+        LinearLayout l = page(2);
+        title(l, "設定", null);
+        int[] bubble = {28, 36, 48}, cursor = {22, 28, 38};
+        String[] sizes = {"小", "中", "大"};
+        LinearLayout over = ui.card(l);
+        ui.segments(over, "懸浮球大小", sizes, index(bubble, store.bubbleSize), k -> { store.bubbleSize = bubble[k]; overlayChanged(); });
+        ui.slider(over, "懸浮球不透明度", "%.0f%%", store.bubbleAlpha * 100, 20, 100, false, v -> store.bubbleAlpha = v / 100, this::overlayChanged);
+        ui.segments(over, "遊戲游標大小", sizes, index(cursor, store.cursorSize), k -> { store.cursorSize = cursor[k]; overlayChanged(); });
+        int[] fps = {60, 90, 120};
+        ui.segments(over, "遊戲游標幀率", new String[]{"60", "90", "120"}, index(fps, store.cursorFps), k -> { store.cursorFps = fps[k]; overlayChanged(); });
+        ui.note(over, "螢幕不支援的幀率會自動降到螢幕的最高刷新率。", ui.sub);
+        space(l);
+        LinearLayout look = ui.card(l);
+        ui.toggle(look, "降低透明度", null, store.opaque, v -> { GlassView.opaque = store.opaque = v; overlayChanged(); refresh(root); });
+        space(l);
+        LinearLayout help = ui.card(l);
+        String key = Keys.name(store.current().toggleCode);
+        help(help, "開始使用", "1. 在「遊戲」分頁選好鍵位。\n2. 在「控制」分頁啟動懸浮球。\n3. 進入遊戲，點懸浮球調整鍵位，最後按保存。\n\n懸浮球會擋住它下面的觸控，請拖到沒有按鍵的位置。");
+        ui.divider(help);
+        help(help, "遊戲游標", "按 " + key + " 顯示箭頭，再按一次隱藏。箭頭每次從同一個位置出現（預設畫面中心，可在編輯畫面拖動「游標」十字）。顯示時左鍵點擊或拖曳，移動輪盤和其他按鍵照常可用，視角暫停。按鍵可在遊戲的設定裡更改。");
+        ui.divider(help);
+        help(help, "多功能按鍵", "在編輯畫面按「多功能」新增。短按：點一下按鍵位置。長按：手指按住不放，用鼠標拖向要選的東西（像 GTA 的武器輪盤），放開按鍵就選取。選單半徑和靈敏度在按鍵的設定裡調。");
+        ui.divider(help);
+        help(help, "Shift 奔跑", "在遊戲的設定裡開啟，再到編輯畫面上下拖動奔跑鈕，對準遊戲的圖示。按住 Shift 和前進鍵奔跑。");
+
+    }
+
+    private void space(LinearLayout l) { l.addView(new Space(this), Ui.lp(-1, ui.px(16), 0)); }
+
+    private static void refresh(View v) {
+        v.invalidate();
+        if (v instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) v).getChildCount(); i++) refresh(((ViewGroup) v).getChildAt(i));
+    }
+
+    private void help(LinearLayout to, String name, String body) {
+        Button b = action(to, name, ui.text, () -> {
+            TextView t = ui.text(body, 17, ui.text, false);
+            t.setLineSpacing(0, 1.3f);
+            t.setPadding(0, ui.px(12), 0, ui.px(12));
+            push(name, t);
+        });
+        b.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, chevron(), null);
+    }
+
+    private android.graphics.drawable.Drawable chevron() {
+        android.graphics.drawable.Drawable d = getDrawable(R.drawable.ic_chevron).mutate();
+        d.setTint(ui.sub);
+        return d;
+    }
+
+    // ------------------------------------------------------------ 推入頁：從右邊滑進來，往右滑或按返回鍵回去
+
+    private void push(String name, View body) {
+        if (detail != null) return;
+        FrameLayout host = roots[tab];
+        ScrollView under = pages[tab];
+        detail = new DragFrame(this);
+        detail.setClipChildren(false);
+        BounceScroll sc = scroller();
+        LinearLayout l = ui.column();
+        pad(l);
+        l.addView(new Space(this), Ui.lp(-1, ui.px(48), 0));
+        title(l, name, null);
+        ui.card(l).addView(body);
+        sc.addView(l, new FrameLayout.LayoutParams(-1, -2));
+        sc.setPadding(under.getPaddingLeft(), 0, under.getPaddingRight(), 0);
+        detail.addView(sc, new FrameLayout.LayoutParams(under.getLayoutParams()));
+        GlassView back = new GlassView(ui, backdrop, -1, ui.glassTop).floating().clear();
+        back.addView(ui.icon(R.drawable.ic_back, ui.text), new FrameLayout.LayoutParams(ui.px(24), ui.px(24), Gravity.CENTER));
+        back.setContentDescription("返回");
+        back.setOnClickListener(v -> pop(0));
+        GlassView.springy(back);
+        FrameLayout.LayoutParams bp = new FrameLayout.LayoutParams(ui.px(48), ui.px(48));
+        bp.leftMargin = ui.px(16) + Math.max(0, (host.getWidth() - under.getWidth()) / 2);
+        bp.topMargin = insetTop + ui.px(land ? 4 : 10);
+        detail.addView(back, bp);
+        host.addView(detail, new FrameLayout.LayoutParams(-1, -1));
+        float w = Math.max(1, host.getWidth());
+        push = new Spring(.42f, 1, .001f, p -> {
+            detail.setTranslationX((1 - p) * w);
+            under.setTranslationX(-.3f * w * p);           // 下面那頁往左退三成並淡出
+            under.setAlpha(1 - p);
+        });
+        push.snap(0);
+        push.to(1);
+        detail.drag = new DragFrame.Drag() {
+            @Override public boolean start(float x, float y, float dx, float dy) { return dx > 0 && dx > Math.abs(dy) * 1.5f; }
+            @Override public void move(float x, float y, float dx, float dy) {
+                push.stop();
+                push.value = Math.max(0, 1 - dx / w);
+                push.velocity = 0;
+                push.to(push.value, 0);
+            }
+            @Override public void end(float vx, float vy) {
+                if (vx > 600 * ui.dp || push.value < .5f && vx > -300 * ui.dp) pop(vx); else push.to(1, -vx / w);
+            }
+        };
+    }
+
+    private void pop(float vx) {
+        if (detail == null) return;
+        DragFrame d = detail;
+        float w = Math.max(1, d.getWidth());
+        push.then(() -> { if (d == detail) dropDetail(); }).to(0, -vx / w);
+    }
+
+    private void dropDetail() {
+        push.stop();
+        ((ViewGroup) detail.getParent()).removeView(detail);
+        detail = null;
+        pages[tab].setTranslationX(0);
+        pages[tab].setAlpha(1);
+    }
+
+    private Button action(LinearLayout to, String s, int color, Runnable r) {
+        Button b = ui.plain(s, color, r);
+        b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        b.setPadding(0, 0, 0, 0);
+        to.addView(b, Ui.lp(-1, -2, 0));
+        return b;
+    }
+
+    private static int index(int[] a, int v) { for (int i = 0; i < a.length; i++) if (a[i] == v) return i; return 1; }
+
+    // ------------------------------------------------------------ 底部面板
+
+    private LinearLayout openSheet(String name) {
+        boolean replace = sheet != null;
+        if (replace) root.removeView(sheetFrame);
+        else {
+            dim = new View(this);
+            dim.setBackgroundColor(0x59000000);          // 35% 壓暗
+            dim.setContentDescription("關閉面板");
+            dim.setOnClickListener(v -> closeSheet(0));
+            root.addView(dim, new FrameLayout.LayoutParams(-1, -1));
+        }
+        sheetFrame = new DragFrame(this);
+        sheet = new GlassView(ui, stage, 34, ui.glassTop).floating();
+        sheet.setClickable(true);
+        LinearLayout box = ui.column();
+        View grabber = new View(this);
+        grabber.setBackground(ui.round(ui.dark ? 0x66FFFFFF : 0x40000000, 3));
+        LinearLayout.LayoutParams gp = Ui.lp(ui.px(36), ui.px(5), 0);
+        gp.gravity = Gravity.CENTER_HORIZONTAL;
+        gp.topMargin = ui.px(6);
+        box.addView(grabber, gp);
+        LinearLayout head = ui.line();
+        head.setPadding(ui.px(22), ui.px(2), ui.px(10), ui.px(4));
+        TextView t = ui.text(name, 20, ui.text, true);
+        t.setMaxLines(2);
+        head.addView(t, Ui.lp(0, -2, 1));
+        head.addView(ui.button("完成", false, () -> closeSheet(0)));
+        box.addView(head);
+        LinearLayout body = ui.column();
+        body.setPadding(ui.px(22), ui.px(4), ui.px(22), ui.px(22));
+        BounceScroll sv = new BounceScroll(this);
+        sv.setVerticalFadingEdgeEnabled(true);
+        sv.addView(body);
+        box.addView(sv, Ui.lp(-1, 0, 1));
+        sheet.addView(box, new FrameLayout.LayoutParams(-1, -2));
+        sheetFrame.addView(sheet, new FrameLayout.LayoutParams(-1, -2));
+        int w = Math.min(getResources().getDisplayMetrics().widthPixels - ui.px(16), ui.px(560));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        lp.topMargin = insetTop + ui.px(24);
+        lp.bottomMargin = insetBottom + ui.px(8);
+        root.addView(sheetFrame, lp);
+        DragFrame f = sheetFrame;
+        if (!replace) {
+            float far = Math.max(root.getHeight(), getResources().getDisplayMetrics().heightPixels);
+            sheetMove = new Spring(.45f, .88f, .5f, v -> {
+                if (sheetFrame == null) return;
+                sheetFrame.setTranslationY(v);
+                float open = 1 - Math.max(0, v) / Math.max(1, sheetFrame.getHeight() > 0 ? sheetFrame.getHeight() + lp.bottomMargin : far);
+                dim.setAlpha(Math.max(0, Math.min(1, open)));
+                dock.setAlpha(Math.max(0, 1 - open));
+            });
+            sheetMove.snap(far);
+            sheetMove.to(0);
+        }
+        // 往下拖關閉：拖標題列，或內容已捲到頂端時拖任何地方
+        f.drag = new DragFrame.Drag() {
+            @Override public boolean start(float x, float y, float dx, float dy) {
+                return dy > 0 && dy > Math.abs(dx) && (y < head.getBottom() || sv.getScrollY() == 0);
+            }
+            @Override public void move(float x, float y, float dx, float dy) {
+                float v = dy > 0 ? dy : -Spring.rubber(-dy, f.getHeight()) * .3f;
+                sheetMove.stop();
+                sheetMove.value = v;
+                sheetMove.to(v, 0);
+            }
+            @Override public void end(float vx, float vy) {
+                if (vy > 900 * ui.dp || sheetMove.value > f.getHeight() * .3f && vy > -300 * ui.dp) closeSheet(vy);
+                else sheetMove.to(0, vy);
+            }
+        };
+        return body;
+    }
+
+    private void closeSheet(float vy) {
+        if (sheet == null) return;
+        View f = sheetFrame, d = dim;
+        sheet = null;
+        sheetFrame = null;
+        d.setClickable(false);
+        float h = f.getHeight() + ((FrameLayout.LayoutParams) f.getLayoutParams()).bottomMargin;
+        sheetMove = new Spring(.4f, 1, .5f, v -> {
+            f.setTranslationY(v);
+            float open = 1 - v / Math.max(1, h);
+            d.setAlpha(Math.max(0, open));
+            dock.setAlpha(Math.min(1, 1 - open));
+        });
+        sheetMove.value = f.getTranslationY();
+        sheetMove.then(() -> { root.removeView(f); root.removeView(d); dock.setAlpha(1); });
+        sheetMove.to(h, vy);
+        if (sheetGame != null) { sheetGame = null; buildGames(); onStatus(); }
+    }
+
+    // ------------------------------------------------------------ 動作
 
     private void toggleOverlay() {
         if (!Settings.canDrawOverlays(this)) {
@@ -95,43 +699,64 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         }
         Intent i = new Intent(this, OverlayService.class);
         if (OverlayService.running) stopService(i); else startForegroundService(i);
-        h.postDelayed(this::refresh, 300);
+        h.postDelayed(this::build, 300);
+    }
+
+    private void overlayChanged() {
+        store.saveOverlay();
+        if (OverlayService.running) startService(new Intent(this, OverlayService.class).setAction(OverlayService.APPEARANCE));
     }
 
     private void send() {
-        if (!usb.connected()) { usb.connect(true); toast("S3-B 未連接"); return; }
+        if (!usb.connected()) { usb.connect(true); toast("S3-B 還沒連接"); return; }
         waiting = true;
-        usb.send(UsbLink.SET_PROFILE, store.current().toBytes());
+        usb.sendProfile(store.current());
         h.postDelayed(() -> { if (waiting) { waiting = false; toast("S3-B 沒有回應，請再試一次"); } }, 2000);
     }
 
     @Override public void onProfileResult(int r) {
         if (!waiting) return;
         waiting = false;
-        toast(r == 1 ? "已寫入 S3-B" : r == 2 ? "已套用，但存檔失敗" : "S3-B 拒絕了這份鍵位");
+        if (r != 1) toast(r == 2 ? "已套用，但 S3-B 存檔失敗，斷電後會丟失" : "S3-B 拒絕了這份鍵位");
     }
 
-    @Override public void onStatus() { status.setText(usb.describe()); }
+    @Override public void onStatus() {
+        if (chain == null) return;
+        String s = usb.describe();
+        int cut = s.indexOf('。');
+        String first = cut < 0 ? s : s.substring(0, cut), rest = cut < 0 ? "" : s.substring(cut + 1);
+        int dot = first.lastIndexOf('・');
+        if (dot >= 0) first = first.substring(0, dot);
+        if (!first.contentEquals(state.getText())) state.setText(first);
+        if (!rest.contentEquals(stateDetail.getText())) stateDetail.setText(rest);
+        stateDetail.setVisibility(rest.isEmpty() ? View.GONE : View.VISIBLE);
+        mode.setText(dot < 0 ? "未連線" : s.substring(dot + 1));
+        chain.set(usb.links(), "連線狀況：" + s);
+        boolean same = usb.onBoard(store.current());
+        boolean want = usb.boardKnown() && !same || usb.connected() && !usb.boardKnown();
+        if (want != syncOn) {                            // 玻璃膠囊從下方浮現，消失時縮回去
+            syncOn = want;
+            if (want) { sync.setVisibility(View.VISIBLE); syncShow.then(null).to(1); }
+            else syncShow.then(() -> sync.setVisibility(View.GONE)).to(0);
+        }
+        syncText.setText(usb.boardKnown() ? "鍵位還沒寫入 S3-B" : "正在讀取 S3-B");
+    }
 
     private interface Text { void accept(String s); }
 
     private void ask(String title, String value, Text ok) {
         EditText e = new EditText(this);
         e.setText(value);
+        e.setHint("遊戲名稱");
         e.setSingleLine();
-        new AlertDialog.Builder(this).setTitle(title).setView(e).setNegativeButton("取消", null).setPositiveButton("確定", (d, w) -> {
+        e.setSelection(value.length());
+        FrameLayout box = new FrameLayout(this);
+        box.setPadding(ui.px(20), ui.px(8), ui.px(20), 0);
+        box.addView(e);
+        new AlertDialog.Builder(this).setTitle(title).setView(box).setNegativeButton("取消", null).setPositiveButton("完成", (d, w) -> {
             String s = e.getText().toString().trim();
             if (!s.isEmpty()) ok.accept(s);
         }).show();
-    }
-
-    private Button button(LinearLayout root, String s, Runnable r) {
-        Button b = new Button(this);
-        b.setText(s);
-        b.setAllCaps(false);
-        b.setOnClickListener(v -> r.run());
-        root.addView(b);
-        return b;
     }
 
     private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }

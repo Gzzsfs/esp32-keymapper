@@ -14,6 +14,11 @@ final class Store {
     private final SharedPreferences prefs;
     final List<Profile> profiles = new ArrayList<>();
     int selected;
+    // 懸浮球與游標：所有遊戲共用，只存在手機
+    int bubbleSize, cursorSize;                          // dp
+    int cursorFps;                                       // 遊戲游標的畫面更新率：60 / 90 / 120
+    boolean opaque;                                      // 降低透明度：玻璃改成不透明
+    float bubbleAlpha, bubbleX, bubbleY;                 // 位置是可用範圍的比例，轉屏後仍在畫面內
 
     static synchronized Store get(Context c) {
         if (instance == null) instance = new Store(c.getApplicationContext());
@@ -31,10 +36,22 @@ final class Store {
             prefs.edit().putString("list_broken", prefs.getString("list", "")).apply();
         }
         if (profiles.isEmpty()) profiles.add(Profile.defaults("我的遊戲"));
+        GlassView.opaque = opaque = prefs.getBoolean("opaque", false);
+        bubbleSize = prefs.getInt("bubbleSize", 36);
+        cursorSize = prefs.getInt("cursorSize", 28);
+        cursorFps = prefs.getInt("cursorFps", 120);
+        bubbleAlpha = prefs.getFloat("bubbleAlpha", .5f);
+        bubbleX = prefs.getFloat("bubbleX", 0);
+        bubbleY = prefs.getFloat("bubbleY", .15f);
         selected = Math.max(0, Math.min(prefs.getInt("selected", 0), profiles.size() - 1));
     }
 
     Profile current() { return profiles.get(selected); }
+
+    void saveOverlay() {
+        prefs.edit().putInt("bubbleSize", bubbleSize).putInt("cursorSize", cursorSize).putInt("cursorFps", cursorFps).putBoolean("opaque", opaque).putFloat("bubbleAlpha", bubbleAlpha)
+                .putFloat("bubbleX", bubbleX).putFloat("bubbleY", bubbleY).apply();
+    }
 
     void save() {
         try {
@@ -52,12 +69,14 @@ final class Store {
         o.put("joyOn", p.joyOn).put("joyX", p.joyX).put("joyY", p.joyY).put("joyR", p.joyR);
         JSONArray jc = new JSONArray();
         for (int c : p.joyCodes) jc.put(c);
-        o.put("joyCodes", jc).put("sprintOn", p.sprintOn).put("sprintReach", p.sprintReach);
+        o.put("joyCodes", jc).put("sprintOn", p.sprintOn).put("sprintReach", p.sprintReach).put("sprintAngle", p.sprintAngle);
+        o.put("cursorX", p.cursorX).put("cursorY", p.cursorY);
         o.put("lookOn", p.lookOn).put("lookX", p.lookX).put("lookY", p.lookY).put("lookW", p.lookW).put("lookH", p.lookH);
         o.put("sensX", p.sensX).put("sensY", p.sensY).put("lookMode", p.lookMode);
         JSONArray ns = new JSONArray();
         for (Profile.Node n : p.nodes)
-            ns.put(new JSONObject().put("type", n.type).put("code", n.code).put("x", n.x).put("y", n.y).put("x2", n.x2).put("y2", n.y2));
+            ns.put(new JSONObject().put("type", n.type).put("code", n.code).put("x", n.x).put("y", n.y).put("x2", n.x2).put("y2", n.y2)
+                    .put("size", n.size).put("menuR", n.menuR).put("menuSens", n.menuSens));
         return o.put("nodes", ns);
     }
 
@@ -69,6 +88,8 @@ final class Store {
         for (int i = 0; i < 4; i++) p.joyCodes[i] = o.getJSONArray("joyCodes").getInt(i);
         p.sprintOn = o.optBoolean("sprintOn", false);    // 舊存檔沒有這兩項
         p.sprintReach = Math.max(1.1f, Math.min(8f, (float) o.optDouble("sprintReach", 2.8)));
+        p.sprintAngle = Math.max(0, Math.min(80, o.optInt("sprintAngle", 45)));   // 以下是 APP 2.0 新增，舊存檔用預設值
+        p.cursorX = (float) o.optDouble("cursorX", .5); p.cursorY = (float) o.optDouble("cursorY", .5);
         p.lookOn = o.getBoolean("lookOn"); p.lookX = f(o, "lookX"); p.lookY = f(o, "lookY"); p.lookW = f(o, "lookW"); p.lookH = f(o, "lookH");
         p.sensX = f(o, "sensX"); p.sensY = f(o, "sensY");
         p.lookMode = o.optInt("lookMode", 0);            // 舊存檔沒有這一項
@@ -77,6 +98,8 @@ final class Store {
             JSONObject j = ns.getJSONObject(i);
             Profile.Node n = new Profile.Node(j.getInt("type"), j.getInt("code"), f(j, "x"), f(j, "y"));
             n.x2 = f(j, "x2"); n.y2 = f(j, "y2");
+            n.size = (float) j.optDouble("size", Profile.SIZE);
+            n.menuR = (float) j.optDouble("menuR", .2); n.menuSens = (float) j.optDouble("menuSens", 1);
             p.nodes.add(n);
         }
         return p;
