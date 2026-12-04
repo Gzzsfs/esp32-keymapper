@@ -262,7 +262,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         flip = new Spring(.5f, 1, .001f, p -> {
             in.setTranslationX(d * (1 - p));
             out.setTranslationX(-.3f * d * p);
-            out.setAlpha(1 - .7f * Math.max(0, Math.min(1, p)));
+            out.setAlpha(Math.max(0, 1 - p));            // 一路淡到全透明，結束時藏起來才不會突然消失
         });
         flip.snap(0);
         flip.then(this::settle).to(1);

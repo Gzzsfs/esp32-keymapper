@@ -86,7 +86,7 @@ const EFFECTS = [
   { id: 'parallax', name: '視差推入', sub: '新頁整頁推入，舊頁只退 30% 並淡出',
     desc: '像 iOS 推入下一頁：新頁從側邊整頁推進來，舊頁只往反方向退一小段並變淡，有前後層次。',
     params: { response: .5, damping: 1, depth: .3 },
-    apply(s, p, dir, W, P) { s.in.x = dir * W * (1 - p); s.out.x = -dir * W * P.depth * p; s.out.a = 1 - .7 * clamp(p, 0, 1); } },
+    apply(s, p, dir, W, P) { s.in.x = dir * W * (1 - p); s.out.x = -dir * W * P.depth * p; s.out.a = clamp(1 - p, 0, 1); } },
   { id: 'slideFade', name: '短距滑入淡入', sub: '只移動一小段，同時交叉淡化',
     desc: '新舊頁只橫移一小段距離（預設 48dp），同時交叉淡化。動作小、看起來輕盈，不會整個畫面晃。',
     params: { response: .4, damping: .9, distance: 48 },
