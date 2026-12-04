@@ -24,13 +24,17 @@ public class MainActivity extends Activity implements UsbLink.Listener {
     private FrameLayout root, stage;                     // stage = 玻璃底下的內容：背景和分頁
     private View backdrop, dim;
     private Ui.Pill pill;
-    private final ScrollView[] pages = new ScrollView[3];
-    private final FrameLayout[] roots = new FrameLayout[3];   // 每個分頁一層，推入的頁面也放在這裡
-    private final LinearLayout[] tabs = new LinearLayout[3];
+    private static final int TABS = 2;                  // 控制、設定；遊戲改成從控制頁點名稱打開
+    private final ScrollView[] pages = new ScrollView[TABS];
+    private final FrameLayout[] roots = new FrameLayout[TABS];   // 每個分頁一層，推入的頁面也放在這裡
+    private final LinearLayout[] tabs = new LinearLayout[TABS];
     private LinearLayout dock, items;
     private GlassView sync, sheet, bar, lens;
     private DragFrame sheetFrame, detail, tabFrame;
-    private Spring sheetMove, push, pos, lift, syncShow, flip;
+    private FrameLayout cover, gameSlot;                // cover = 遊戲切換頁；gameSlot = 控制頁放遊戲卡片的位置
+    private LinearLayout coverList;
+    private View gameTile;
+    private Spring sheetMove, push, pos, lift, syncShow, flip, zoom, swap;
     private boolean syncOn, lifted;
     private int shown = -1;
     private Profile sheetGame;
@@ -53,7 +57,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         usb = UsbLink.get(this);
         store = Store.get(this);
         ui = new Ui(this, true);                          // 背景圖偏暗，介面一律用白字和透明玻璃
-        tab = b == null ? 0 : b.getInt("tab");
+        tab = b == null ? 0 : Math.max(0, Math.min(TABS - 1, b.getInt("tab")));
         setContentView(layout());
         int f = View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
         root.setSystemUiVisibility(f);
@@ -70,6 +74,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
     @Override protected void onPause() { h.removeCallbacksAndMessages(null); usb.remove(this); waiting = false; super.onPause(); }
     @Override public void onBackPressed() {
         if (sheet != null) closeSheet(0);
+        else if (cover != null) closeSwitcher();
         else if (detail != null) pop(0);
         else if (tab != 0) show(0);
         else super.onBackPressed();
@@ -84,7 +89,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         ui.wall = backdrop;
         stage.addView(backdrop, new FrameLayout.LayoutParams(-1, -1));
         int width = Math.min(getResources().getDisplayMetrics().widthPixels, ui.px(560));
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < TABS; i++) {
             roots[i] = new FrameLayout(this);
             pages[i] = scroller();
             roots[i].addView(pages[i], new FrameLayout.LayoutParams(width, -1, Gravity.CENTER_HORIZONTAL));
@@ -149,9 +154,9 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         pill = new Ui.Pill(3, ui.dark ? 0x2EFFFFFF : 0x1A000000, pad, 0);   // 平常的選取底色
         track.setBackground(pill);
         items = ui.line();
-        int[] icons = {R.drawable.ic_link, R.drawable.ic_game, R.drawable.ic_tune};
-        String[] names = {"控制", "遊戲", "設定"};
-        for (int i = 0; i < 3; i++) {
+        int[] icons = {R.drawable.ic_link, R.drawable.ic_tune};
+        String[] names = {"控制", "設定"};
+        for (int i = 0; i < TABS; i++) {
             int k = i;
             tabs[i] = ui.iconButton(icons[i], names[i], ui.text, () -> show(k));   // 只給無障礙服務用，觸控由 tabFrame 處理
             tabs[i].setBackground(null);
@@ -173,10 +178,10 @@ public class MainActivity extends Activity implements UsbLink.Listener {
             lens.setScaleX(base * (1 + stretch));
             lens.setScaleY(base * (1 - stretch * .5f));
             magnify();
-            int n = Math.max(0, Math.min(2, Math.round(v)));
+            int n = Math.max(0, Math.min(TABS - 1, Math.round(v)));
             if (n != shown) {
                 shown = n;
-                for (int i = 0; i < 3; i++) Ui.recolor(tabs[i], i == n ? ui.accent : ui.text);
+                for (int i = 0; i < TABS; i++) Ui.recolor(tabs[i], i == n ? ui.accent : ui.text);
                 if (lifted) Ui.tick(tabFrame);
             }
         });
@@ -192,7 +197,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
             @Override public boolean grab(float x, float y) {
                 lifted = true;
                 lift.to(1);
-                int k = Math.max(0, Math.min(2, Math.round(at(x))));
+                int k = Math.max(0, Math.min(TABS - 1, Math.round(at(x))));
                 if (k != Math.round(pos.target)) pos.to(k);  // 按到別的分頁：透鏡先滑過去
                 offset = pos.target - at(x);
                 return true;
@@ -200,12 +205,12 @@ public class MainActivity extends Activity implements UsbLink.Listener {
             @Override public void move(float x, float y, float dx, float dy) {
                 float t = at(x) + offset;
                 if (t < 0) t = -Spring.rubber(-t * tw, bar.getWidth()) / tw;
-                else if (t > 2) t = 2 + Spring.rubber((t - 2) * tw, bar.getWidth()) / tw;
+                else if (t > TABS - 1) t = TABS - 1 + Spring.rubber((t - TABS + 1) * tw, bar.getWidth()) / tw;
                 pos.to(t);
             }
             @Override public void end(float vx, float vy) {
                 lifted = false;
-                int k = Math.max(0, Math.min(2, Math.round(pos.target + vx / tw * .06f)));
+                int k = Math.max(0, Math.min(TABS - 1, Math.round(pos.target + vx / tw * .06f)));
                 pos.to(k);
                 lift.to(0);
                 show(k);
@@ -219,7 +224,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
     /** 透鏡浮起時，它正下方的圖示跟著放大。 */
     private void magnify() {
         if (lift == null || pos == null) return;
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < TABS; i++) {
             float k = 1 + .14f * lift.value * Math.max(0, 1 - Math.abs(i - pos.value));
             tabs[i].setScaleX(k);
             tabs[i].setScaleY(k);
@@ -241,20 +246,23 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         int from = tab;
         boolean change = k != from;
         if (change && detail != null) dropDetail();
+        if (change && cover != null) dropSwitcher();
         if (flip != null) { flip.stop(); settle(); }
         tab = k;
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < TABS; i++) {
             roots[i].setVisibility(i == k || change && i == from ? View.VISIBLE : View.GONE);
             tabs[i].setSelected(i == k);
         }
         if (!lifted && Math.round(pos.target) != k) pos.to(k);
         if (!change) return;
-        // 彈簧換頁：兩頁一起整頁水平滑動，背景圖不動，玻璃從背景上滑過；結尾略微衝過頭再回來
+        // 視差推入：新頁從標籤的方向整頁推進來，舊頁只往反方向退三成並淡出；背景圖不動（用 design/tab-motion.html 選的）
         View in = roots[k], out = roots[from];
+        in.bringToFront();                               // 新頁要蓋在舊頁上面，往左切時也一樣
         float d = (k > from ? 1 : -1) * Math.max(1, root.getWidth());
-        flip = new Spring(.55f, .84f, .0005f, p -> {
+        flip = new Spring(.5f, 1, .001f, p -> {
             in.setTranslationX(d * (1 - p));
-            out.setTranslationX(-d * p);
+            out.setTranslationX(-.3f * d * p);
+            out.setAlpha(1 - .7f * Math.max(0, Math.min(1, p)));
         });
         flip.snap(0);
         flip.then(this::settle).to(1);
@@ -263,7 +271,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
     /** 換頁動畫結束或被打斷：藏起舊分頁，全部歸位。 */
     private void settle() {
         flip = null;
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < TABS; i++) {
             View v = roots[i];
             v.setTranslationX(0);
             v.setScaleX(1);
@@ -297,8 +305,8 @@ public class MainActivity extends Activity implements UsbLink.Listener {
 
     private void build() {
         buildControl();
-        buildGames();
         buildSettings();
+        if (cover != null) fillSwitcher();
         show(tab);
         onStatus();
     }
@@ -331,26 +339,14 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         link.addView(chain, cp);
         l.addView(tile(link), Ui.lp(-1, -2, 0));
 
-        Profile p = store.current();
-        LinearLayout game = ui.column(), head = ui.line();
-        TextView name = ui.text(p.name, 20, ui.text, true);
-        name.setMaxLines(2);
-        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        head.addView(name, Ui.lp(0, -2, 1));
-        mode = ui.text("", 15, ui.text, false);
-        mode.setPadding(ui.px(12), 0, 0, 0);
-        head.addView(mode);
-        game.addView(head);
-        LinearLayout.LayoutParams mp = Ui.lp(-1, -2, 0);
-        mp.topMargin = ui.px(14);
-        game.addView(ui.clear(new MapView(ui, p), 18), mp);
-        GlassView gt = tile(game);
-        gt.setOnClickListener(v -> show(1));
-        gt.setContentDescription("目前遊戲：" + p.name + "，前往遊戲分頁");
-        GlassView.springy(gt);
+        gameSlot = new FrameLayout(this);               // 換遊戲時新舊卡片在這裡疊著做視差推入
+        gameSlot.setClipChildren(false);
+        if (swap != null) swap.stop();
+        gameTile = gameTile(store.current(), -1);
+        gameSlot.addView(gameTile, new FrameLayout.LayoutParams(-1, -2));
         LinearLayout.LayoutParams pp = Ui.lp(-1, -2, 0);
         pp.topMargin = ui.px(12);
-        l.addView(gt, pp);
+        l.addView(gameSlot, pp);
 
         boolean allowed = Settings.canDrawOverlays(this), running = OverlayService.running;
         Button start = ui.button(!allowed ? "允許顯示懸浮窗" : running ? "停止懸浮球" : "啟動懸浮球", !running, this::toggleOverlay);
@@ -369,51 +365,186 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         l.addView(hint, Ui.lp(-1, -2, 0));
     }
 
-    // ------------------------------------------------------------ 遊戲
+    // ------------------------------------------------------------ 遊戲卡片：控制頁一張，切換頁每個遊戲一張，版面相同
 
-    private void buildGames() {
-        LinearLayout l = page(1);
+    /** at = -1：控制頁那張，點了打開切換頁；否則是切換頁第 at 個遊戲，點了選用。 */
+    private GlassView gameTile(Profile p, int at) {
+        boolean main = at < 0, on = main || at == store.selected;
+        LinearLayout game = ui.column(), head = ui.line();
+        head.setMinimumHeight(ui.px(36));
+        if (!main && on) {
+            ImageView check = ui.icon(R.drawable.ic_check, ui.accent);
+            LinearLayout.LayoutParams cp = Ui.lp(ui.px(22), ui.px(22), 0);
+            cp.rightMargin = ui.px(8);
+            head.addView(check, cp);
+        }
+        TextView name = ui.text(p.name, 20, on && !main ? ui.accent : ui.text, true);
+        name.setSingleLine();
+        name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        name.setMaxWidth(ui.px(main ? 220 : 200));
+        head.addView(name, Ui.lp(-2, -2, 0));
+        if (main) {
+            ImageView more = ui.icon(R.drawable.ic_chevron, ui.text);
+            LinearLayout.LayoutParams mp = Ui.lp(ui.px(20), ui.px(20), 0);
+            mp.leftMargin = ui.px(4);
+            head.addView(more, mp);
+        }
+        head.addView(new Space(this), Ui.lp(0, 1, 1));
+        if (main) {
+            mode = ui.text("", 15, ui.text, false);
+            mode.setPadding(ui.px(12), 0, 0, 0);
+            head.addView(mode);
+        } else {
+            head.addView(ui.text(p.nodes.size() + " 個按鍵", 15, ui.sub, false));
+            ImageView tune = ui.icon(R.drawable.ic_tune, ui.accent);
+            tune.setContentDescription(p.name + " 的設定");
+            tune.setBackground(ui.ripple(0, 999));
+            int pad = ui.px(9);
+            tune.setPadding(pad, pad, pad, pad);
+            tune.setOnClickListener(v -> gameSheet(p));
+            LinearLayout.LayoutParams tp = Ui.lp(ui.px(42), ui.px(42), 0);
+            tp.setMargins(ui.px(4), -ui.px(8), -ui.px(10), -ui.px(8));
+            head.addView(tune, tp);
+        }
+        game.addView(head);
+        LinearLayout.LayoutParams mp = Ui.lp(-1, -2, 0);
+        mp.topMargin = ui.px(14);
+        game.addView(ui.clear(new MapView(ui, p), 18), mp);
+        GlassView t = tile(game);
+        if (main) {
+            t.setOnClickListener(v -> openSwitcher());
+            t.setContentDescription("目前遊戲：" + p.name + "，點一下切換遊戲");
+        } else {
+            t.setOnClickListener(v -> { Ui.tick(v); pick(at); });
+            t.setContentDescription(p.name + (on ? "，使用中" : "，點一下使用"));
+        }
+        GlassView.springy(t);
+        return t;
+    }
+
+    // ------------------------------------------------------------ 遊戲切換頁：縮放推入，選好後控制頁的卡片用視差推入換掉
+
+    private void openSwitcher() {
+        if (cover != null || tab != 0) return;
+        FrameLayout host = roots[0];
+        ScrollView under = pages[0];
+        cover = new FrameLayout(this);
+        cover.setClipChildren(false);
+        BounceScroll sc = scroller();
+        LinearLayout l = ui.column();
+        l.setClipChildren(false);
+        pad(l);
+        l.addView(new Space(this), Ui.lp(-1, ui.px(48), 0));
         GlassView add = new GlassView(ui, backdrop, -1, ui.glassTop).floating().clear();
         add.addView(ui.icon(R.drawable.ic_plus, ui.text), new FrameLayout.LayoutParams(ui.px(24), ui.px(24), Gravity.CENTER));
         add.setContentDescription("新增遊戲");
-        add.setOnClickListener(v -> ask("新增遊戲", "", s -> { store.profiles.add(Profile.defaults(s)); choose(store.profiles.size() - 1); }));
+        add.setOnClickListener(v -> ask("新增遊戲", "", n -> { store.profiles.add(Profile.defaults(n)); pick(store.profiles.size() - 1); }));
         GlassView.springy(add);
-        title(l, "遊戲", add);
-        LinearLayout card = ui.card(l);
-        card.setPadding(ui.px(6), ui.px(6), ui.px(6), ui.px(6));
-        for (int i = 0; i < store.profiles.size(); i++) gameRow(card, i);
-        TextView t = ui.onWall("點名稱切換鍵位，點右邊的圖示調整設定。", 15, false);
-        t.setPadding(ui.px(16), ui.px(10), ui.px(16), 0);
+        title(l, "選擇遊戲", add);
+        coverList = ui.column();
+        coverList.setClipChildren(false);
+        l.addView(coverList, Ui.lp(-1, -2, 0));
+        TextView t = ui.onWall("點卡片使用這套鍵位，點右上的圖示改名、複製、刪除或調整設定。", 15, false);
+        t.setPadding(ui.px(16), ui.px(12), ui.px(16), 0);
         l.addView(t);
+        sc.addView(l, new FrameLayout.LayoutParams(-1, -2));
+        sc.setPadding(under.getPaddingLeft(), 0, under.getPaddingRight(), 0);
+        cover.addView(sc, new FrameLayout.LayoutParams(under.getLayoutParams()));
+        GlassView back = new GlassView(ui, backdrop, -1, ui.glassTop).floating().clear();
+        back.addView(ui.icon(R.drawable.ic_back, ui.text), new FrameLayout.LayoutParams(ui.px(24), ui.px(24), Gravity.CENTER));
+        back.setContentDescription("返回");
+        back.setOnClickListener(v -> closeSwitcher());
+        GlassView.springy(back);
+        FrameLayout.LayoutParams bp = new FrameLayout.LayoutParams(ui.px(48), ui.px(48));
+        bp.leftMargin = ui.px(16) + Math.max(0, (host.getWidth() - under.getWidth()) / 2);
+        bp.topMargin = insetTop + ui.px(land ? 4 : 10);
+        cover.addView(back, bp);
+        host.addView(cover, new FrameLayout.LayoutParams(-1, -1));
+        fillSwitcher();
+        // 縮放推入：切換頁從 90% 放大進來，控制頁放大到 108% 同時淡出
+        zoom = zoomSpring(.85f);
+        zoom.snap(0);
+        zoom.to(1);
     }
 
-    private void gameRow(LinearLayout to, int i) {
-        Profile g = store.profiles.get(i);
-        boolean on = i == store.selected;
-        LinearLayout row = ui.line();
-        if (on) ui.clear(row, 20);
-        LinearLayout name = ui.line();
-        name.setMinimumHeight(ui.px(64));
-        name.setPadding(ui.px(12), ui.px(8), ui.px(4), ui.px(8));
-        ImageView check = ui.icon(R.drawable.ic_check, ui.accent);
-        check.setVisibility(on ? View.VISIBLE : View.INVISIBLE);
-        LinearLayout.LayoutParams cp = Ui.lp(ui.px(24), ui.px(24), 0);
-        cp.rightMargin = ui.px(12);
-        name.addView(check, cp);
-        LinearLayout words = ui.column();
-        words.addView(ui.text(g.name, 17, ui.text, true));
-        words.addView(ui.text(g.nodes.size() + " 個按鍵" + (g.joyOn && g.sprintOn ? "・Shift 奔跑" : ""), 14, ui.sub, false));
-        name.addView(words, Ui.lp(0, -2, 1));
-        name.setContentDescription(g.name + (on ? "，使用中" : "，點一下使用"));
-        name.setBackground(ui.ripple(0, 20));
-        name.setOnClickListener(v -> { if (store.selected != i) { Ui.tick(v); choose(i); } });
-        row.addView(name, Ui.lp(0, -2, 1));
-        ImageView tune = ui.icon(R.drawable.ic_tune, ui.accent);
-        tune.setContentDescription(g.name + " 的設定");
-        tune.setBackground(ui.ripple(0, 999));
-        tune.setOnClickListener(v -> gameSheet(g));
-        row.addView(tune, Ui.lp(ui.px(56), ui.px(56), 0));
-        to.addView(row);
+    private Spring zoomSpring(float damping) {
+        FrameLayout c = cover;
+        ScrollView under = pages[0];
+        return new Spring(.45f, damping, .001f, p -> {
+            float q = Math.max(0, Math.min(1, p));
+            c.setScaleX(1 - .1f * (1 - p));
+            c.setScaleY(1 - .1f * (1 - p));
+            c.setAlpha(q);
+            under.setScaleX(1 + .08f * p);
+            under.setScaleY(1 + .08f * p);
+            under.setAlpha(Math.max(0, 1 - q * 1.5f));
+        });
+    }
+
+    private void fillSwitcher() {
+        coverList.removeAllViews();
+        for (int i = 0; i < store.profiles.size(); i++) {
+            LinearLayout.LayoutParams lp = Ui.lp(-1, -2, 0);
+            if (i > 0) lp.topMargin = ui.px(12);
+            coverList.addView(gameTile(store.profiles.get(i), i), lp);
+        }
+    }
+
+    /** 關掉切換頁：反向縮放回控制頁，不回彈。 */
+    private void closeSwitcher() {
+        if (cover == null) return;
+        FrameLayout c = cover;
+        float v = zoom.value, speed = zoom.velocity;
+        zoom.stop();
+        zoom = zoomSpring(1);
+        zoom.value = v;
+        zoom.then(() -> { if (c == cover) dropSwitcher(); }).to(0, speed);
+    }
+
+    private void dropSwitcher() {
+        if (zoom != null) zoom.stop();
+        ((ViewGroup) cover.getParent()).removeView(cover);
+        cover = null;
+        coverList = null;
+        View u = pages[0];
+        u.setScaleX(1);
+        u.setScaleY(1);
+        u.setAlpha(1);
+    }
+
+    private void pick(int i) {
+        boolean change = i != store.selected;
+        store.selected = i;
+        store.save();
+        closeSwitcher();
+        if (!change) return;
+        buildSettings();                                // 說明裡的游標按鍵跟著遊戲變
+        onStatus();
+        h.postDelayed(this::swapGame, 160);             // 等控制頁浮現一點再推，才看得到
+    }
+
+    /** 視差推入：新卡片從右邊整個推進來，舊卡片往左退三成並淡出。 */
+    private void swapGame() {
+        if (gameSlot == null) return;
+        if (swap != null) swap.stop();
+        for (int k = gameSlot.getChildCount() - 1; k >= 0; k--)   // 上一次還沒推完的直接收掉
+            if (gameSlot.getChildAt(k) != gameTile) gameSlot.removeViewAt(k);
+        View old = gameTile;
+        old.setTranslationX(0);
+        old.setAlpha(1);
+        View nu = gameTile(store.current(), -1);
+        gameSlot.addView(nu, new FrameLayout.LayoutParams(-1, -2));
+        gameTile = nu;
+        onStatus();
+        float w = Math.max(1, root.getWidth());
+        FrameLayout slot = gameSlot;
+        swap = new Spring(.5f, 1, .001f, p -> {
+            nu.setTranslationX(w * (1 - p));
+            old.setTranslationX(-.3f * w * p);
+            old.setAlpha(Math.max(0, 1 - p));
+        });
+        swap.snap(0);
+        swap.then(() -> slot.removeView(old)).to(1);
     }
 
     private void gameSheet(Profile p) {
@@ -473,7 +604,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
     // ------------------------------------------------------------ 設定
 
     private void buildSettings() {
-        LinearLayout l = page(2);
+        LinearLayout l = page(1);
         title(l, "設定", null);
         int[] bubble = {28, 36, 48}, cursor = {22, 28, 38};
         String[] sizes = {"小", "中", "大"};
@@ -490,7 +621,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         space(l);
         LinearLayout help = ui.card(l);
         String key = Keys.name(store.current().toggleCode);
-        help(help, "開始使用", "1. 在「遊戲」分頁選好鍵位。\n2. 在「控制」分頁啟動懸浮球。\n3. 進入遊戲，點懸浮球調整鍵位，最後按保存。\n\n懸浮球會擋住它下面的觸控，請拖到沒有按鍵的位置。");
+        help(help, "開始使用", "1. 在「控制」分頁點遊戲名稱，選好鍵位。\n2. 在「控制」分頁啟動懸浮球。\n3. 進入遊戲，點懸浮球調整鍵位，最後按保存。\n\n懸浮球會擋住它下面的觸控，請拖到沒有按鍵的位置。");
         ui.divider(help);
         help(help, "遊戲游標", "按 " + key + " 顯示箭頭，再按一次隱藏。箭頭每次從同一個位置出現（預設畫面中心，可在編輯畫面拖動「游標」十字）。顯示時左鍵點擊或拖曳，移動輪盤和其他按鍵照常可用，視角暫停。按鍵可在遊戲的設定裡更改。");
         ui.divider(help);
@@ -687,7 +818,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         sheetMove.value = f.getTranslationY();
         sheetMove.then(() -> { root.removeView(f); root.removeView(d); dock.setAlpha(1); });
         sheetMove.to(h, vy);
-        if (sheetGame != null) { sheetGame = null; buildGames(); onStatus(); }
+        if (sheetGame != null) { sheetGame = null; build(); }
     }
 
     // ------------------------------------------------------------ 動作

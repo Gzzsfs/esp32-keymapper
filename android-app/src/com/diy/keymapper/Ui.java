@@ -23,7 +23,8 @@ final class Ui {
     // 以下顏色在各自的卡片底色上，文字對比都在 4.5:1 以上
     final boolean dark;
     final int bg, card, field, text, sub, accent, fill, good, warn, danger, line, glass, glassTop, solid;
-    View wall;                                           // 玻璃取樣的背景；null = 只畫靜態玻璃（懸浮窗）
+    View wall;                                           // 玻璃取樣的背景；null = 只畫靜態玻璃
+    boolean overGame;                                    // 疊在遊戲上的懸浮窗：玻璃是透明的，系統投影會從玻璃透出來，所以不投影
 
     Ui(Context c, boolean dark) {
         this.c = c;

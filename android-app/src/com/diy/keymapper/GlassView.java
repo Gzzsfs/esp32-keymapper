@@ -131,7 +131,7 @@ final class GlassView extends FrameLayout {
             outer = lens ? null : inside(v);
             nested = outer != null;
             if (nested) level = 0;
-            if (!lens && source != null) {               // 投影：用系統的高度陰影，越上層越高、陰影越大越深；透明玻璃不投影
+            if (!lens && source != null && !ui.overGame) {   // 投影：用系統的高度陰影，越上層越高、陰影越大越深；透明玻璃不投影
                 v.setElevation(clear ? 0 : (level == 2 ? 14 : level == 1 ? 4 : 3) * ui.dp);
                 if (Build.VERSION.SDK_INT >= 28) {           // 主題的 spotShadowAlpha 是 1，深淺由顏色的透明度決定
                     float k = level == 2 ? FLOAT_SHADOW : CARD_SHADOW;
@@ -286,7 +286,7 @@ final class GlassView extends FrameLayout {
         }
 
         // 透明度 1 才有陰影。取得到背景時玻璃本身不透明（裡面是模糊過的背景圖），陰影不會透出來；懸浮窗不投影
-        @Override public void getOutline(Outline o) { o.setRoundRect(getBounds(), r()); o.setAlpha(source != null && !lens && !clear ? 1 : 0); }
+        @Override public void getOutline(Outline o) { o.setRoundRect(getBounds(), r()); o.setAlpha(source != null && !lens && !clear && !ui.overGame ? 1 : 0); }
         @Override public void setAlpha(int a) {}
         @Override public void setColorFilter(ColorFilter f) {}
         @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }

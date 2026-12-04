@@ -92,7 +92,6 @@ public class OverlayService extends Service implements UsbLink.Listener {
     private long confirmUntil;
     private TextView status;
     private IntConsumer capture;                 // 正在等待綁定的欄位
-    private static final int OVER_GAME = 0xD916181F;     // 取不到遊戲畫面來模糊，所以染深一點保證看得清
     private Button captureButton;
     private LinearLayout undo;
     private View picker;
@@ -140,6 +139,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
         running = true;
         dp = getResources().getDisplayMetrics().density;
         ui = new Ui(new ContextThemeWrapper(this, android.R.style.Theme_Material), true);   // 疊在遊戲上，固定深色
+        ui.overGame = true;
         wm = (WindowManager) getSystemService(WINDOW_SERVICE);
         dm = (DisplayManager) getSystemService(DISPLAY_SERVICE);
         display = dm.getDisplay(Display.DEFAULT_DISPLAY);
@@ -275,6 +275,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
         editor = new FrameLayout(this);
         canvas = new EditorView(this, p, editSize.x, editSize.y, this::select, this::commit);
         editor.addView(canvas, new FrameLayout.LayoutParams(-1, -1));
+        ui.wall = canvas;                                // 取不到遊戲畫面，玻璃只折射編輯畫布上的按鍵圈，遊戲直接透過來
 
         bar = ui.column();
         bar.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -317,7 +318,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
         rows.setGravity(Gravity.CENTER);
         for (LinearLayout group : new LinearLayout[]{tools, main}) {
             group.setPadding(ui.px(5), ui.px(3), ui.px(5), ui.px(3));
-            GlassView g = new GlassView(ui, canvas, -1, OVER_GAME);
+            GlassView g = new GlassView(ui, canvas, -1, ui.glassTop).floating();
             g.addView(group, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_VERTICAL));
             LinearLayout.LayoutParams gp = Ui.lp(-2, -2, 0);
             gp.setMargins(ui.px(4), ui.px(3), ui.px(4), ui.px(3));
@@ -328,7 +329,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
         status.setGravity(Gravity.CENTER);
         status.setMaxWidth(Math.min(editSize.x - ui.px(32), ui.px(480)));
         status.setPadding(ui.px(14), ui.px(5), ui.px(14), ui.px(5));
-        status.setBackground(ui.round(OVER_GAME, 16));
+        ui.glass(status, 16, ui.glassTop);
         LinearLayout.LayoutParams tp = Ui.lp(-2, -2, 0);
         tp.topMargin = ui.px(3);
         bar.addView(status, tp);
@@ -340,7 +341,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
         panelScroll = new BounceScroll(this);
         panelScroll.setVerticalFadingEdgeEnabled(true);
         panelScroll.addView(panel);
-        panelBox = new GlassView(ui, canvas, 28, OVER_GAME);
+        panelBox = new GlassView(ui, canvas, 28, ui.glassTop).floating();
         panelBox.setClickable(true);                      // 點到空白處不要穿透到畫布
         LinearLayout box = ui.column(), head = ui.line();
         head.setPadding(ui.px(18), ui.px(6), ui.px(6), 0);
@@ -387,6 +388,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
 
     private void closeEditor() {
         if (editor == null) return;
+        ui.wall = null;
         store.save();
         if (usb.boardKnown() && !usb.onBoard(store.current())) toast("修改已存在手機，還沒寫入 S3-B。按「保存」才會生效");
         usb.send(UsbLink.SET_EDIT, (byte) 0);
