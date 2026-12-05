@@ -6,8 +6,9 @@
 
 void usb_init(void);
 // 送出目前觸點（座標已轉成手機直屏方向）。沒有變化時不送；USB 忙時回傳 false，下次再試。
-bool usb_send_touch(const touch_t panel[MAPPER_SLOTS], uint32_t now_ms);
+bool usb_send_touch(const touch_t panel[MAPPER_SLOTS], uint32_t now_ms, uint8_t min_ms);
 bool usb_send_mouse(uint8_t buttons, int32_t dx, int32_t dy, int32_t wheel);
 // 標準 8 byte 鍵盤報告：修飾鍵、保留、6 個按鍵。沒有變化時不送；USB 忙時下次再試。
 void usb_send_keyboard(const uint8_t report[8]);
 uint32_t usb_touch_reports(void);
+void usb_touch_stats(uint32_t *busy, uint32_t *max_gap, uint32_t *downs);

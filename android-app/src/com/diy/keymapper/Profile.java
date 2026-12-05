@@ -38,6 +38,7 @@ final class Profile {
     float lookX = .48f, lookY = .12f, lookW = .34f, lookH = .62f;
     float sensX = 1f, sensY = 1f;                                 // 每個鼠標計數移動的像素
     int lookMode = 0;                                             // 邊緣換手：0 單指 1 雙指接力 2 單指穩定
+    int touchMs = 0;                                              // 觸控回報最短間隔（毫秒），0 = 每毫秒；有些遊戲收太密會卡
     final List<Node> nodes = new ArrayList<>();
 
     float sprintY() { return Math.max(0, joyY - joyR * sprintReach); }
@@ -60,7 +61,7 @@ final class Profile {
         joyX = o.joyX; joyY = o.joyY; joyR = o.joyR; sprintOn = o.sprintOn; sprintReach = o.sprintReach; sprintAngle = o.sprintAngle;
         cursorX = o.cursorX; cursorY = o.cursorY;
         lookX = o.lookX; lookY = o.lookY; lookW = o.lookW; lookH = o.lookH;
-        sensX = o.sensX; sensY = o.sensY; lookMode = o.lookMode;
+        sensX = o.sensX; sensY = o.sensY; lookMode = o.lookMode; touchMs = o.touchMs;
         List<Node> copy = new ArrayList<>();
         for (Node n : o.nodes) copy.add(n.copy());
         nodes.clear();
@@ -100,7 +101,7 @@ final class Profile {
         u16(o, Math.round(sensX * 256)); u16(o, Math.round(sensY * 256));
         u16(o, lookMode); u16(o, sprintOn ? Math.round(sprintReach * 100) : 0);
         frac(o, cursorX); frac(o, cursorY);
-        o.write(Math.max(0, Math.min(80, sprintAngle))); o.write(0); u16(o, 0);
+        o.write(Math.max(0, Math.min(80, sprintAngle))); o.write(Math.max(0, Math.min(20, touchMs))); u16(o, 0);
         for (int i = 0; i < n; i++) {
             Node k = nodes.get(i);
             o.write(k.type); o.write(k.code);
@@ -109,5 +110,67 @@ final class Profile {
             else { frac(o, k.x2); frac(o, k.y2); }
         }
         return o.toByteArray();
+    }
+
+    /** 板子上的鍵位 -> 模型，和 touch-side/web/profile.js 的 fromBytes 相同。不合法時回傳 null。
+     *  按鍵大小、名稱、關閉的輪盤和視角原本的位置不在二進位裡，用預設值；要保留手機上的請用 adopt。 */
+    static Profile fromBytes(byte[] b) {
+        if (b == null || b.length < 36 || b[0] != 'K' || b[1] != 'M' || (b[2] != 1 && b[2] != 2)) return null;
+        boolean v2 = b[2] == 2;
+        int head = v2 ? 44 : 36, count = b[5] & 255;
+        if ((b[3] & 255) > 3 || count > MAX_NODES || b.length != head + count * 10 || u16(b, 6) == 0 || u16(b, 8) == 0) return null;
+        Profile p = new Profile();
+        p.rotation = b[3]; p.toggleCode = b[4] & 255;
+        p.screenW = u16(b, 6); p.screenH = u16(b, 8);
+        int[] codes = {b[10] & 255, b[11] & 255, b[12] & 255, b[13] & 255};
+        p.joyOn = (codes[0] | codes[1] | codes[2] | codes[3]) != 0;
+        if (p.joyOn) p.joyCodes = codes;
+        p.joyX = f(b, 14); p.joyY = f(b, 16); p.joyR = f(b, 18);
+        p.lookOn = u16(b, 24) > 0;
+        p.lookX = f(b, 20); p.lookY = f(b, 22);
+        if (p.lookOn) { p.lookW = f(b, 24); p.lookH = f(b, 26); }
+        p.sensX = u16(b, 28) / 256f; p.sensY = u16(b, 30) / 256f;
+        p.lookMode = (b[32] & 255) <= 2 ? b[32] : 0;
+        int reach = u16(b, 34);
+        p.sprintOn = b[33] == 0 && reach >= 110 && reach <= 800;
+        if (p.sprintOn) p.sprintReach = reach / 100f;
+        if (v2) { p.cursorX = f(b, 36); p.cursorY = f(b, 38); p.sprintAngle = Math.min(80, b[40] & 255); p.touchMs = (b[41] & 255) <= 20 ? b[41] : 0; }
+        for (int i = 0; i < count; i++) {
+            int o = head + i * 10;
+            Node k = new Node(b[o] & 255, b[o + 1] & 255, f(b, o + 2), f(b, o + 4));
+            if (k.type < HOLD || k.type > (v2 ? MENU : SWIPE)) return null;
+            if (k.type == MENU) { k.menuR = f(b, o + 6); k.menuSens = u16(b, o + 8) / 256f; }
+            else { k.x2 = f(b, o + 6); k.y2 = f(b, o + 8); }
+            p.nodes.add(k);
+        }
+        return p;
+    }
+
+    private static int u16(byte[] b, int i) { return (b[i] & 255) | (b[i + 1] & 255) << 8; }
+    private static float f(byte[] b, int i) { return u16(b, i) / 65535f; }
+
+    /** 換成板子上的鍵位（例如網頁改過的），保留只存在手機上的東西：名稱、呼出游標的按鍵、按鍵大小（類型和按鍵相同、位置最近的那個）、
+     *  關閉的視角範圍和輪盤按鍵、關閉時的奔跑距離。格式不對時不改動並回傳 false。 */
+    boolean adopt(byte[] b) {
+        Profile q = fromBytes(b);
+        if (q == null) return false;
+        q.name = name;
+        q.toggleCode = toggleCode;                                // 所有遊戲共用，只在 APP 的設定裡改
+        if (!q.lookOn) { q.lookW = lookW; q.lookH = lookH; }
+        if (!q.joyOn) q.joyCodes = joyCodes.clone();
+        if (!q.sprintOn) q.sprintReach = sprintReach;
+        boolean[] used = new boolean[nodes.size()];
+        for (Node k : q.nodes) {
+            int best = -1;
+            float bestD = Float.MAX_VALUE;
+            for (int i = 0; i < nodes.size(); i++) {
+                Node n = nodes.get(i);
+                float d = (n.x - k.x) * (n.x - k.x) + (n.y - k.y) * (n.y - k.y);
+                if (!used[i] && n.type == k.type && n.code == k.code && d < bestD) { best = i; bestD = d; }
+            }
+            if (best >= 0) { used[best] = true; k.size = nodes.get(best).size; }
+        }
+        copyFrom(q);
+        return true;
     }
 }

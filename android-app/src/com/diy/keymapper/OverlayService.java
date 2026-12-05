@@ -269,6 +269,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
         // 狀態列和導航列在懸浮窗上層，會搶走觸控，所以按鈕要避開
         int top = systemSize("status_bar_height"), bottom = systemSize("navigation_bar_height");
         if (editSize.x < editSize.y) toast("目前是直屏。橫屏遊戲請先進入遊戲畫面再編輯");
+        else if (usb.webChanged(p)) toast("S3-B 的鍵位在網頁改過，和這裡不同。要用網頁的版本，先在 APP 控制頁按「讀回」");
 
         history.clear();
         last = snapshot(p);
@@ -519,8 +520,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
             }
             remove("移除移動輪盤", () -> p.joyOn = false);
         } else if (item == EditorView.CURSOR) {
-            ui.note(panel, "按「" + Keys.name(p.toggleCode) + "」顯示遊戲游標，再按一次隱藏。游標每次都從這個十字出現，拖動十字可以改位置。", ui.text);
-            keyField("顯示／隱藏游標", p.toggleCode, c -> p.toggleCode = c);
+            ui.note(panel, "按「" + Keys.name(p.toggleCode) + "」顯示遊戲游標，再按一次隱藏。游標每次都從這個十字出現，拖動十字可以改位置。按鍵在 APP 的「設定」更改。", ui.text);
             Button center = ui.button("放回畫面中心", false, () -> { p.cursorX = p.cursorY = .5f; canvas.invalidate(); commit(); });
             LinearLayout.LayoutParams lp2 = Ui.lp(-1, -2, 0);
             lp2.topMargin = ui.px(10);

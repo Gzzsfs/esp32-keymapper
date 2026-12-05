@@ -10,3 +10,4 @@ $J/java -cp "$O/j" com.diy.keymapper.Dump "$O/p1" "$O/p2"
 $J/javac -encoding UTF-8 -cp .tools/android/platform/android-34/android.jar -d "$O/j" android-app/src/com/diy/keymapper/Spring.java tests/java/com/diy/keymapper/SpringCheck.java
 $J/java -cp "$O/j:.tools/android/platform/android-34/android.jar" com.diy.keymapper.SpringCheck
 cc $F tests/test_profile.c common/mapper/profile.c -o "$O/c" && "$O/c" "$O/p1" "$O/p2"
+node tests/web_profile.js "$O/p1" "$O/p2"

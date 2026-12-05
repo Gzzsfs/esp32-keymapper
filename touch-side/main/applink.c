@@ -47,7 +47,7 @@ static void handle(uint8_t cmd, const uint8_t *d, uint16_t len)
         if (len == 1) app_cursor_rate(d[0]);
         break;
     case APP_SET_PROFILE: {
-        uint8_t ok = app_on_set_profile(d, len);
+        uint8_t ok = app_on_set_profile(EDIT_APP, d, len);
         send_frame(0x81, &ok, 1);
         break;
     }
@@ -55,10 +55,11 @@ static void handle(uint8_t cmd, const uint8_t *d, uint16_t len)
         send_frame(0x82, buf, app_on_get_profile(buf, sizeof buf));
         break;
     case APP_SET_EDIT:
-        if (len == 1) app_on_edit(d[0]);
+        if (len == 1) app_on_edit(EDIT_APP, d[0]);
         break;
     case APP_PING: {
-        const uint8_t r[2] = {APP_PROTOCOL_VERSION, app_on_flags()};
+        uint8_t r[4] = {APP_PROTOCOL_VERSION, app_on_flags()};
+        app_profile_rev(r + 2);
         send_frame(0x84, r, sizeof r);
         break;
     }
@@ -91,7 +92,7 @@ static void app_task(void *arg)
                 sent = now;
             }
         }
-        if (now - last_cmd > pdMS_TO_TICKS(3000)) app_on_edit(false);        // APP 關掉或當掉時恢復遊戲
+        if (now - last_cmd > pdMS_TO_TICKS(3000)) app_on_edit(EDIT_APP, false);   // APP 關掉或當掉時恢復遊戲
         if (n && now - last_rx > pdMS_TO_TICKS(200)) n = 0;                  // 丟棄不完整的幀
 
         uint8_t b;

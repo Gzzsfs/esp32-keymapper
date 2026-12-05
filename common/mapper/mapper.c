@@ -19,7 +19,8 @@
 #define STEADY_MS      18       // 穩定模式：抬起、按下各停這麼久（略多於 60fps 一幀）
 #define LOOK_BIAS      .35f     // 換手起點離中心多遠（相對區域大小）
 #define RELAY_MARGIN   .12f     // 離邊緣多近開始接力（最小值，速度快時自動加大）
-#define RELAY_MS       24       // 正常重疊時間，快到邊界時提前交接
+#define RELAY_MS       24       // 重疊時間上限，也用來估算要提前多遠開始接力
+#define RELAY_SHORT_MS 12       // 每次接力的重疊時間在 RELAY_SHORT_MS..RELAY_MS 之間隨機；快到邊界時提前交接
 #define RELAY_MIN_MS    4       // 留時間讓手機收到按下和抬起
 #define CATCHUP_STEPS  12       // 分攤換手積壓，當前輸入仍即時送出
 #define MIN_TAP_MS     25       // 點擊至少按住多久，避免低幀率遊戲漏掉
@@ -233,7 +234,7 @@ static void step_look(mapper_t *m, const profile_t *p, int32_t dx, int32_t dy, u
     uint32_t overlap = now - m->relay_ms;
     float tx = m->look_px + m->carry_x, ty = m->look_py + m->carry_y;
     bool blocked = tx < x0 || tx > x0 + w || ty < y0 || ty > y0 + h;
-    if (m->relay && overlap >= RELAY_MIN_MS && (blocked || overlap >= RELAY_MS)) {
+    if (m->relay && overlap >= RELAY_MIN_MS && (blocked || overlap >= m->relay_hold)) {
         t->down = false;
         m->look_slot = m->look_slot == 1 ? 2 : 1;
         t = &m->touch[m->look_slot];
@@ -290,6 +291,7 @@ static void step_look(mapper_t *m, const profile_t *p, int32_t dx, int32_t dy, u
                 m->touch[m->look_slot == 1 ? 2 : 1] = (touch_t){true, clampf(sx / p->screen_w, 0, 1), clampf(sy / p->screen_h, 0, 1)};
                 m->relay = true;
                 m->relay_ms = now;
+                m->relay_hold = random_ms(m, RELAY_SHORT_MS, RELAY_MS);
             }
         }
     }

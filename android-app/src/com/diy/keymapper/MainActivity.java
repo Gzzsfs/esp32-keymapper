@@ -40,13 +40,15 @@ public class MainActivity extends Activity implements UsbLink.Listener {
     private Profile sheetGame;
     private ChainView chain;
     private TextView state, stateDetail, mode, syncText;
-    private Button write;
+    private Button write, read;
     private boolean waiting, land;
+    private java.util.function.IntConsumer keyWait;      // 正在等鍵盤按鍵（選呼出游標的鍵）
     private int tab, insetTop, insetBottom;
 
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             usb.poll();
+            if (keyWait != null && usb.connected()) usb.send(UsbLink.SET_EDIT, (byte) 1);   // 板子 3 秒沒收到會自己退出
             onStatus();
             h.postDelayed(this, 1000);
         }
@@ -109,9 +111,14 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         row.setPadding(ui.px(20), ui.px(5), ui.px(5), ui.px(5));
         syncText = ui.text("", 15, ui.text, true);
         row.addView(syncText, Ui.lp(0, -2, 1));
+        read = ui.button("讀回", false, this::readBack);
+        GlassView.springy(read);
+        row.addView(read);
+        LinearLayout.LayoutParams gap = Ui.lp(-2, -2, 0);
+        gap.leftMargin = ui.px(6);
         write = ui.button("寫入", true, this::send);
         GlassView.springy(write);
-        row.addView(write);
+        row.addView(write, gap);
         sync.addView(row);
         LinearLayout.LayoutParams sp = Ui.lp(Math.min(width - ui.px(40), ui.px(340)), -2, 0);
         if (land) sp.rightMargin = ui.px(10); else sp.bottomMargin = ui.px(10);
@@ -438,7 +445,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         GlassView add = new GlassView(ui, backdrop, -1, ui.glassTop).floating().clear();
         add.addView(ui.icon(R.drawable.ic_plus, ui.text), new FrameLayout.LayoutParams(ui.px(24), ui.px(24), Gravity.CENTER));
         add.setContentDescription("新增遊戲");
-        add.setOnClickListener(v -> ask("新增遊戲", "", n -> { store.profiles.add(Profile.defaults(n)); pick(store.profiles.size() - 1); }));
+        add.setOnClickListener(v -> ask("新增遊戲", "", n -> { Profile g = Profile.defaults(n); g.toggleCode = store.toggleCode; store.profiles.add(g); pick(store.profiles.size() - 1); }));
         GlassView.springy(add);
         title(l, "選擇遊戲", add);
         coverList = ui.column();
@@ -518,7 +525,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         store.save();
         closeSwitcher();
         if (!change) return;
-        buildSettings();                                // 說明裡的游標按鍵跟著遊戲變
+        buildSettings();                                // 呼出游標按鍵的衝突提示跟著遊戲變
         onStatus();
         h.postDelayed(this::swapGame, 160);             // 等控制頁浮現一點再推，才看得到
     }
@@ -553,9 +560,6 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         if (p.lookOn) ui.lookSettings(set, p, this::changed);
         if (p.joyOn) ui.toggle(set, "Shift 奔跑", "給輪盤正上方有奔跑鈕的遊戲用。開啟後到遊戲裡的編輯畫面對準位置。", p.sprintOn, v -> { p.sprintOn = v; changed(); });
         if (p.joyOn) ui.slider(set, "奔跑時斜向角度", "%.0f°", p.sprintAngle, 0, 80, false, v -> p.sprintAngle = Math.round(v), this::changed);
-        action(set, "顯示／隱藏游標的按鍵　[ " + Keys.name(p.toggleCode) + " ]", ui.text, () -> pickToggle(p));
-        java.util.List<String> uses = p.uses(p.toggleCode);
-        if (uses.size() > 1) ui.note(set, "⚠ 同一個鍵同時用於：" + String.join("、", uses), ui.warn);
         LinearLayout row = ui.line();
         Button rename = ui.button("改名", false, () -> ask("改名", p.name, s -> { p.name = s; store.save(); closeSheet(0); build(); }));
         Button copy = ui.button("複製", false, () -> {
@@ -589,16 +593,36 @@ public class MainActivity extends Activity implements UsbLink.Listener {
                 }).show().getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(ui.danger);
     }
 
-    private void pickToggle(Profile p) {
-        Integer[] codes = Keys.ALL.keySet().toArray(new Integer[0]);
-        String[] names = Keys.ALL.values().toArray(new String[0]);
-        new AlertDialog.Builder(this).setTitle("顯示／隱藏游標的按鍵").setNegativeButton("取消", null)
-                .setSingleChoiceItems(names, java.util.Arrays.asList(codes).indexOf(p.toggleCode), (d, k) -> {
-                    p.toggleCode = codes[k];
-                    d.dismiss();
-                    changed();
-                    gameSheet(p);
-                }).show();
+    /** 按鍵盤上的鍵（板子在編輯模式才會回報按鍵），或從清單點選。左鍵要用來點畫面、滾輪沒有按住狀態，所以不能用。 */
+    private void pickToggle() {
+        java.util.List<Integer> codes = new java.util.ArrayList<>();
+        java.util.List<String> names = new java.util.ArrayList<>();
+        for (java.util.Map.Entry<Integer, String> e : Keys.ALL.entrySet())
+            if (toggleAllowed(e.getKey())) { codes.add(e.getKey()); names.add(e.getValue()); }
+        boolean live = usb.connected();
+        AlertDialog d = new AlertDialog.Builder(this).setTitle(live ? "按一下鍵盤上要用的鍵，或從清單選" : "從清單選（接上 S3-B 後也可以直接按鍵盤）")
+                .setNegativeButton("取消", null)
+                .setSingleChoiceItems(names.toArray(new String[0]), codes.indexOf(store.toggleCode), (x, k) -> { x.dismiss(); setToggle(codes.get(k)); })
+                .create();
+        keyWait = c -> { d.dismiss(); setToggle(c); };
+        d.setOnDismissListener(x -> { keyWait = null; if (usb.connected()) usb.send(UsbLink.SET_EDIT, (byte) 0); });
+        d.show();
+        if (live) usb.send(UsbLink.SET_EDIT, (byte) 1);
+    }
+
+    private static boolean toggleAllowed(int code) { return code != 0 && code != Keys.MOUSE_LEFT && code < 0xF5; }
+
+    private void setToggle(int code) {
+        boolean synced = usb.onBoard(store.current());
+        store.setToggle(code);
+        if (synced) send();                             // 板子上原本就是這份，直接更新；網頁改過時留給使用者決定
+        buildSettings();
+        onStatus();
+        toast("按「" + Keys.name(code) + "」顯示／隱藏遊戲游標");
+    }
+
+    @Override public void onKey(int code, boolean down) {
+        if (keyWait != null && down && toggleAllowed(code)) keyWait.accept(code);
     }
 
     // ------------------------------------------------------------ 設定
@@ -606,24 +630,30 @@ public class MainActivity extends Activity implements UsbLink.Listener {
     private void buildSettings() {
         LinearLayout l = page(1);
         title(l, "設定", null);
-        int[] bubble = {28, 36, 48}, cursor = {22, 28, 38};
+        int[] bubble = {28, 36, 48};
         String[] sizes = {"小", "中", "大"};
         LinearLayout over = ui.card(l);
         ui.segments(over, "懸浮球大小", sizes, index(bubble, store.bubbleSize), k -> { store.bubbleSize = bubble[k]; overlayChanged(); });
         ui.slider(over, "懸浮球不透明度", "%.0f%%", store.bubbleAlpha * 100, 20, 100, false, v -> store.bubbleAlpha = v / 100, this::overlayChanged);
-        ui.segments(over, "遊戲游標大小", sizes, index(cursor, store.cursorSize), k -> { store.cursorSize = cursor[k]; overlayChanged(); });
+        ui.slider(over, "遊戲游標大小", "%.0f dp", store.cursorSize, 16, 80, false, v -> store.cursorSize = Math.round(v), this::overlayChanged);
         int[] fps = {60, 90, 120};
         ui.segments(over, "遊戲游標幀率", new String[]{"60", "90", "120"}, index(fps, store.cursorFps), k -> { store.cursorFps = fps[k]; overlayChanged(); });
         ui.note(over, "螢幕不支援的幀率會自動降到螢幕的最高刷新率。", ui.sub);
+        String key = Keys.name(store.toggleCode);
+        Button pick = action(over, "呼出游標的按鍵　[ " + key + " ]", ui.text, this::pickToggle);
+        pick.setCompoundDrawablesRelativeWithIntrinsicBounds(null, null, chevron(), null);
+        ui.note(over, "按一下顯示遊戲游標，再按一次隱藏，所有遊戲共用。鍵盤沒有 ` 鍵時改成別的鍵。", ui.sub);
+        java.util.List<String> clash = new java.util.ArrayList<>();
+        for (Profile g : store.profiles) if (g.uses(store.toggleCode).size() > 1) clash.add(g.name);
+        if (!clash.isEmpty()) ui.note(over, "⚠ 這個鍵在「" + String.join("」「", clash) + "」也綁了別的功能，按下時會一起觸發", ui.warn);
         space(l);
         LinearLayout look = ui.card(l);
         ui.toggle(look, "降低透明度", null, store.opaque, v -> { GlassView.opaque = store.opaque = v; overlayChanged(); refresh(root); });
         space(l);
         LinearLayout help = ui.card(l);
-        String key = Keys.name(store.current().toggleCode);
         help(help, "開始使用", "1. 在「控制」分頁點遊戲名稱，選好鍵位。\n2. 在「控制」分頁啟動懸浮球。\n3. 進入遊戲，點懸浮球調整鍵位，最後按保存。\n\n懸浮球會擋住它下面的觸控，請拖到沒有按鍵的位置。");
         ui.divider(help);
-        help(help, "遊戲游標", "按 " + key + " 顯示箭頭，再按一次隱藏。箭頭每次從同一個位置出現（預設畫面中心，可在編輯畫面拖動「游標」十字）。顯示時左鍵點擊或拖曳，移動輪盤和其他按鍵照常可用，視角暫停。按鍵可在遊戲的設定裡更改。");
+        help(help, "遊戲游標", "按 " + key + " 顯示箭頭，再按一次隱藏。箭頭每次從同一個位置出現（預設畫面中心，可在編輯畫面拖動「游標」十字）。顯示時左鍵點擊或拖曳，移動輪盤和其他按鍵照常可用，視角暫停。按鍵可在「設定」更改。");
         ui.divider(help);
         help(help, "多功能按鍵", "在編輯畫面按「多功能」新增。短按：點一下按鍵位置。長按：手指按住不放，用鼠標拖向要選的東西（像 GTA 的武器輪盤），放開按鍵就選取。選單半徑和靈敏度在按鍵的設定裡調。");
         ui.divider(help);
@@ -845,6 +875,15 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         h.postDelayed(() -> { if (waiting) { waiting = false; toast("S3-B 沒有回應，請再試一次"); } }, 2000);
     }
 
+    /** 網頁改過 S3-B 的鍵位時，把板子上的那份拿回目前的遊戲。名稱和按鍵大小留著手機的。 */
+    private void readBack() {
+        byte[] b = usb.board();
+        if (b == null || !store.current().adopt(b)) { toast("讀不懂 S3-B 上的鍵位"); return; }
+        store.save();
+        build();
+        toast("已讀回網頁改過的鍵位");
+    }
+
     @Override public void onProfileResult(int r) {
         if (!waiting) return;
         waiting = false;
@@ -870,7 +909,9 @@ public class MainActivity extends Activity implements UsbLink.Listener {
             if (want) { sync.setVisibility(View.VISIBLE); syncShow.then(null).to(1); }
             else syncShow.then(() -> sync.setVisibility(View.GONE)).to(0);
         }
-        syncText.setText(usb.boardKnown() ? "鍵位還沒寫入 S3-B" : "正在讀取 S3-B");
+        boolean web = usb.webChanged(store.current());
+        syncText.setText(web ? "網頁改過 S3-B 的鍵位" : usb.boardKnown() ? "鍵位還沒寫入 S3-B" : "正在讀取 S3-B");
+        read.setVisibility(web ? View.VISIBLE : View.GONE);
     }
 
     private interface Text { void accept(String s); }

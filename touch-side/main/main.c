@@ -7,12 +7,14 @@
 #include "freertos/task.h"
 #include "driver/uart.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "esp_timer.h"
 #include "nvs_flash.h"
 #include "applink.h"
 #include "kmlink.h"
 #include "mapper.h"
 #include "usb.h"
+#include "web.h"
 
 static const char *TAG = "touch";
 
@@ -21,6 +23,7 @@ typedef struct {
     kmlink_rx_t rx;
     kmlink_state_t state;
     uint32_t last_ms;
+    uint32_t max_gap;               // 診斷：兩幀之間的最長間隔，讀取後歸零
     bool seen;
 } source_t;
 
@@ -31,8 +34,12 @@ static SemaphoreHandle_t lock;              // 保護以下設定和映射狀態
 static profile_t profile;
 static uint8_t raw[PROFILE_MAX_LEN];        // 原始 profile，供 APP 讀回
 static uint16_t raw_len;
+static volatile uint8_t revision;           // 每寫入一次加一；開機時隨機，APP 和網頁看到變了就重新讀取
+static volatile uint8_t writer;             // 最後是誰寫入的：EDIT_APP、EDIT_WEB，0 = 不知道
 static mapper_t mapper;
 static bool edit_mode;
+static uint8_t edit_src;                    // EDIT_APP | EDIT_WEB
+static uint32_t web_edit_ms;                // 網頁最後一次要求保持編輯的時間
 static volatile bool link_up;
 static volatile uint8_t link_flags;
 
@@ -54,19 +61,24 @@ static bool apply(const uint8_t *d, uint16_t len)
     return true;
 }
 
-uint8_t app_on_set_profile(const uint8_t *d, uint16_t len)
+uint8_t app_on_set_profile(uint8_t source, const uint8_t *d, uint16_t len)
 {
     if (!apply(d, len)) return 0;
+    writer = source;
+    revision++;
     nvs_handle_t h;
     esp_err_t err = nvs_open("keymap", NVS_READWRITE, &h);
     if (err == ESP_OK) {
         err = nvs_set_blob(h, "profile", d, len);
+        if (err == ESP_OK) err = nvs_set_u8(h, "writer", source);
         if (err == ESP_OK) err = nvs_commit(h);
         nvs_close(h);
     }
-    ESP_LOGI(TAG, "收到鍵位：%u 個按鍵，存檔 %s", profile.node_count, esp_err_to_name(err));
+    ESP_LOGI(TAG, "%s寫入鍵位：%u 個按鍵，存檔 %s", source == EDIT_WEB ? "網頁" : "APP ", profile.node_count, esp_err_to_name(err));
     return err == ESP_OK ? 1 : 2;
 }
+
+void app_profile_rev(uint8_t out[2]) { out[0] = revision; out[1] = writer; }
 
 static void load_profile(void)
 {
@@ -76,8 +88,11 @@ static void load_profile(void)
     bool ok = false;
     if (nvs_open("keymap", NVS_READONLY, &h) == ESP_OK) {
         ok = nvs_get_blob(h, "profile", buf, &len) == ESP_OK && apply(buf, len);
+        uint8_t w = 0;
+        if (ok && nvs_get_u8(h, "writer", &w) == ESP_OK) writer = w;
         nvs_close(h);
     }
+    revision = (uint8_t)esp_random();
     if (!ok) mapper.game_mode = false;      // 還沒設定鍵位時不輸出觸控
     ESP_LOGI(TAG, "%s", ok ? "已載入鍵位" : "沒有鍵位，等待 APP 寫入");
 }
@@ -91,15 +106,30 @@ uint16_t app_on_get_profile(uint8_t *out, uint16_t max)
     return n;
 }
 
-void app_on_edit(bool on)
+// 需持有 lock
+static void set_edit(uint8_t src)
+{
+    edit_src = src;
+    bool on = src != 0;
+    if (on == edit_mode) return;
+    edit_mode = on;
+    mapper_release(&mapper);
+    mapper.game_mode = !on && raw_len;
+    ESP_LOGI(TAG, "編輯模式 %s", on ? "開" : "關");
+}
+
+void app_on_edit(uint8_t source, bool on)
 {
     xSemaphoreTake(lock, portMAX_DELAY);
-    if (on != edit_mode) {
-        edit_mode = on;
-        mapper_release(&mapper);
-        mapper.game_mode = !on && raw_len;
-        ESP_LOGI(TAG, "編輯模式 %s", on ? "開" : "關");
-    }
+    if (on && source == EDIT_WEB) web_edit_ms = now_ms();
+    set_edit(on ? edit_src | source : edit_src & ~source);
+    xSemaphoreGive(lock);
+}
+
+void app_touches(touch_t out[MAPPER_SLOTS])
+{
+    xSemaphoreTake(lock, portMAX_DELAY);
+    memcpy(out, mapper.touch, sizeof mapper.touch);
     xSemaphoreGive(lock);
 }
 
@@ -155,8 +185,10 @@ static void rx_task(void *arg)
             kmlink_state_t st;
             if (!kmlink_feed(&s->rx, buf[i], &st)) continue;
             portENTER_CRITICAL(&src_lock);
+            uint32_t t = now_ms();
+            if (s->seen && t - s->last_ms > s->max_gap) s->max_gap = t - s->last_ms;
             s->state = st;
-            s->last_ms = now_ms();
+            s->last_ms = t;
             s->seen = true;
             portEXIT_CRITICAL(&src_lock);
         }
@@ -203,21 +235,35 @@ static void report_keys(const kmlink_state_t *in, int32_t wheel)
         if (d == p) continue;
         prev[c / 8] ^= 1 << (c % 8);
         applink_key_event(c, d);
+        web_key_event(c, d);
     }
-    if (wheel) applink_key_event(wheel > 0 ? CODE_WHEEL_UP : CODE_WHEEL_DOWN, true);
+    if (wheel) {
+        applink_key_event(wheel > 0 ? CODE_WHEEL_UP : CODE_WHEEL_DOWN, true);
+        web_key_event(wheel > 0 ? CODE_WHEEL_UP : CODE_WHEEL_DOWN, true);
+    }
 }
+
+#ifndef TOUCH_MS_DEFAULT
+#define TOUCH_MS_DEFAULT 0                  // 鍵位沒指定回報率時的最短間隔；2026-12-05 測過 4（250 次/秒），對卡頓沒有幫助
+#endif
+
+static volatile uint32_t loop_gap;          // 診斷：映射迴圈兩圈之間的最長間隔
 
 static void map_task(void *arg)
 {
     TickType_t wake = xTaskGetTickCount();
     touch_t panel[MAPPER_SLOTS];
+    uint32_t prev = now_ms();
     while (true) {
         xTaskDelayUntil(&wake, 1);
         uint32_t now = now_ms();
+        if (now - prev > loop_gap) loop_gap = now - prev;
+        prev = now;
         kmlink_state_t in;
         bool up = get_input(&in, now);
 
         xSemaphoreTake(lock, portMAX_DELAY);
+        if (edit_src & EDIT_WEB && (int32_t)(now - web_edit_ms) > 3000) set_edit(edit_src & ~EDIT_WEB);   // 網頁關掉了
         mapper.cursor_enabled = cursor_requested && now_ms() - cursor_request_ms < 3000 && raw_len && !edit_mode;
         if (up != link_up) {
             ESP_LOGI(TAG, "鍵鼠輸入%s", up ? "已連線" : "斷線，鬆開所有按鍵");
@@ -245,8 +291,9 @@ static void map_task(void *arg)
         }
         // 不再當普通鼠標和鍵盤（多數 Android 遊戲不認），累積的位移直接丟掉
         mapper.mouse_dx = mapper.mouse_dy = mapper.mouse_wheel = 0;
+        uint8_t min_ms = profile.touch_ms ? profile.touch_ms : TOUCH_MS_DEFAULT;
         xSemaphoreGive(lock);
-        usb_send_touch(panel, now);
+        usb_send_touch(panel, now, min_ms);
     }
 }
 
@@ -268,13 +315,23 @@ void app_main(void)
     open_uart(&sources[0], KMLINK_BAUD, 17, 18);
     open_uart(&sources[1], 115200, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
     xTaskCreatePinnedToCore(map_task, "map", 4096, NULL, 11, NULL, 1);
+    web_start();                            // 映射先跑起來，Wi-Fi 開機要一點時間
 
     uint32_t last = 0;
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(1000));
-        uint32_t n = usb_touch_reports();
-        if (n != last) ESP_LOGI(TAG, "觸控 %lu Hz，UART CRC 錯誤 %lu", (unsigned long)(n - last),
-                                (unsigned long)sources[0].rx.crc_errors);
+        uint32_t n = usb_touch_reports(), busy, gap, downs;
+        usb_touch_stats(&busy, &gap, &downs);
+        portENTER_CRITICAL(&src_lock);
+        uint32_t in_gap = sources[0].max_gap;
+        sources[0].max_gap = 0;
+        portEXIT_CRITICAL(&src_lock);
+        uint32_t lg = loop_gap;
+        loop_gap = 0;
+        // 有觸控時每秒一行，用來分辨卡頓出在哪一段：鍵鼠輸入 -> 映射 -> USB -> 手機
+        if (n != last) ESP_LOGI(TAG, "觸控 %lu 次/秒（限 %u ms），最長間隔 %lu ms，USB 忙 %lu，新按下 %lu｜鍵鼠幀最長間隔 %lu ms，CRC 錯 %lu｜映射迴圈最長 %lu ms",
+                                (unsigned long)(n - last), profile.touch_ms ? profile.touch_ms : TOUCH_MS_DEFAULT, (unsigned long)gap, (unsigned long)busy, (unsigned long)downs,
+                                (unsigned long)in_gap, (unsigned long)sources[0].rx.crc_errors, (unsigned long)lg);
         last = n;
     }
 }

@@ -97,6 +97,15 @@ void tud_hid_report_complete_cb(uint8_t itf, uint8_t const *report, uint16_t len
 }
 uint32_t usb_touch_reports(void) { return touch_reports; }
 
+// 診斷：手指按著時 USB 沒空送出的次數、兩次送出的最長間隔、新按下的手指數；讀取後歸零
+static volatile uint32_t stat_busy, stat_gap, stat_downs;
+
+void usb_touch_stats(uint32_t *busy, uint32_t *max_gap, uint32_t *downs)
+{
+    *busy = stat_busy; *max_gap = stat_gap; *downs = stat_downs;
+    stat_busy = stat_gap = stat_downs = 0;
+}
+
 void usb_init(void)
 {
     // 必須在 TinyUSB 啟動前填好，手機列舉時才讀得到
@@ -115,7 +124,7 @@ void usb_init(void)
 
 static uint16_t coord(float v) { return (uint16_t)lroundf((v < 0 ? 0 : v > 1 ? 1 : v) * 32767); }
 
-bool usb_send_touch(const touch_t t[MAPPER_SLOTS], uint32_t now)
+bool usb_send_touch(const touch_t t[MAPPER_SLOTS], uint32_t now, uint8_t min_ms)
 {
     static bool reported[MAPPER_SLOTS];
     static touch_report_t prev;
@@ -126,8 +135,10 @@ bool usb_send_touch(const touch_t t[MAPPER_SLOTS], uint32_t now)
         return true;
     }
     touch_report_t r = {0};
-    bool any_down = false;
+    bool any_down = false, tips = false, was_down = false;
     for (int i = 0; i < MAPPER_SLOTS; i++) {
+        tips |= t[i].down != reported[i];
+        was_down |= reported[i];
         if (!t[i].down && !reported[i]) continue;
         r.c[r.count].tip = t[i].down;           // 剛抬起的手指明確送一次 tip=0
         r.c[r.count].id = i;
@@ -138,8 +149,16 @@ bool usb_send_touch(const touch_t t[MAPPER_SLOTS], uint32_t now)
     }
     if (r.count == 0) { prev = r; return true; }
     if (any_down && !memcmp(&r, &prev, sizeof r) && now - prev_ms < KEEPALIVE_MS) return true;
-    if (!tud_hid_n_ready(ITF_TOUCH) || !tud_hid_n_report(ITF_TOUCH, RID_TOUCH, &r, sizeof r)) return false;
-    for (int i = 0; i < MAPPER_SLOTS; i++) reported[i] = t[i].down;
+    if (!tips && now - prev_ms < min_ms) return true;            // 限制回報率：只移動時等到間隔到了再送最新位置
+    if (!tud_hid_n_ready(ITF_TOUCH) || !tud_hid_n_report(ITF_TOUCH, RID_TOUCH, &r, sizeof r)) {
+        if (any_down) stat_busy++;
+        return false;
+    }
+    if (was_down && now - prev_ms > stat_gap) stat_gap = now - prev_ms;
+    for (int i = 0; i < MAPPER_SLOTS; i++) {
+        if (t[i].down && !reported[i]) stat_downs++;
+        reported[i] = t[i].down;
+    }
     prev = r;
     prev_ms = now;
     return true;

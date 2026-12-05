@@ -494,7 +494,13 @@ final class Ui {
     void lookSettings(LinearLayout to, Profile p, Runnable changed) {
         slider(to, "水平靈敏度", "%.2f", p.sensX, .05f, 10, true, v -> p.sensX = v, changed);
         slider(to, "垂直靈敏度", "%.2f", p.sensY, .05f, 10, true, v -> p.sensY = v, changed);
+        note(to, "快速轉向會卡時，先調高遊戲內的視角靈敏度，再調低這裡。手指滑的距離變短，換手就少。", sub);
         segments(to, "手指滑到視角區邊緣時", new String[]{"單指", "雙指接力", "單指穩定"}, p.lookMode, k -> { p.lookMode = k; changed.run(); });
         note(to, "單指最通用。雙指接力最順，但部分遊戲不支援。視角偶爾不動時用單指穩定。", sub);
+        int[] ms = {0, 2, 4, 8};
+        int at = 0;
+        for (int i = 0; i < ms.length; i++) if (ms[i] == p.touchMs) at = i;
+        segments(to, "觸控回報率（次／秒）", new String[]{"1000", "500", "250", "125"}, at, k -> { p.touchMs = ms[k]; changed.run(); });
+        note(to, "轉視角會卡、換手方式都試過時，調低試試。按下和放開不受影響。", sub);
     }
 }

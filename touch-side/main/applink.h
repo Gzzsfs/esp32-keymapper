@@ -6,8 +6,9 @@
 enum {
     APP_SET_PROFILE = 0x01,    // 內容 = profile 二進位；回覆 81 [1=成功 0=格式錯誤 2=已套用但存檔失敗]
     APP_GET_PROFILE = 0x02,    // 回覆 82 [profile 二進位，可能為空]
-    APP_SET_EDIT    = 0x03,    // [0/1] 編輯模式：停止觸控，鼠標當普通鼠標，並回報按鍵
-    APP_PING        = 0x04,    // 回覆 84 [協議版本, 旗標]；編輯模式需每秒 ping，否則 3 秒後自動退出
+    APP_SET_EDIT    = 0x03,    // [0/1] 編輯模式：停止觸控，並回報按鍵
+    APP_PING        = 0x04,    // 回覆 84 [協議版本, 旗標, 鍵位版本, 最後寫入者]；編輯模式需每秒 ping，否則 3 秒後自動退出
+                               // 鍵位版本每次寫入加一（開機時隨機），變了就重新 GET_PROFILE；寫入者 1 = APP，2 = 網頁，0 = 不知道
     APP_SET_ROTATION = 0x05,   // [0..3] 螢幕方向改變時由 APP 通知
     APP_CURSOR_ENABLE = 0x06, // 懸浮窗每秒續期，0 關閉
     APP_CURSOR_RATE = 0x07,   // [每秒幀數 30..240] 游標的畫面更新率，板子以兩倍頻率送出位置
@@ -17,10 +18,14 @@ enum {
 #define APP_PROTOCOL_VERSION 1
 // PING 回覆的旗標：bit0 S3-A 連線 bit1 鍵盤 bit2 鼠標 bit3 編輯模式 bit4 遊戲模式 bit5 有鍵位
 
+// 編輯模式的來源：APP 和網頁各自計時，任一個在編輯就停止觸控
+enum { EDIT_APP = 1, EDIT_WEB = 2 };
+
 // 由 main.c 實作
-uint8_t app_on_set_profile(const uint8_t *data, uint16_t len);
+uint8_t app_on_set_profile(uint8_t source, const uint8_t *data, uint16_t len);   // source = EDIT_APP 或 EDIT_WEB
+void app_profile_rev(uint8_t out[2]);                                               // [鍵位版本, 最後寫入者]
 uint16_t app_on_get_profile(uint8_t *out, uint16_t max);
-void app_on_edit(bool on);
+void app_on_edit(uint8_t source, bool on);
 void app_on_rotation(uint8_t rotation);
 uint8_t app_on_flags(void);
 

@@ -5,7 +5,7 @@ static uint16_t u16(const uint8_t *p) { return p[0] | (p[1] << 8); }
 // [0]'K' [1]'M' [2]版本 [3]rotation [4]toggle [5]node_count [6..7]w [8..9]h [10..13]上左下右
 // [14]joy_x [16]joy_y [18]joy_r [20]look_x [22]look_y [24]look_w [26]look_h [28]sens_x [30]sens_y
 // [32]look_mode（未知值當 0） [33]非 0 = 關閉奔跑（APP 1.4 寫過） [34..35]奔跑距離百分比，0 = 不用
-// 版本 2 加上 [36]游標 x [38]游標 y [40]斜跑角度（度，0..80） [41..43]保留
+// 版本 2 加上 [36]游標 x [38]游標 y [40]斜跑角度（度，0..80） [41]觸控回報間隔（毫秒，0 = 不限；舊版寫 0） [42..43]保留
 // 之後每個節點 10 byte：type code x y x2 y2
 bool profile_parse(const uint8_t *d, size_t len, profile_t *out)
 {
@@ -30,6 +30,7 @@ bool profile_parse(const uint8_t *d, size_t len, profile_t *out)
         .sens_x = u16(&d[28]), .sens_y = u16(&d[30]), .look_mode = d[32] <= LOOK_STEADY ? d[32] : LOOK_SINGLE,
         .cursor_x = v2 ? u16(&d[36]) : 32768, .cursor_y = v2 ? u16(&d[38]) : 32768,
         .sprint_angle = !v2 ? SPRINT_ANGLE_DEFAULT : d[40] <= 80 ? d[40] : 80,
+        .touch_ms = v2 && d[41] <= PROFILE_TOUCH_MS_MAX ? d[41] : 0,
     };
     for (int i = 0; i < n; i++) {
         const uint8_t *p = &d[head + i * PROFILE_NODE_LEN];

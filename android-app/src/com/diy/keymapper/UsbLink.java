@@ -36,6 +36,7 @@ final class UsbLink {
     private boolean asking;
     private long lastReply;
     int flags;
+    private int rev = -1, lastWriter;                    // S3-B 的鍵位版本（每寫入一次加一）、最後是誰寫的：1 APP、2 網頁
     private byte[] board, pending;                       // S3-B 上的鍵位（null = 還不知道）、正在寫入的鍵位
 
     private static final class Session {
@@ -114,6 +115,7 @@ final class UsbLink {
         Session s = session;
         session = null;
         flags = 0;
+        rev = -1; lastWriter = 0;
         board = pending = null;
         if (s != null) s.closed = true;             // 讀取執行緒負責釋放
         status();
@@ -135,6 +137,9 @@ final class UsbLink {
 
     boolean boardKnown() { return session != null && board != null; }
     boolean onBoard(Profile p) { return boardKnown() && java.util.Arrays.equals(board, p.toBytes()); }
+    /** S3-B 上的鍵位是網頁寫的，而且和這份不同：可以讀回，也可以用手機的蓋過去。 */
+    boolean webChanged(Profile p) { return lastWriter == 2 && boardKnown() && !onBoard(p); }
+    byte[] board() { return board; }
 
     void send(int cmd, byte... data) {
         Session s = session;
@@ -193,7 +198,15 @@ final class UsbLink {
     private void handle(Session s, int cmd, byte[] d) {
         if (session != s) return;
         lastReply = android.os.SystemClock.elapsedRealtime();
-        if (cmd == 0x84 && d.length >= 2) { flags = d[1] & 0xFF; for (Listener l : listeners) l.onStatus(); }
+        if (cmd == 0x84 && d.length >= 2) {
+            flags = d[1] & 0xFF;
+            if (d.length >= 4) {                        // 舊韌體只回兩個 byte
+                lastWriter = d[3] & 0xFF;
+                int r = d[2] & 0xFF;
+                if (r != rev) { rev = r; if (pending == null) send(GET_PROFILE); }   // 別人（網頁）寫過，重新讀取
+            }
+            for (Listener l : listeners) l.onStatus();
+        }
         else if (cmd == 0x81 && d.length >= 1) {
             if (d[0] != 0 && pending != null) board = pending;
             pending = null;

@@ -1,0 +1,49 @@
+// 網頁版鍵位編碼（touch-side/web/profile.js）要和 APP 的 Profile.java 逐位元組相同，並能讀回板子的格式。
+// 用法：node tests/web_profile.js <Dump.java 寫出的 p1> <p2>
+'use strict';
+const fs = require('fs'), assert = require('assert');
+const P = require('../touch-side/web/profile.js');
+const [p1, p2] = process.argv.slice(2).map(f => new Uint8Array(fs.readFileSync(f)));
+
+// 和 Dump.java 的 p 相同的內容
+const p = P.defaults();
+p.rotation = 3; p.screenW = 2712; p.screenH = 1220; p.sensX = 1.5; p.sensY = .05; p.lookMode = 1; p.sprintOn = true; p.sprintReach = 3.45;
+const n = P.node(P.SWIPE, 0xE1, 1, 0); n.x2 = .25; n.y2 = 1; p.nodes.push(n);
+p.cursorX = .25; p.cursorY = .75; p.sprintAngle = 30; p.touchMs = 4;
+const m = P.node(P.MENU, 0x15, .6, .4); m.menuR = .2; m.menuSens = 1.5; m.size = .08; p.nodes.push(m);
+assert.deepStrictEqual(Array.from(P.toBytes(p)), Array.from(p1), '網頁和 APP 寫出的鍵位不同');
+
+// 讀回再寫出要一模一樣（APP 寫的、網頁寫的都一樣）
+for (const b of [p1, p2]) assert.deepStrictEqual(Array.from(P.toBytes(P.fromBytes(b))), Array.from(b), '讀回後寫出不同');
+const q = P.fromBytes(p1);
+assert(q.sprintOn && q.lookMode === 1 && q.nodes[6].type === P.MENU && Math.abs(q.nodes[6].menuSens - 1.5) < 1e-9 && q.sprintAngle === 30 && q.touchMs === 4);
+assert(P.fromBytes(p2).nodes.length === P.MAX_NODES && !P.fromBytes(p2).joyOn && !P.fromBytes(p2).lookOn);
+
+// 版本 1（APP 1.9.4 以前）也讀得懂：游標在中心、斜跑 45°
+const v1 = Uint8Array.from([...p1.slice(0, 36), ...p1.slice(44, 44 + 6 * 10)]);
+v1[2] = 1; v1[5] = 6;
+// adopt：內容換成板子的，按鍵大小和關閉的視角範圍留著
+{
+  const old = P.fromBytes(p1); old.lookW = .4; old.nodes[6].size = .09;
+  const web = P.fromBytes(p1); web.lookOn = false; web.nodes.splice(1, 1); web.nodes[0].x = .3;
+  const got = P.adopt(old, P.toBytes(web));
+  assert.deepStrictEqual(Array.from(P.toBytes(got)), Array.from(P.toBytes(web)), 'adopt 後內容要和板子相同');
+  assert(got.lookW === .4 && !got.lookOn && got.nodes[5].size === .09 && got.nodes[0].size === P.SIZE, 'adopt 要保留大小和視角範圍');
+  assert.strictEqual(P.adopt(old, bad0()), null);
+}
+function bad0() { const b = p1.slice(); b[3] = 9; return b; }
+const r = P.fromBytes(v1);
+assert(r && r.nodes.length === 6 && r.sprintAngle === 45 && r.cursorX === .5);
+v1[36 + 5 * 10] = P.MENU; assert.strictEqual(P.fromBytes(v1), null, '版本 1 不該有多功能鍵');
+
+// 不合法的格式
+assert.strictEqual(P.fromBytes(p1.slice(0, -1)), null);
+const bad = p1.slice(); bad[3] = 4; assert.strictEqual(P.fromBytes(bad), null);
+const zero = p1.slice(); zero[6] = zero[7] = 0; assert.strictEqual(P.fromBytes(zero), null);
+assert.strictEqual(P.fromBytes(new Uint8Array(0)), null);
+
+// 選鍵分組剛好涵蓋全部按鍵，電腦鍵盤的代碼都有名稱
+const all = P.GROUPS.flatMap(g => g[1]);
+assert(all.length === P.KEYS.size && new Set(all).size === all.length && all.every(c => P.KEYS.has(c)));
+assert(Object.values(P.CODES).every(c => P.KEYS.has(c)));
+console.log('網頁鍵位格式與 APP 一致');

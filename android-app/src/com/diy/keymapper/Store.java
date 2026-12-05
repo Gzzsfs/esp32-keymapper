@@ -19,6 +19,7 @@ final class Store {
     int cursorFps;                                       // 遊戲游標的畫面更新率：60 / 90 / 120
     boolean opaque;                                      // 降低透明度：玻璃改成不透明
     float bubbleAlpha, bubbleX, bubbleY;                 // 位置是可用範圍的比例，轉屏後仍在畫面內
+    int toggleCode;                                      // 顯示／隱藏遊戲游標的按鍵，所有遊戲共用（有些鍵盤沒有 `）
 
     static synchronized Store get(Context c) {
         if (instance == null) instance = new Store(c.getApplicationContext());
@@ -38,12 +39,14 @@ final class Store {
         if (profiles.isEmpty()) profiles.add(Profile.defaults("我的遊戲"));
         GlassView.opaque = opaque = prefs.getBoolean("opaque", false);
         bubbleSize = prefs.getInt("bubbleSize", 36);
-        cursorSize = prefs.getInt("cursorSize", 28);
+        cursorSize = Math.max(16, Math.min(80, prefs.getInt("cursorSize", 28)));   // 2.1 以前只有 22/28/38 三檔
         cursorFps = prefs.getInt("cursorFps", 120);
         bubbleAlpha = prefs.getFloat("bubbleAlpha", .5f);
         bubbleX = prefs.getFloat("bubbleX", 0);
         bubbleY = prefs.getFloat("bubbleY", .15f);
         selected = Math.max(0, Math.min(prefs.getInt("selected", 0), profiles.size() - 1));
+        toggleCode = prefs.getInt("toggle", current().toggleCode);   // 2.1 以前每個遊戲各存一個，沿用目前遊戲的
+        for (Profile p : profiles) p.toggleCode = toggleCode;
     }
 
     Profile current() { return profiles.get(selected); }
@@ -53,11 +56,16 @@ final class Store {
                 .putFloat("bubbleX", bubbleX).putFloat("bubbleY", bubbleY).apply();
     }
 
+    void setToggle(int code) {
+        toggleCode = code;
+        save();
+    }
+
     void save() {
         try {
             JSONArray a = new JSONArray();
-            for (Profile p : profiles) a.put(toJson(p));
-            prefs.edit().putString("list", a.toString()).putInt("selected", selected).apply();
+            for (Profile p : profiles) { p.toggleCode = toggleCode; a.put(toJson(p)); }   // 新增和複製的遊戲也跟著
+            prefs.edit().putString("list", a.toString()).putInt("selected", selected).putInt("toggle", toggleCode).apply();
         } catch (JSONException e) {
             throw new IllegalStateException(e);
         }
@@ -72,7 +80,7 @@ final class Store {
         o.put("joyCodes", jc).put("sprintOn", p.sprintOn).put("sprintReach", p.sprintReach).put("sprintAngle", p.sprintAngle);
         o.put("cursorX", p.cursorX).put("cursorY", p.cursorY);
         o.put("lookOn", p.lookOn).put("lookX", p.lookX).put("lookY", p.lookY).put("lookW", p.lookW).put("lookH", p.lookH);
-        o.put("sensX", p.sensX).put("sensY", p.sensY).put("lookMode", p.lookMode);
+        o.put("sensX", p.sensX).put("sensY", p.sensY).put("lookMode", p.lookMode).put("touchMs", p.touchMs);
         JSONArray ns = new JSONArray();
         for (Profile.Node n : p.nodes)
             ns.put(new JSONObject().put("type", n.type).put("code", n.code).put("x", n.x).put("y", n.y).put("x2", n.x2).put("y2", n.y2)
@@ -93,6 +101,7 @@ final class Store {
         p.lookOn = o.getBoolean("lookOn"); p.lookX = f(o, "lookX"); p.lookY = f(o, "lookY"); p.lookW = f(o, "lookW"); p.lookH = f(o, "lookH");
         p.sensX = f(o, "sensX"); p.sensY = f(o, "sensY");
         p.lookMode = o.optInt("lookMode", 0);            // 舊存檔沒有這一項
+        p.touchMs = Math.max(0, Math.min(20, o.optInt("touchMs", 0)));
         JSONArray ns = o.getJSONArray("nodes");
         for (int i = 0; i < ns.length(); i++) {
             JSONObject j = ns.getJSONObject(i);

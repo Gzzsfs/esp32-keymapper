@@ -9,7 +9,7 @@ int main(int c, char **v)
     size_t n = rd(v[1], b, sizeof b);
     assert(profile_parse(b, n, &p) && !profile_parse(b, n - 1, &p));
     assert(p.rotation == 3 && p.screen_w == 2712 && p.screen_h == 1220 && p.toggle_code == 0x35 && p.node_count == 7);
-    assert(p.cursor_x == 16384 && p.cursor_y == 49151 && p.sprint_angle == 30);
+    assert(p.cursor_x == 16384 && p.cursor_y == 49151 && p.sprint_angle == 30 && p.touch_ms == 4);
     profile_node_t m = p.nodes[6];
     assert(m.type == NODE_MENU && m.code == 0x15 && m.x == 39321 && m.y == 26214 && m.x2 == 13107 && m.y2 == 384);
     assert(p.joy_up == 0x1A && p.joy_left == 4 && p.joy_down == 0x16 && p.joy_right == 7);
@@ -24,6 +24,7 @@ int main(int c, char **v)
     b[33] = b[34] = b[35] = 0; assert(profile_parse(b, n, &p) && !p.sprint_percent);   // 舊鍵位
     b[34] = 100; assert(profile_parse(b, n, &p) && !p.sprint_percent);            // 超出範圍
     b[40] = 200; assert(profile_parse(b, n, &p) && p.sprint_angle == 80);           // 角度上限
+    b[41] = 200; assert(profile_parse(b, n, &p) && p.touch_ms == 0);              // 回報間隔超出範圍當不限
     // 版本 1（APP 1.9.4 以前）：頭 36 byte，沒有多功能鍵，游標在中心、斜跑 45°
     static uint8_t v1[2048];
     memcpy(v1, b, 36); memcpy(v1 + 36, b + 44, n - 44 - 10); v1[2] = 1; v1[5] = 6;

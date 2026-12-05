@@ -1,0 +1,758 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1a1212">
+<title>鍵鼠映射</title>
+<style>
+/* 外觀跟 APP 一致：同一張背景、透明玻璃（不加白底）、白字靠陰影和背景分開。參數見 GlassView.java */
+:root {
+  --text: #fff; --sub: #c0c0c8; --accent: #6cb6ff; --good: #6fdc8c; --warn: #ffb867; --danger: #ff9a92;
+  --shadow: 0 .5px 3px rgba(0,0,0,.6);
+  --spring: cubic-bezier(.3, 1.35, .5, 1);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; min-height: 100%; }
+body { font: 17px/1.4 -apple-system, BlinkMacSystemFont, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", Roboto, sans-serif;
+       color: var(--text); text-shadow: var(--shadow); background: #1a1212; overflow-x: hidden; }
+#wall { position: fixed; inset: 0; z-index: -1; background: #1a1212 url(/wallpaper.jpg) center 34% / cover no-repeat; }
+/* 遊戲多半是橫屏，整頁按橫屏排：左邊截圖編輯區佔滿高度，右邊側欄單獨捲動 */
+:root { --side: clamp(270px, 30vw, 360px); --pad: 12px; }
+main { height: 100vh; height: 100dvh; margin: 0 auto; max-width: 1600px;
+       padding: calc(env(safe-area-inset-top) + var(--pad)) calc(env(safe-area-inset-right) + var(--pad))
+                calc(env(safe-area-inset-bottom) + var(--pad)) calc(env(safe-area-inset-left) + var(--pad)); }
+h2 { font-size: 20px; margin: 0; }
+.sub { color: var(--sub); font-size: 15px; }
+.note { color: var(--sub); font-size: 14px; margin: 6px 0 0; }
+.cols { display: grid; gap: 12px; height: 100%; grid-template-columns: minmax(0, 1fr) var(--side); }
+.stack { display: grid; gap: 12px; min-width: 0; min-height: 0; grid-template-columns: minmax(0, 1fr); align-content: start; }
+.cols > .stack:first-child { align-content: stretch; grid-template-rows: minmax(0, 1fr); }   /* 編輯區撐滿整個高度 */
+.side { overflow-y: auto; overscroll-behavior: contain; margin: -10px -10px -10px 0; padding: 10px 10px 84px; scrollbar-width: none; }
+.side::-webkit-scrollbar { display: none; }
+body.panel-open .side > :not(#panel) { display: none; }     /* 選中按鍵時側欄只放它的設定，跟 APP 的懸浮編輯器一樣 */
+
+/* ---------- 玻璃 ---------- */
+.glass { position: relative; border-radius: 25px; background: rgba(14,15,19,0);
+         -webkit-backdrop-filter: blur(2px) saturate(1.35); backdrop-filter: blur(2px) saturate(1.35);
+         box-shadow: 0 4px 10px rgba(0,0,0,.33), 0 1px 3px rgba(0,0,0,.3); }
+.glass::before { content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1px; pointer-events: none;
+         /* 整圈 1px 亮邊，左上和右下（光照方向）較亮 */
+         background: linear-gradient(135deg, rgba(255,255,255,var(--rim,.47)) 0%, rgba(255,255,255,calc(var(--rim,.47)*.3)) 35%,
+                     rgba(255,255,255,calc(var(--rim,.47)*.2)) 60%, rgba(255,255,255,calc(var(--rim,.47)*.75)) 100%);
+         -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor;
+         mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
+.float { background: rgba(16,17,20,.04); --rim: .53; box-shadow: 0 14px 30px rgba(0,0,0,.42), 0 3px 8px rgba(0,0,0,.3); }
+.card { padding: 18px 20px; }
+.opaque .glass { background: #1e2027; -webkit-backdrop-filter: none; backdrop-filter: none; }
+
+/* 清玻璃按鈕：不加底色，只有亮邊；按住時微微放大並亮起來 */
+button, .btn { font: inherit; color: var(--text); text-shadow: var(--shadow); border: 0; background: transparent; cursor: pointer;
+         position: relative; border-radius: 999px; padding: 0 18px; min-height: 44px; font-size: 16px;
+         transition: transform .35s var(--spring), background .2s; touch-action: manipulation; }
+button.clear::before, .btn::before { content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1px; pointer-events: none;
+         background: linear-gradient(135deg, rgba(255,255,255,.5), rgba(255,255,255,.1) 40%, rgba(255,255,255,.08) 60%, rgba(255,255,255,.35));
+         -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor;
+         mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); }
+button:active, .btn:active { transform: scale(1.06); background: rgba(255,255,255,.14); }
+button.main { font-weight: 700; }
+button.danger { color: var(--danger); }
+button.wide { width: 100%; margin-top: 12px; }
+button:disabled { opacity: .45; pointer-events: none; }
+input[type=file] { display: none; }
+
+/* ---------- 訊號鏈 ---------- */
+.chain { display: flex; align-items: center; gap: 6px; margin-top: 16px; flex-wrap: wrap; }
+.chain span.pill { border: 2px solid rgba(255,255,255,.28); border-radius: 22px; padding: 6px 14px; font-size: 16px; color: rgba(255,255,255,.6); }
+.chain span.pill.on { border-color: var(--good); color: #fff; }
+.chain i { font-style: normal; color: rgba(255,255,255,.5); letter-spacing: 2px; }
+.chain i.on { color: var(--good); }
+
+/* ---------- 編輯畫布 ---------- */
+#editor { display: flex; flex-direction: column; min-height: 0; padding: 12px 14px; }
+.head { display: flex; align-items: center; gap: 8px; }
+.head h2 { flex: 1; padding-left: 6px; white-space: nowrap; }
+.head .clear { min-height: 38px; font-size: 15px; padding: 0 14px; white-space: nowrap; }
+#box { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; margin-top: 10px; }
+#stage { position: relative; max-width: 100%; flex: none; border-radius: 18px; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
+#stage::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+         box-shadow: inset 0 0 0 1px rgba(255,255,255,.3); }
+canvas { display: block; width: 100%; height: 100%; }
+#empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+         text-align: center; padding: 20px; pointer-events: none; }
+#empty b { font-size: 18px; }
+#stage.noshot #cv { opacity: .3; transition: opacity .3s; }     /* 還沒截圖：按鍵圈淡一點，讓提示看得清楚 */
+.tools { display: flex; flex-wrap: nowrap; gap: 6px; justify-content: flex-start; justify-content: safe center; margin-top: 10px;
+         overflow-x: auto; scrollbar-width: none; flex: none; }
+.tools::-webkit-scrollbar { display: none; }
+.tools button { padding: 0 13px; min-height: 38px; font-size: 15px; white-space: nowrap; flex: none; }
+.tools button.on { color: var(--accent); }
+
+/* 全螢幕：像 APP 的懸浮編輯器，工具列和面板浮在截圖上 */
+#editor.full { position: fixed; inset: 0; z-index: 20; border-radius: 0; padding: 0; background: #000; box-shadow: none;
+         -webkit-backdrop-filter: none; backdrop-filter: none; display: flex; align-items: center; justify-content: center; }
+#editor.full::before, #editor.full .head { display: none; }
+#editor.full #stage { margin: 0; border-radius: 0; }
+#editor.full #box { margin: 0; width: 100%; height: 100%; }
+#editor.full .tools { position: fixed; top: calc(env(safe-area-inset-top) + 8px); left: 50%; transform: translateX(-50%); margin: 0;
+         padding: 4px 8px; border-radius: 999px; background: rgba(16,17,20,.04); flex-wrap: nowrap; max-width: calc(100vw - 16px); overflow-x: auto;
+         -webkit-backdrop-filter: blur(2px) saturate(1.35); backdrop-filter: blur(2px) saturate(1.35); box-shadow: 0 14px 30px rgba(0,0,0,.42); }
+#editor.full .tools button { padding: 0 10px; min-height: 36px; font-size: 14px; }
+#editor.full .tools { transition: opacity .25s, transform .45s var(--spring); }
+body.fullscreen.panel-open #editor .tools { opacity: 0; pointer-events: none; transform: translateX(-50%) scale(.9); }   /* 跟 APP 一樣，面板打開時收起工具列 */
+body.fullscreen { overflow: hidden; }
+#editor.full .tools::before { content: ""; position: absolute; inset: 0; border-radius: inherit; border: 1px solid rgba(255,255,255,.45); pointer-events: none; }
+body.fullscreen #panel { position: fixed; z-index: 30; top: 50%; transform: translateY(-50%); width: min(320px, 85vw);
+         max-height: calc(100vh - 24px); overflow-y: auto; left: 12px; }
+body.fullscreen #panel.right { left: auto; right: 12px; }
+
+/* ---------- 面板和控制項（照 APP 的 Ui.java） ---------- */
+#panel { display: none; }
+#panel.show { display: block; animation: rise .45s var(--spring); }
+@keyframes rise { from { opacity: 0; transform: translateY(14px) scale(.96); } }
+body.fullscreen #panel.show { animation: none; }
+.ptitle { display: flex; align-items: center; margin: -4px -6px 4px 0; }
+.ptitle h2 { flex: 1; }
+.field { margin-top: 14px; }
+.label { display: flex; justify-content: space-between; font-size: 16px; margin-bottom: 6px; }
+.label span:last-child { color: var(--sub); font-variant-numeric: tabular-nums; }
+.seg { display: flex; position: relative; border-radius: 999px; padding: 3px; gap: 2px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.2); }
+.seg button { flex: 1; min-height: 38px; padding: 0 4px; font-size: 15px; white-space: nowrap; }
+.seg button.on { box-shadow: inset 0 0 0 1px rgba(255,255,255,.79); background: rgba(255,255,255,.1); font-weight: 700; }
+.key { display: flex; align-items: center; justify-content: space-between; width: 100%; padding: 0 16px; margin-top: 8px; }
+.key b { color: var(--accent); }
+.key.wait b { color: var(--warn); animation: blink 1s infinite; }
+@keyframes blink { 50% { opacity: .4; } }
+.warn { color: var(--warn); font-size: 14px; margin-top: 4px; }
+input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 30px; background: transparent; margin: 0; }
+input[type=range]::-webkit-slider-runnable-track { height: 6px; border-radius: 3px;
+         background: linear-gradient(90deg, #1e88e5 var(--v,50%), rgba(30,32,39,.85) var(--v,50%)); }
+input[type=range]::-moz-range-track { height: 6px; border-radius: 3px; background: rgba(30,32,39,.85); }
+input[type=range]::-moz-range-progress { height: 6px; border-radius: 3px; background: #1e88e5; }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 42px; height: 26px; margin-top: -10px; border-radius: 13px;
+         background: rgba(255,255,255,.1); box-shadow: inset 0 0 0 1.5px rgba(255,255,255,.84), 0 2px 6px rgba(0,0,0,.35);
+         -webkit-backdrop-filter: blur(1px); transition: transform .3s var(--spring); }
+input[type=range]:active::-webkit-slider-thumb { transform: scale(1.15); }
+input[type=range]::-moz-range-thumb { width: 42px; height: 26px; border-radius: 13px; border: 0; background: rgba(255,255,255,.1);
+         box-shadow: inset 0 0 0 1.5px rgba(255,255,255,.84), 0 2px 6px rgba(0,0,0,.35); }
+.switch { display: flex; align-items: center; gap: 12px; margin-top: 14px; cursor: pointer; }
+.switch span { flex: 1; }
+.switch i { width: 64px; height: 34px; border-radius: 17px; background: rgba(120,120,128,.45); position: relative; flex: none; transition: background .25s; }
+.switch i::after { content: ""; position: absolute; top: 3px; left: 3px; width: 40px; height: 28px; border-radius: 14px;
+         background: rgba(255,255,255,.1); box-shadow: inset 0 0 0 1.5px rgba(255,255,255,.84); transition: transform .4s var(--spring); }
+.switch.on i { background: #34c759; }
+.switch.on i::after { transform: translateX(18px); background: #fff; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(62px, 1fr)); gap: 6px; margin-top: 8px; }
+.grid button { min-height: 40px; padding: 0 4px; font-size: 14px; }
+.grid h4 { grid-column: 1 / -1; margin: 8px 0 0; font-size: 14px; color: var(--sub); font-weight: 400; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.row > * { flex: 1; }
+input[type=text], input[type=password] { width: 100%; font: inherit; color: #fff; background: transparent; border: 0; outline: 0;
+         border-radius: 14px; padding: 10px 14px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.35); margin-top: 8px; }
+details summary { cursor: pointer; padding: 10px 0; list-style: none; display: flex; justify-content: space-between; }
+details summary::after { content: "›"; color: var(--sub); transition: transform .3s; }
+details[open] summary::after { transform: rotate(90deg); }
+details + details { border-top: 1px solid rgba(255,255,255,.18); }
+details p { margin: 0 0 12px; font-size: 15px; color: #eee; }
+
+/* 還沒寫入時浮出的膠囊，跟 APP 一樣 */
+#sync { position: fixed; left: calc(100vw - env(safe-area-inset-right) - var(--pad) - var(--side) / 2);   /* 浮在側欄底部，不擋工具列 */
+        bottom: calc(env(safe-area-inset-bottom) + var(--pad) + 6px); z-index: 25; display: flex; align-items: center; gap: 8px;
+        padding: 5px 5px 5px 18px; border-radius: 999px; width: calc(var(--side) - 12px);
+        transform: translate(-50%, 30px) scale(.86); opacity: 0; pointer-events: none; transition: transform .5s var(--spring), opacity .25s; }
+#sync.show { transform: translate(-50%, 0); opacity: 1; pointer-events: auto; }
+#sync span { flex: 1; font-size: 15px; }
+#sync button { padding: 0 14px; flex: none; }
+body.fullscreen #sync { left: 50%; width: min(380px, calc(100vw - 32px)); }
+
+/* 豎屏：整頁模糊，中間請使用者把手機橫過來 */
+#rotate { position: fixed; inset: 0; z-index: 100; display: none; align-items: center; justify-content: center; padding: 24px;
+          background: rgba(12,10,12,.28); -webkit-backdrop-filter: blur(20px) saturate(1.2); backdrop-filter: blur(20px) saturate(1.2); }
+#rotate .card { display: flex; flex-direction: column; align-items: center; gap: 10px; text-align: center; padding: 30px 28px; max-width: 320px; }
+#rotate b { font-size: 21px; }
+#rotate .phone { width: 46px; height: 78px; border-radius: 11px; box-shadow: inset 0 0 0 3px #fff, 0 2px 8px rgba(0,0,0,.4); position: relative;
+          margin: 6px 0 14px; animation: turn 2.6s var(--spring) infinite; }
+#rotate .phone::after { content: ""; position: absolute; left: 50%; bottom: 7px; width: 14px; height: 3px; margin-left: -7px; border-radius: 2px; background: #fff; }
+@keyframes turn { 0%, 20% { transform: rotate(0); } 55%, 85% { transform: rotate(-90deg); } 100% { transform: rotate(0); } }
+#rotate .desk { display: none; }
+@media (orientation: portrait) {
+  #rotate { display: flex; }
+  body { overflow: hidden; }
+}
+@media (orientation: portrait) and (pointer: fine) {           /* 電腦的視窗太窄 */
+  #rotate .phone, #rotate .touch { display: none; }
+  #rotate .desk { display: inline; }
+}
+#toast { position: fixed; left: 50%; top: calc(env(safe-area-inset-top) + 16px); z-index: 50; transform: translate(-50%, -20px); opacity: 0;
+         padding: 12px 20px; border-radius: 22px; transition: transform .45s var(--spring), opacity .2s; pointer-events: none; max-width: calc(100vw - 32px); text-align: center; }
+#toast.show { transform: translate(-50%, 0); opacity: 1; }
+</style>
+</head>
+<body>
+<div id="wall"></div>
+<main>
+  <div class="cols">
+    <div class="stack">
+      <section class="glass card" id="editor">
+        <div class="head">
+          <h2>鍵鼠映射</h2>
+          <label class="btn clear" style="display:flex;align-items:center">上傳截圖<input type="file" id="file" accept="image/*"></label>
+          <button class="clear" id="fullBtn">全螢幕</button>
+        </div>
+        <div id="box"><div id="stage">
+          <canvas id="cv"></canvas>
+          <div id="empty"><b>上傳一張遊戲截圖</b><span class="sub">在遊戲裡截圖，再按「上傳截圖」。<br>按鍵會畫在截圖上，照著遊戲的按鈕擺。</span></div>
+        </div></div>
+        <div class="tools">
+          <button class="clear" data-add="1">＋ 按鍵</button>
+          <button class="clear" data-add="3">↗ 滑動</button>
+          <button class="clear" data-add="4">◎ 多功能</button>
+          <button class="clear" id="joyBtn">輪盤</button>
+          <button class="clear" id="lookBtn">視角</button>
+          <button class="clear" id="undoBtn">↶ 復原</button>
+          <button class="clear" id="testBtn">測試</button>
+          <button class="clear main" id="saveBtn">保存</button>
+          <button class="clear" id="exitBtn" hidden>✕ 退出</button>
+        </div>
+      </section>
+    </div>
+
+    <div class="stack side">
+      <section class="glass card" id="panel"></section>
+      <section class="glass card">
+        <h2 id="state">正在連線…</h2>
+        <div class="sub" id="detail"></div>
+        <div class="chain" id="chain"></div>
+      </section>
+      <section class="glass card">
+        <h2>畫面</h2>
+        <div class="field"><div class="label"><span>手機橫放方向</span></div>
+          <div class="seg" id="rot"><button data-r="1">頂部朝左</button><button data-r="3">頂部朝右</button><button data-r="0">直屏</button></div></div>
+        <p class="note" id="sizeNote"></p>
+        <p class="note">方向選錯時按鍵會點到畫面的另一側，換另一個方向保存即可。開著 APP 時會自動跟隨手機方向。</p>
+      </section>
+      <section class="glass card">
+        <h2 style="margin-bottom:4px">說明與設定</h2>
+        <details><summary>使用方法</summary>
+          <p>1. 在遊戲裡截一張圖，按「上傳截圖」。<br>2. 用工具列新增按鍵、輪盤和視角，拖到截圖上對應的按鈕。點一下按鍵可以改綁定的鍵和其他設定。<br>3. 按「保存」寫入 S3-B，馬上生效，斷電也會保留。<br><br>畫面太小時，按「全螢幕」讓截圖鋪滿螢幕。</p></details>
+        <details><summary>綁定按鍵</summary>
+          <p>點按鍵欄位後，直接按接在 S3-A 上的鍵盤或鼠標；用電腦打開這個網頁時，也可以按電腦的鍵盤。或從下面的清單選。等待綁定時 S3-B 會暫停觸控，綁好後自動恢復。</p></details>
+        <details><summary>測試</summary>
+          <p>打開「測試」後，按鍵盤、鼠標時截圖上會顯示手指的位置，手機上也會真的點下去。可以用電腦開網頁、手機開遊戲，一邊按一邊對照。</p></details>
+        <details><summary>和 APP 一起用</summary>
+          <p>網頁和 APP 改的是同一份 S3-B 上的鍵位。用網頁改過後，APP 會顯示「鍵位還沒寫入 S3-B」，這時在 APP 按「寫入」會用手機上那份蓋掉網頁的修改。遊戲游標的箭頭只有 APP 能顯示，網頁版沒有。</p></details>
+        <details><summary>Wi-Fi</summary>
+          <p>熱點 <b id="ssid">CHY-…</b>，網址 http://192.168.4.1/CHY.html。<br>S3-B 開機時熱點是關的：按一下板上的 BOOT 鍵打開，燈會亮藍色；再按一次、按下面的「關閉 Wi-Fi」，或 5 分鐘沒人用這個網頁，就會關閉。打遊戲時熱點關著，不會影響延遲。<br>改密碼後要用新密碼重新連線。</p>
+          <div class="row"><button class="clear danger" id="offBtn">關閉 Wi-Fi</button></div>
+          <input type="password" id="pass" placeholder="新密碼（8–63 個英文、數字或符號）" autocomplete="new-password">
+          <div class="row"><button class="clear" id="passBtn">更改密碼</button></div></details>
+        <details><summary>備份</summary>
+          <p>把目前的鍵位存成檔案，或從檔案匯入（匯入後要按保存）。</p>
+          <div class="row"><button class="clear" id="dlBtn">下載備份</button><label class="btn clear" style="display:flex;align-items:center;justify-content:center">匯入備份<input type="file" id="bin" accept=".bin,application/octet-stream"></label></div>
+          <div class="row"><button class="clear" id="reloadBtn">重新讀取 S3-B 上的鍵位</button></div></details>
+        <details><summary>降低透明度</summary>
+          <p>背景太花看不清時打開，玻璃換成不透明底色。</p>
+          <div class="switch" id="opaque"><span>降低透明度</span><i></i></div></details>
+      </section>
+    </div>
+  </div>
+</main>
+<div id="sync" class="glass float"><span id="syncText">鍵位還沒寫入 S3-B</span><button class="clear" id="readBtn" hidden>讀回</button><button class="clear main" id="syncBtn">寫入</button></div>
+<div id="toast" class="glass float"></div>
+<div id="rotate"><div class="glass float card"><div class="phone"></div>
+  <b><span class="touch">請將手機橫過來</span><span class="desk">請把視窗拉寬</span></b>
+  <span class="sub">遊戲多半是橫屏，鍵位編輯也用橫屏顯示。</span></div></div>
+
+<script src="/profile.js"></script>
+<script>
+'use strict';
+const P = Profile, $ = s => document.querySelector(s);
+const COLORS = { 1: '#ef5350', 2: '#ffa726', 3: '#ab47bc', 4: '#26c6da' };
+const JOY = 'joy', LOOK = 'look', CURSOR = 'cursor';
+
+let rev = -1, saving = false, appChanged = false;     // S3-B 的鍵位版本；APP 在這裡有未保存修改時寫入了新鍵位
+let p = P.defaults(), board = '', sel = null, shot = null, flags = -1, since = 0, test = false, capture = null;
+const hist = [];
+
+// ------------------------------------------------------------ 小工具
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const hex = b => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+let toastTimer;
+function toast(s) { const t = $('#toast'); t.textContent = s; t.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 2600); }
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const k in attrs || {}) if (k === 'on') for (const ev in attrs.on) e.addEventListener(ev, attrs.on[ev]); else if (k in e) e[k] = attrs[k]; else e.setAttribute(k, attrs[k]);
+  for (const c of kids) if (c != null) e.append(c);
+  return e;
+}
+function snapshot() { return JSON.stringify(p); }
+function commit() {                                   // 每次改動後記一筆，可以連續復原
+  const s = snapshot();
+  if (hist[hist.length - 1] !== s) hist.push(s);
+  if (hist.length > 100) hist.shift();
+  $('#undoBtn').disabled = hist.length < 2;
+  dirty();
+  draw();
+}
+function dirty() {
+  $('#sync').classList.toggle('show', (appChanged || hex(P.toBytes(p)) !== board) && flags >= 0);
+  $('#syncText').textContent = appChanged ? 'APP 改過 S3-B 的鍵位' : '鍵位還沒寫入 S3-B';
+  $('#readBtn').hidden = !appChanged;
+}
+
+// ------------------------------------------------------------ 畫布
+const cv = $('#cv'), ctx = cv.getContext('2d'), stage = $('#stage');
+let W = 1, H = 1, dpr = 1;
+function layout() {
+  const full = $('#editor').classList.contains('full');
+  const aspect = p.screenW / p.screenH;
+  const box = $('#box');                              // 截圖按比例縮到剛好放進編輯區
+  const bw = full ? innerWidth : box.clientWidth, bh = full ? innerHeight : box.clientHeight;
+  let w = bw, h = w / aspect;
+  if (h > bh) { h = bh; w = h * aspect; }
+  w = Math.max(40, Math.floor(w)); h = Math.max(20, Math.floor(h));
+  stage.style.width = w + 'px'; stage.style.height = h + 'px';
+  dpr = devicePixelRatio || 1; W = w; H = h;
+  cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+  draw();
+}
+const X = v => v * W, Y = v => v * H;
+const short = () => Math.min(W, H);
+const radius = n => Math.max(9, n.size * short());
+const sprintR = () => p.joyR * H * .49;
+
+function lens(x, y, r, color) {                       // 清玻璃圓鈕：只提亮一點，看得到底下遊戲的按鈕
+  ctx.fillStyle = 'rgba(255,255,255,.12)'; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
+  ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, r - 1, 0, 7); ctx.stroke();
+  const g = ctx.createLinearGradient(x - r, y - r, x + r, y + r);
+  g.addColorStop(0, 'rgba(255,255,255,.7)'); g.addColorStop(.55, 'rgba(255,255,255,.08)'); g.addColorStop(1, 'rgba(255,255,255,.35)');
+  ctx.strokeStyle = g; ctx.lineWidth = 1; ctx.beginPath(); ctx.arc(x, y, Math.max(1, r - 2.5), 0, 7); ctx.stroke();
+}
+function label(s, x, y, size) {
+  ctx.font = `600 ${size}px -apple-system, "PingFang TC", "Noto Sans TC", sans-serif`;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.shadowColor = 'rgba(0,0,0,.7)'; ctx.shadowBlur = 3; ctx.shadowOffsetY = .5;
+  ctx.fillStyle = '#fff'; ctx.fillText(s, x, y);
+  ctx.shadowColor = 'transparent';
+}
+function grip(x, y) {
+  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(x, y, 8, 0, 7); ctx.fill();
+  ctx.fillStyle = '#0071e3'; ctx.beginPath(); ctx.arc(x, y, 5, 0, 7); ctx.fill();
+}
+// 跑步小人：身體、前臂、後臂、前腿、後腿（相對鈕半徑），和 APP 的 EditorView 相同
+const RUNNER = [[.1, -.32, -.08, .1], [.08, -.25, .34, -.08, .5, -.25], [.05, -.25, -.25, -.22, -.38, .02], [-.08, .1, .22, .2, .14, .52], [-.08, .1, -.2, .38, -.52, .42]];
+function sprintButton(x, ringTop, y, b) {
+  ctx.strokeStyle = '#ffc04d'; ctx.lineWidth = 2;
+  if (y + b < ringTop) { ctx.beginPath(); ctx.moveTo(x, ringTop); ctx.lineTo(x, y + b); ctx.stroke(); }
+  lens(x, y, b, '#ffc04d');
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = Math.max(1.5, b * .12); ctx.lineCap = 'round';
+  for (const s of RUNNER) { ctx.beginPath(); ctx.moveTo(x + s[0] * b, y + s[1] * b); for (let i = 2; i < s.length; i += 2) ctx.lineTo(x + s[i] * b, y + s[i + 1] * b); ctx.stroke(); }
+  ctx.lineCap = 'butt';
+  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(x + .18 * b, y - .54 * b, .13 * b, 0, 7); ctx.fill();
+}
+
+let live = { t: [], c: [0, 0, 0] };
+function draw() {
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  if (shot) ctx.drawImage(shot, 0, 0, W, H);
+  ctx.fillStyle = shot ? 'rgba(0,0,0,.28)' : 'rgba(10,10,14,.35)'; ctx.fillRect(0, 0, W, H);
+  $('#empty').style.display = shot ? 'none' : '';
+  stage.classList.toggle('noshot', !shot);
+  const fs = clamp(short() * .045, 10, 16);
+  if (p.lookOn) {
+    const l = X(p.lookX), t = Y(p.lookY), w = X(p.lookW), h = Y(p.lookH);
+    ctx.fillStyle = sel === LOOK ? 'rgba(66,165,245,.4)' : 'rgba(66,165,245,.2)'; ctx.fillRect(l, t, w, h);
+    ctx.strokeStyle = '#42a5f5'; ctx.lineWidth = 2; ctx.strokeRect(l, t, w, h);
+    label('視角區域', l + w / 2, t + h / 2, fs);
+    grip(l + w, t + h);
+  }
+  if (p.joyOn) {
+    const x = X(p.joyX), y = Y(p.joyY), r = p.joyR * H;
+    ctx.fillStyle = sel === JOY ? 'rgba(102,187,106,.4)' : 'rgba(102,187,106,.2)'; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
+    ctx.strokeStyle = '#66bb6a'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.strokeStyle = 'rgba(255,255,255,.8)'; ctx.beginPath(); ctx.arc(x, y, r * .35, 0, 7); ctx.stroke();
+    if (p.sprintOn) sprintButton(x, y - r, Y(P.sprintY(p)), sprintR());
+    label('輪盤', x, y, fs);
+    grip(x + r, y);
+  }
+  for (const n of p.nodes) {
+    const x = X(n.x), y = Y(n.y), r = radius(n), color = COLORS[n.type];
+    if (n.type === P.SWIPE) {
+      ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(X(n.x2), Y(n.y2)); ctx.stroke();
+      grip(X(n.x2), Y(n.y2));
+    }
+    if (n.type === P.MENU && (n === sel || p.nodes.length < 12)) {   // 長按後手指能拖到的範圍
+      ctx.strokeStyle = color + '99'; ctx.lineWidth = 2; ctx.setLineDash([6, 5]);
+      ctx.beginPath(); ctx.arc(x, y, n.menuR * H, 0, 7); ctx.stroke(); ctx.setLineDash([]);
+    }
+    lens(x, y, r, color);
+    if (n === sel) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, r + 4, 0, 7); ctx.stroke(); }
+    const name = n.code ? P.keyName(n.code) : '?';
+    label(name, x, y, Math.min(fs, r * 2 * .9 / Math.max(1, name.length * .62)));
+    if (P.uses(p, n.code).length > 1) {               // 同一個鍵還用在別處
+      const k = r * .76;
+      ctx.fillStyle = '#ffb867'; ctx.beginPath(); ctx.arc(x + k, y - k, 7, 0, 7); ctx.fill();
+      ctx.fillStyle = '#14181d'; ctx.font = '700 11px sans-serif'; ctx.fillText('!', x + k, y - k + .5);
+    }
+  }
+  // 游標出現的位置：十字準星，可拖動
+  const cx = X(p.cursorX), cy = Y(p.cursorY), k = 13;
+  ctx.strokeStyle = sel === CURSOR ? '#fff' : 'rgba(255,255,255,.8)'; ctx.lineWidth = 2;
+  ctx.shadowColor = 'rgba(0,0,0,.6)'; ctx.shadowBlur = 3;
+  ctx.beginPath();
+  ctx.moveTo(cx - k, cy); ctx.lineTo(cx - 4, cy); ctx.moveTo(cx + 4, cy); ctx.lineTo(cx + k, cy);
+  ctx.moveTo(cx, cy - k); ctx.lineTo(cx, cy - 4); ctx.moveTo(cx, cy + 4); ctx.lineTo(cx, cy + k);
+  ctx.stroke(); ctx.beginPath(); ctx.arc(cx, cy, 8, 0, 7); ctx.stroke();
+  ctx.shadowColor = 'transparent';
+  label('游標', cx, cy + k + 10, 11);
+  if (test) {                                         // 測試：S3-B 正在按的位置
+    for (const [x, y] of live.t) {
+      ctx.fillStyle = 'rgba(255,255,255,.85)'; ctx.beginPath(); ctx.arc(X(x), Y(y), 9, 0, 7); ctx.fill();
+      ctx.strokeStyle = '#0071e3'; ctx.lineWidth = 3; ctx.stroke();
+    }
+    if (live.c[0]) { ctx.fillStyle = live.c[0] & 2 ? '#6fdc8c' : '#fff'; ctx.beginPath(); ctx.moveTo(X(live.c[1]), Y(live.c[2])); ctx.lineTo(X(live.c[1]) + 4, Y(live.c[2]) + 16); ctx.lineTo(X(live.c[1]) + 12, Y(live.c[2]) + 12); ctx.closePath(); ctx.fill(); }
+  }
+}
+
+// ------------------------------------------------------------ 拖動
+function pick(x, y) {
+  const near = (ax, ay, r) => Math.hypot(x - ax, y - ay) <= r;
+  for (let i = p.nodes.length - 1; i >= 0; i--) { const n = p.nodes[i]; if (n.type === P.SWIPE && near(X(n.x2), Y(n.y2), 16)) return { item: n, part: 'end' }; }
+  if (p.lookOn && near(X(p.lookX + p.lookW), Y(p.lookY + p.lookH), 18)) return { item: LOOK, part: 'size' };
+  if (p.joyOn && near(X(p.joyX) + p.joyR * H, Y(p.joyY), 18)) return { item: JOY, part: 'size' };
+  if (p.joyOn && p.sprintOn && near(X(p.joyX), Y(P.sprintY(p)), Math.max(18, sprintR()))) return { item: JOY, part: 'sprint' };
+  for (let i = p.nodes.length - 1; i >= 0; i--) { const n = p.nodes[i]; if (near(X(n.x), Y(n.y), Math.max(18, radius(n) + 3))) return { item: n }; }
+  if (near(X(p.cursorX), Y(p.cursorY), 20)) return { item: CURSOR };
+  if (p.joyOn && near(X(p.joyX), Y(p.joyY), p.joyR * H)) return { item: JOY };
+  if (p.lookOn && x >= X(p.lookX) && x <= X(p.lookX + p.lookW) && y >= Y(p.lookY) && y <= Y(p.lookY + p.lookH)) return { item: LOOK };
+  return null;
+}
+let drag = null;
+stage.addEventListener('pointerdown', e => {
+  const r = stage.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top, hit = pick(x, y);
+  if (!hit) { select(null); return; }
+  stage.setPointerCapture(e.pointerId);
+  drag = { ...hit, x, y, moved: false };
+  if (hit.item !== sel) select(hit.item);
+});
+stage.addEventListener('pointermove', e => {
+  if (!drag) return;
+  const r = stage.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  const dx = (x - drag.x) / W, dy = (y - drag.y) / H;
+  if (!drag.moved && Math.hypot(x - drag.x, y - drag.y) < 3) return;
+  drag.moved = true; drag.x = x; drag.y = y;
+  const it = drag.item;
+  if (it === LOOK) {
+    if (drag.part === 'size') { p.lookW = clamp(p.lookW + dx, .05, 1 - p.lookX); p.lookH = clamp(p.lookH + dy, .05, 1 - p.lookY); }
+    else { p.lookX = clamp(p.lookX + dx, 0, 1 - p.lookW); p.lookY = clamp(p.lookY + dy, 0, 1 - p.lookH); }
+  } else if (it === JOY) {
+    if (drag.part === 'size') p.joyR = clamp(p.joyR + dx * W / H, .03, .5);
+    else if (drag.part === 'sprint') p.sprintReach = clamp((p.joyY - P.sprintY(p) - dy) / p.joyR, 1.1, 8);   // 只能上下移動
+    else { p.joyX = clamp(p.joyX + dx, 0, 1); p.joyY = clamp(p.joyY + dy, 0, 1); }
+  } else if (it === CURSOR) { p.cursorX = clamp(p.cursorX + dx, 0, 1); p.cursorY = clamp(p.cursorY + dy, 0, 1); }
+  else if (drag.part === 'end') { it.x2 = clamp(it.x2 + dx, 0, 1); it.y2 = clamp(it.y2 + dy, 0, 1); }
+  else { it.x = clamp(it.x + dx, 0, 1); it.y = clamp(it.y + dy, 0, 1); if (it.type === P.SWIPE) { it.x2 = clamp(it.x2 + dx, 0, 1); it.y2 = clamp(it.y2 + dy, 0, 1); } }
+  draw();
+});
+const endDrag = () => { if (drag && drag.moved) { commit(); if (drag.item === sel) side(); } drag = null; };
+stage.addEventListener('pointerup', endDrag);
+stage.addEventListener('pointercancel', endDrag);
+
+// ------------------------------------------------------------ 面板（和 APP 懸浮編輯器的面板相同）
+function select(item) {
+  sel = item;
+  if (capture) stopCapture();
+  panel();
+  draw();
+}
+function side() {                                     // 全螢幕時面板放在選中項目的另一側
+  const x = sel && sel.x !== undefined ? sel.x : sel === JOY ? p.joyX : sel === CURSOR ? p.cursorX : p.lookX + p.lookW / 2;
+  $('#panel').classList.toggle('right', x < .5);
+}
+function field(to, name, value, input) {
+  const f = el('div', { className: 'field' }, el('div', { className: 'label' }, el('span', {}, name), value));
+  if (input) f.append(input);
+  to.append(f);
+  return f;
+}
+function note(to, s, color) { to.append(el('p', { className: 'note', style: color ? 'color:' + color : '' }, s)); }
+function segments(to, name, items, on, set) {
+  const seg = el('div', { className: 'seg' });
+  items.forEach((s, i) => seg.append(el('button', { className: i === on ? 'on' : '', textContent: s, on: { click: () => set(i) } })));
+  field(to, name, null, seg);
+}
+// 對數滑桿用在靈敏度：0.05 和 10 之間每一段都好調
+function slider(to, name, fmt, value, lo, hi, log, set) {
+  const toPos = v => log ? Math.log(v / lo) / Math.log(hi / lo) : (v - lo) / (hi - lo);
+  const fromPos = t => log ? lo * Math.pow(hi / lo, t) : lo + t * (hi - lo);
+  const out = el('span', {}, fmt(value));
+  const r = el('input', { type: 'range', min: 0, max: 1000, value: Math.round(clamp(toPos(value), 0, 1) * 1000) });
+  const paint = () => r.style.setProperty('--v', r.value / 10 + '%');
+  r.addEventListener('input', () => { const v = fromPos(r.value / 1000); out.textContent = fmt(v); set(v); paint(); draw(); });
+  r.addEventListener('change', commit);
+  paint();
+  field(to, name, out, r);
+}
+function toggle(to, name, on, set) {
+  const s = el('div', { className: 'switch' + (on ? ' on' : ''), on: { click: () => set(!s.classList.contains('on')) } }, el('span', {}, name), el('i'));
+  to.append(s);
+}
+function keyField(to, name, code, set) {
+  const b = el('button', { className: 'clear key' }, el('span', {}, name), el('b', {}, P.keyName(code)));
+  const grid = el('div', { className: 'grid', style: 'display:none' });
+  const done = c => { set(c); stopCapture(); commit(); panel(); };
+  b.onclick = () => {
+    if (capture && capture.button === b) { stopCapture(); return; }
+    if (capture) stopCapture();
+    capture = { button: b, grid, done };
+    b.classList.add('wait'); b.lastChild.textContent = '請按要綁定的鍵…';
+    grid.style.display = '';
+    if (!grid.childElementCount) for (const [g, codes] of P.GROUPS) {
+      grid.append(el('h4', {}, g));
+      for (const c of codes) grid.append(el('button', { className: 'clear', textContent: P.keyName(c), on: { click: () => done(c) } }));
+    }
+    poll();                                           // 馬上進入編輯模式，S3-A 上按的鍵才收得到
+  };
+  to.append(b);
+  to.append(grid);
+  const u = P.uses(p, code);
+  if (u.length > 1) to.append(el('div', { className: 'warn' }, '⚠ 同一個鍵同時用於：' + u.join('、')));
+  return b;
+}
+function stopCapture() {
+  if (!capture) return;
+  capture.button.classList.remove('wait');
+  capture.grid.style.display = 'none';
+  capture = null;
+  poll();
+}
+function removeButton(to, name, run) {
+  to.append(el('button', { className: 'clear danger wide', textContent: name, on: { click: () => { run(); sel = null; commit(); panel(); toast('已移除，按「復原」可以找回'); } } }));
+}
+
+function panel() {
+  const box = $('#panel');
+  box.innerHTML = '';
+  box.classList.toggle('show', !!sel);
+  document.body.classList.toggle('panel-open', !!sel);
+  if (!sel) return;
+  if (!document.body.classList.contains('fullscreen')) $('.side').scrollTop = 0;
+  side();
+  const title = sel === JOY ? '移動輪盤' : sel === LOOK ? '視角' : sel === CURSOR ? '游標' : '按鍵';
+  box.append(el('div', { className: 'ptitle' }, el('h2', {}, title), el('button', { className: 'clear', textContent: '完成', on: { click: () => select(null) } })));
+  const px = v => Math.round(v) + ' px';
+  if (sel === JOY) {
+    ['上', '左', '下', '右'].forEach((s, i) => keyField(box, s, p.joyCodes[i], c => p.joyCodes[i] = c));
+    toggle(box, 'Shift 奔跑', p.sprintOn, v => { p.sprintOn = v; commit(); panel(); });
+    note(box, '先把綠圈對準遊戲輪盤，再上下拖動奔跑鈕對準遊戲的奔跑圖示。按住 Shift 和前進鍵奔跑。');
+    if (p.sprintOn) {
+      slider(box, '奔跑時斜向角度', v => Math.round(v) + '°', p.sprintAngle, 0, 80, false, v => p.sprintAngle = Math.round(v));
+      note(box, '奔跑中按左或右鍵，手指繞輪盤中心往側邊轉這個角度。斜跑時停下來，就調小一點。');
+    }
+    removeButton(box, '移除移動輪盤', () => p.joyOn = false);
+  } else if (sel === LOOK) {
+    slider(box, '水平靈敏度', v => v.toFixed(2), p.sensX, .05, 10, true, v => p.sensX = v);
+    slider(box, '垂直靈敏度', v => v.toFixed(2), p.sensY, .05, 10, true, v => p.sensY = v);
+    note(box, '快速轉向會卡時，先調高遊戲內的視角靈敏度，再調低這裡。手指滑的距離變短，換手就少。');
+    segments(box, '手指滑到視角區邊緣時', ['單指', '雙指接力', '單指穩定'], p.lookMode, k => { p.lookMode = k; commit(); panel(); });
+    note(box, '單指最通用。雙指接力最順，但部分遊戲不支援。視角偶爾不動時用單指穩定。');
+    const ms = [0, 2, 4, 8];
+    segments(box, '觸控回報率（次／秒）', ['1000', '500', '250', '125'], Math.max(0, ms.indexOf(p.touchMs)), k => { p.touchMs = ms[k]; commit(); panel(); });
+    note(box, '轉視角會卡、換手方式都試過時，調低試試。按下和放開不受影響。');
+    removeButton(box, '移除視角區域', () => p.lookOn = false);
+  } else if (sel === CURSOR) {
+    note(box, `按「${P.keyName(p.toggleCode)}」顯示遊戲游標，再按一次隱藏。游標每次都從這個十字出現，拖動十字可以改位置。網頁版看不到箭頭，要裝 APP 才會顯示。按鍵在 APP 的「設定」更改，所有遊戲共用。`, '#fff');
+    box.append(el('button', { className: 'clear wide', textContent: '放回畫面中心', on: { click: () => { p.cursorX = p.cursorY = .5; commit(); } } }));
+  } else {
+    const n = sel, sh = Math.min(p.screenW, p.screenH);
+    const key = keyField(box, '按鍵', n.code, c => n.code = c);
+    segments(box, '觸發方式', ['按住', '切換', '滑動', '多功能'], n.type - 1, k => { n.type = k + 1; commit(); panel(); });
+    note(box, n.type === P.MENU ? '短按：點一下這個位置。長按：手指按住不放，用鼠標拖向要選的東西（像武器輪盤），放開按鍵就選取。'
+      : '按住：跟著按鍵按下和放開。切換：按一下按住，再按一下放開。滑動：從按鍵滑到藍色圓點。多功能：短按點擊，長按用鼠標選擇。');
+    slider(box, '按鍵大小', px, n.size * sh * 2, 30, 400, false, v => n.size = v / 2 / sh);
+    if (n.type === P.MENU) {
+      slider(box, '選單半徑', px, n.menuR * p.screenH, 60, 1000, false, v => n.menuR = v / p.screenH);
+      slider(box, '選單靈敏度', v => v.toFixed(2), n.menuSens, .2, 5, true, v => n.menuSens = v);
+      note(box, '虛線圓是長按後手指能移動的範圍，手指不會超出這個圓。');
+    }
+    note(box, '大小只用來對準截圖上的按鈕，以遊戲畫面像素計算，不影響手指按下的位置。');
+    removeButton(box, '刪除這個按鍵', () => p.nodes.splice(p.nodes.indexOf(n), 1));
+    if (!n.code) key.click();                         // 新按鍵直接等待綁定
+  }
+}
+
+// 電腦鍵盤也能綁定（S3-A 上的鍵經 /api/poll 傳來）
+addEventListener('keydown', e => {
+  if (!capture || e.target.tagName === 'INPUT') return;
+  const c = P.CODES[e.code];
+  if (c) { e.preventDefault(); capture.done(c); }
+});
+addEventListener('keydown', e => {
+  if (capture || e.target.tagName === 'INPUT') return;
+  if ((e.ctrlKey || e.metaKey) && e.key === 'z') { e.preventDefault(); undo(); }
+  else if ((e.key === 'Delete' || e.key === 'Backspace') && sel && sel.x !== undefined) { p.nodes.splice(p.nodes.indexOf(sel), 1); sel = null; commit(); panel(); }
+  else if (e.key === 'Escape') { if ($('#editor').classList.contains('full')) setFull(false); else select(null); }
+});
+
+// ------------------------------------------------------------ 工具列
+document.querySelectorAll('[data-add]').forEach(b => b.onclick = () => {
+  if (p.nodes.length >= P.MAX_NODES) { toast('最多 ' + P.MAX_NODES + ' 個按鍵'); return; }
+  const n = P.node(+b.dataset.add, 0, .5 + (Math.random() - .5) * .1, .45 + (Math.random() - .5) * .1);
+  p.nodes.push(n); commit(); select(n);
+});
+$('#joyBtn').onclick = () => { if (!p.joyOn) { p.joyOn = true; commit(); } select(JOY); };
+$('#lookBtn').onclick = () => { if (!p.lookOn) { p.lookOn = true; commit(); } select(LOOK); };
+function undo() {
+  if (hist.length < 2) return;
+  hist.pop();
+  const keep = sel === JOY || sel === LOOK || sel === CURSOR ? sel : null;
+  Object.assign(p, JSON.parse(hist[hist.length - 1]));
+  sel = keep; panel(); dirty(); layout();
+  $('#undoBtn').disabled = hist.length < 2;
+}
+$('#undoBtn').onclick = undo;
+$('#testBtn').onclick = () => { test = !test; $('#testBtn').classList.toggle('on', test); if (test) toast('按鍵盤和鼠標，截圖上會顯示手指的位置'); draw(); };
+$('#saveBtn').onclick = $('#syncBtn').onclick = save;
+function setFull(on) {
+  $('#editor').classList.toggle('full', on);
+  document.body.classList.toggle('fullscreen', on);
+  $('#exitBtn').hidden = !on;
+  if (on) {                                           // iPhone 的 Safari 沒有全螢幕 API，只鋪滿視窗
+    const r = document.documentElement.requestFullscreen && document.documentElement.requestFullscreen();
+    if (r) r.then(() => { const l = screen.orientation && screen.orientation.lock && screen.orientation.lock('landscape'); if (l) l.catch(() => {}); }).catch(() => {});
+  }
+  else if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  setTimeout(layout, 60);
+}
+$('#fullBtn').onclick = () => setFull(true);
+$('#exitBtn').onclick = () => setFull(false);
+document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && $('#editor').classList.contains('full')) setFull(false); });
+addEventListener('resize', () => layout());
+
+// ------------------------------------------------------------ 截圖
+function loadShot(url, fromFile) {
+  const img = new Image();
+  img.onload = () => {
+    shot = img;
+    if (fromFile) {
+      const w = img.naturalWidth, h = img.naturalHeight;
+      if (w !== p.screenW || h !== p.screenH) { p.screenW = w; p.screenH = h; if ((w > h) !== (p.rotation % 2 === 1)) p.rotation = w > h ? 1 : 0; commit(); rotation(); }
+      // 縮小後存在瀏覽器，下次打開還在
+      const k = Math.min(1, 1600 / Math.max(w, h)), c = document.createElement('canvas');
+      c.width = Math.round(w * k); c.height = Math.round(h * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      try { localStorage.setItem('shot', c.toDataURL('image/jpeg', .82)); } catch (e) {}
+      toast(`截圖 ${w}×${h}，保存時會用這個尺寸`);
+    }
+    layout();
+  };
+  img.src = url;
+}
+$('#file').onchange = e => { const f = e.target.files[0]; if (f) loadShot(URL.createObjectURL(f), true); e.target.value = ''; };
+function rotation() {
+  document.querySelectorAll('#rot button').forEach(b => b.classList.toggle('on', +b.dataset.r === p.rotation));
+  $('#sizeNote').textContent = `遊戲畫面 ${p.screenW}×${p.screenH}。換手機或解析度時重新上傳截圖。`;
+}
+document.querySelectorAll('#rot button').forEach(b => b.onclick = () => { p.rotation = +b.dataset.r; rotation(); commit(); });
+
+// ------------------------------------------------------------ S3-B
+async function load(quiet) {
+  try {
+    const r = await fetch('/api/profile', { cache: 'no-store' });
+    const b = new Uint8Array(await r.arrayBuffer());
+    if (r.headers.has('X-Rev')) rev = +r.headers.get('X-Rev');
+    const q = P.adopt(p, b);
+    board = q ? hex(b) : '';
+    appChanged = false;
+    if (q) p = q;
+    else if (!quiet) toast('S3-B 上還沒有鍵位，已放入預設按鍵');
+    hist.length = 0; sel = null; commit(); panel(); rotation(); layout();
+    if (q && !quiet) toast('已讀取 S3-B 上的鍵位');
+  } catch (e) { toast('連不到 S3-B，請確認已連上它的 Wi-Fi'); }
+}
+async function save() {
+  try {
+    const b = P.toBytes(p);
+    saving = true;
+    const r = await (await fetch('/api/profile', { method: 'POST', body: b, headers: { 'Content-Type': 'application/octet-stream' } })).json();
+    if (r.r !== undefined) rev = r.r;
+    if (r.result === 1 || r.result === 2) { board = hex(b); appChanged = false; dirty(); toast(r.result === 1 ? '已寫入 S3-B' : '已套用，但 S3-B 存檔失敗，斷電後會丟失'); }
+    else toast('S3-B 拒絕了這份鍵位');
+  } catch (e) { toast('寫入失敗，請確認已連上 S3-B 的 Wi-Fi'); }
+  saving = false;
+}
+let polling = false, pollTimer;
+async function poll() {
+  clearTimeout(pollTimer);
+  if (polling) { pollTimer = setTimeout(poll, 50); return; }
+  polling = true;
+  try {
+    const r = await (await fetch(`/api/poll?since=${since}&edit=${capture ? 1 : 0}`, { cache: 'no-store' })).json();
+    if (flags < 0) dirty();
+    since = r.s;
+    if (r.r !== undefined && rev >= 0 && r.r !== rev && !saving) {      // 別人（APP）寫入了新的鍵位
+      rev = r.r;
+      if (hex(P.toBytes(p)) === board) { await load(true); toast('APP 寫入了新的鍵位，已更新'); }
+      else { appChanged = true; dirty(); }                               // 這裡有沒保存的修改：讓使用者選
+    }
+    for (const [code, down] of r.k) if (down && capture) { capture.done(code); break; }
+    status(r.f);
+    if (test) { live = { t: r.t, c: r.c }; draw(); }
+  } catch (e) { status(-1); }
+  polling = false;
+  pollTimer = setTimeout(poll, document.hidden ? 2000 : capture || test ? 100 : 400);
+}
+function status(f) {
+  flags = f;
+  const on = f >= 0, a = on && f & 1, kb = on && f & 2, ms = on && f & 4, edit = on && f & 8, game = on && f & 16;
+  $('#state').textContent = !on ? '連不到 S3-B' : edit ? '編輯中，觸控暫停' : !a ? '找不到 S3-A' : game ? '映射中' : '沒有鍵位';
+  $('#detail').textContent = !on ? '連上 S3-B 的 Wi-Fi 後重新整理。' : !a ? '檢查兩塊板之間的連線和 S3-A 的電源。' : !(kb || ms) ? '鍵盤和鼠標都沒接上 S3-A。' : '';
+  const pill = (s, ok) => el('span', { className: 'pill' + (ok ? ' on' : '') }, s);
+  const dash = ok => el('i', { className: ok ? 'on' : '' }, ok ? '——' : '---');
+  $('#chain').replaceChildren(pill(kb && ms ? '鍵鼠' : kb ? '鍵盤' : ms ? '鼠標' : '鍵鼠', kb || ms), dash(kb || ms), pill('S3-A', a), dash(a), pill('S3-B', on), dash(on), pill('網頁', on));
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+
+// ------------------------------------------------------------ 設定
+$('#passBtn').onclick = async () => {
+  const s = $('#pass').value;
+  if (!/^[\x20-\x7e]{8,63}$/.test(s)) { toast('密碼要 8 到 63 個英文、數字或符號'); return; }
+  try {
+    const r = await (await fetch('/api/wifi', { method: 'POST', body: s })).json();
+    toast(r.ok ? '已更改，請用新密碼重新連線' : '更改失敗');
+    if (r.ok) $('#pass').value = '';
+  } catch (e) { toast('更改失敗'); }
+};
+$('#offBtn').onclick = async () => {
+  try { await fetch('/api/wifi/off', { method: 'POST' }); } catch (e) {}
+  toast('Wi-Fi 已關閉，要再調整時按一下 S3-B 的 BOOT 鍵');
+};
+$('#dlBtn').onclick = () => {
+  const a = el('a', { href: URL.createObjectURL(new Blob([P.toBytes(p)], { type: 'application/octet-stream' })), download: 'keymap.bin' });
+  a.click();
+};
+$('#bin').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  const q = P.fromBytes(new Uint8Array(await f.arrayBuffer()));
+  if (!q) { toast('這不是鍵位備份檔'); return; }
+  p = q; sel = null; commit(); panel(); rotation(); layout(); toast('已匯入，按保存寫入 S3-B');
+};
+$('#reloadBtn').onclick = () => load(false);
+$('#readBtn').onclick = () => load(false);
+const opaque = $('#opaque');
+const setOpaque = v => { opaque.classList.toggle('on', v); document.body.classList.toggle('opaque', v); localStorage.setItem('opaque', v ? 1 : ''); };
+opaque.onclick = () => setOpaque(!opaque.classList.contains('on'));
+setOpaque(!!localStorage.getItem('opaque'));
+
+fetch('/api/info').then(r => r.json()).then(i => { $('#ssid').textContent = i.ssid; }).catch(() => {});
+const saved = localStorage.getItem('shot');
+if (saved) loadShot(saved, false);
+commit(); rotation(); layout();
+load(true);
+poll();
+</script>
+</body>
+</html>

@@ -32,6 +32,7 @@ typedef struct {
     float look_vx, look_vy;                // 近期移動方向（約 50ms 平均）
     float look_fx, look_fy;                // 反應較快的速度（約 8ms），用來算接力提前量
     uint32_t look_last_ms, look_lift_ms, look_press_ms, relay_ms;
+    uint8_t relay_hold;             // 這次接力要重疊多久（ms），每次隨機
     bool look_lifting, look_rejoin, relay;
     uint8_t catchup_steps;                 // 剩餘幾步補完換手期間累積的位移
     uint8_t look_slot;                     // 目前負責視角的手指

@@ -28,6 +28,8 @@ enum {
                         // x2 = 圓的半徑（相對螢幕高度），y2 = 鼠標靈敏度（256 = 1 像素／計數）
 };
 
+#define PROFILE_TOUCH_MS_MAX 20
+
 // 視角手指到達區域邊緣時怎麼換手
 enum {
     LOOK_SINGLE = 0,    // 單指：抬起、在另一側重新按下
@@ -52,6 +54,7 @@ typedef struct {
     uint8_t look_mode;             // LOOK_*
     uint16_t cursor_x, cursor_y;   // 游標每次出現的位置
     uint8_t sprint_angle;          // 奔跑時按左右鍵，觸點繞輪盤中心偏轉的角度（度）
+    uint8_t touch_ms;              // 觸控回報最短間隔（毫秒），0 = 每毫秒；手指按下或抬起一律立刻送
     uint8_t node_count;
     profile_node_t nodes[PROFILE_MAX_NODES];
 } profile_t;
