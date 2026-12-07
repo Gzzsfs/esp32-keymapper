@@ -287,7 +287,11 @@ int main(void)
     S.buttons = 1; step(1); M.cursor_enabled = false; step(6);           // 懸浮窗關掉：游標消失
     assert(!M.cursor_active && downs() == 1);
     S.buttons = 0; S.x += 10; step(6); assert(M.touch[1].down);
-    M.cursor_enabled = true; S.keys[1] = 0x35; step(1); S.keys[1] = 0; step(1); assert(M.cursor_active);
+    float cx = M.cursor_x, cy = M.cursor_y;
+    M.cursor_enabled = true; step(6); assert(M.cursor_active && !M.touch[1].down);   // 懸浮窗短暫失聯後恢復：游標自己回來，留在原位
+    assert(near(M.cursor_x, cx) && near(M.cursor_y, cy));
+    { bool on = M.cursor_on; mapper_release(&M); M.cursor_on = on; }    // 鍵鼠連線短暫中斷（main.c 的做法）
+    step(6); assert(M.cursor_active && near(M.cursor_x, cx) && near(M.cursor_y, cy));
     mapper_release(&M); assert(!M.cursor_active && !M.cursor_on && !downs());
     P.cursor_x = F(.2); P.cursor_y = F(.9); M.cursor_enabled = true; S.keys[1] = 0x35; step(1); S.keys[1] = 0; step(1);
     assert(M.cursor_active && near(M.cursor_x, .2f) && near(M.cursor_y, .9f));   // 出現位置可調

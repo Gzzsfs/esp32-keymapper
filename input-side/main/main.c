@@ -44,6 +44,7 @@ static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;   // 保護以下狀態
 static iface_t ifaces[MAX_IFACES];
 static uint16_t acc_x, acc_y, acc_wheel;
 static uint32_t mouse_reports;
+static uint8_t transfer_errors;              // 診斷：USB 傳輸錯誤次數，經 flags 高 6 位送給 S3-B
 
 // ---------------------------------------------------------------- HID 報告
 
@@ -91,7 +92,11 @@ static void interface_cb(hid_host_device_handle_t h, const hid_host_interface_ev
         break;
     }
     case HID_HOST_INTERFACE_EVENT_TRANSFER_ERROR: {
+        // 先當成全部放開（避免卡鍵）；鍵盤設了 SET_IDLE 會定時重送目前狀態，按著的鍵約 100 ms 內自己回來
         release_keys(f);
+        portENTER_CRITICAL(&lock);
+        transfer_errors++;
+        portEXIT_CRITICAL(&lock);
         const event_t ev = {EV_RECOVER, h};
         xQueueSend(events, &ev, 0);
         break;
@@ -160,7 +165,9 @@ static void on_connected(hid_host_device_handle_t h)
     if (p.proto == HID_PROTOCOL_KEYBOARD) {
         if (hid_class_request_set_protocol(h, HID_REPORT_PROTOCOL_BOOT) != ESP_OK)
             ESP_LOGW(TAG, "鍵盤不接受 Boot 協議，按鍵可能不正確");
-        hid_class_request_set_idle(h, 0, 0);
+        // 每 100 ms（25 × 4 ms）重送一次目前狀態，不只在按鍵改變時才送：傳輸出錯被清掉的按鍵會自己恢復，
+        // 不用放開重按。不支援的鍵盤會回錯誤，那就維持只在改變時送。
+        if (hid_class_request_set_idle(h, 25, 0) != ESP_OK) hid_class_request_set_idle(h, 0, 0);
     } else {
         setup_mouse(h, f);
     }
@@ -203,6 +210,7 @@ static void snapshot(kmlink_state_t *s)
         s->buttons |= f->buttons;
         for (int k = 0; k < 6 && n < 6; k++) if (f->keys[k]) s->keys[n++] = f->keys[k];
     }
+    s->flags |= transfer_errors << KMLINK_F_ERR_SHIFT;
     s->x = acc_x;
     s->y = acc_y;
     s->wheel = acc_wheel;

@@ -28,7 +28,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
     private Display display;
     private UsbLink usb;
     private Store store;
-    private TextView bubble;
+    private BubbleView bubble;
     // 遊戲游標：鋪滿螢幕、不接收觸控的透明視窗，箭頭用平移移動並跟著螢幕刷新畫，不必每次重新排版視窗（那樣只有二三十幀）
     private FrameLayout cursorLayer;
     private GameCursor cursor;
@@ -113,7 +113,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
             usb.send(UsbLink.CURSOR_ENABLE, (byte) (editor == null ? 1 : 0));
             usb.send(UsbLink.CURSOR_RATE, (byte) store.cursorFps);
             if (editor != null) usb.send(UsbLink.SET_EDIT, (byte) 1);
-            h.postDelayed(this, 1000);
+            h.postDelayed(this, 500);                    // S3-B 3 秒沒收到心跳會先藏起游標，間隔短一點才不會因為偶爾延遲就消失
         }
     };
 
@@ -165,7 +165,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
         String a = i == null ? null : i.getAction();
         if (STOP.equals(a)) stopSelf();
         else if (APPEARANCE.equals(a)) { hideCursor(); refreshBubble(); }
-        else if (EDIT.equals(a)) { if (editor != null) closeEditor(); else openEditor(); }
+        else if (EDIT.equals(a)) { if (editor != null) closeEditor(true); else openEditor(); }
         return START_NOT_STICKY;
     }
 
@@ -173,6 +173,8 @@ public class OverlayService extends Service implements UsbLink.Listener {
         hideCursor();
         usb.send(UsbLink.CURSOR_ENABLE, (byte) 0);
         closeEditor();
+        for (View v : dying) wm.removeView(v);           // 還在等移除的編輯畫面
+        dying.clear();
         usb.send(UsbLink.SET_ROTATION, (byte) store.current().rotation);   // 之後沒人通知方向，恢復成保存時的方向
         h.removeCallbacksAndMessages(null);
         dm.unregisterDisplayListener(rotation);
@@ -197,24 +199,25 @@ public class OverlayService extends Service implements UsbLink.Listener {
     }
 
     private void showBubble() {
-        bubble = new TextView(this);
-        bubble.setText("鍵");
-        bubble.setTextColor(Color.WHITE);
-        bubble.setGravity(Gravity.CENTER);
+        bubble = new BubbleView(this, dp);
         bubble.setContentDescription("編輯鍵位");
-        Spring press = new Spring(.3f, .6f, .001f, k -> { bubble.setScaleX(k); bubble.setScaleY(k); });
-        press.value = 1;
-        GradientDrawable bg = new GradientDrawable();
-        bg.setShape(GradientDrawable.OVAL);
-        bg.setColor(0xE61B66C9);
-        bg.setStroke(Math.max(1, Math.round(dp)), 0x99FFFFFF);
-        bubble.setBackground(bg);
         WindowManager.LayoutParams p = params(1, 1);
         bubble.setOnTouchListener(new View.OnTouchListener() {
-            float sx, sy; int ox, oy; boolean moved;
+            float sx, sy, lx, ly, vx, vy; long lt; int ox, oy; boolean moved;
             @Override public boolean onTouch(View v, MotionEvent e) {
-                if (e.getAction() == MotionEvent.ACTION_DOWN) { sx = e.getRawX(); sy = e.getRawY(); ox = p.x; oy = p.y; moved = false; press.to(.88f); }
-                else if (e.getAction() == MotionEvent.ACTION_MOVE) {
+                if (e.getAction() == MotionEvent.ACTION_DOWN) {
+                    sx = e.getRawX(); sy = e.getRawY(); ox = p.x; oy = p.y; moved = false;
+                    lx = sx; ly = sy; lt = e.getEventTime();
+                    bubble.press(true);
+                } else if (e.getAction() == MotionEvent.ACTION_MOVE) {
+                    long dtm = e.getEventTime() - lt;
+                    if (dtm > 0) {                       // 拖動速度：水滴沿速度方向拉長
+                        float k = Math.min(1, dtm / 50f);
+                        vx += ((e.getRawX() - lx) * 1000f / dtm - vx) * k;
+                        vy += ((e.getRawY() - ly) * 1000f / dtm - vy) * k;
+                        lx = e.getRawX(); ly = e.getRawY(); lt = e.getEventTime();
+                        if (moved) bubble.drag(vx, vy);
+                    }
                     if (Math.hypot(e.getRawX() - sx, e.getRawY() - sy) > 8 * dp) moved = true;
                     if (moved) {
                         Point free = bubbleSpace(p.width);
@@ -225,7 +228,9 @@ public class OverlayService extends Service implements UsbLink.Listener {
                         wm.updateViewLayout(v, p);
                     }
                 } else if (e.getAction() == MotionEvent.ACTION_UP || e.getAction() == MotionEvent.ACTION_CANCEL) {
-                    press.to(1);
+                    bubble.press(false);
+                    bubble.drag(0, 0);                   // 放手：像果凍一樣晃回圓形
+                    vx = vy = 0;
                     if (e.getAction() == MotionEvent.ACTION_CANCEL) return true;
                     if (moved) store.saveOverlay(); else openEditor();
                 }
@@ -248,7 +253,6 @@ public class OverlayService extends Service implements UsbLink.Listener {
         Point free = bubbleSpace(p.width);
         p.x = Math.round(store.bubbleX * free.x);
         p.y = Math.round(store.bubbleY * free.y);
-        bubble.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, p.width * .42f);
         bubble.setAlpha(store.bubbleAlpha);
     }
 
@@ -261,6 +265,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
     // ------------------------------------------------------------ 編輯器
 
     private void openEditor() {
+        if (closing != null) finishClose(false);        // 收起途中又點了懸浮球
         if (editor != null) return;
         hideCursor();
         Profile p = store.current();
@@ -308,7 +313,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
         flip.setContentDescription("把工具列移到畫面另一側");
         main.addView(undo);
         main.addView(flip);
-        main.addView(ui.iconButton(R.drawable.ic_close, "關閉", ui.text, this::closeEditor));
+        main.addView(ui.iconButton(R.drawable.ic_close, "關閉", ui.text, () -> closeEditor(true)));
         Button save = ui.button("保存", true, this::saveAndSend);
         GlassView.springy(save);
         LinearLayout.LayoutParams vp = Ui.lp(-2, -2, 0);
@@ -372,11 +377,18 @@ public class OverlayService extends Service implements UsbLink.Listener {
             panelBox.setPivotY(panelBox.getHeight() / 2f);
             panelBox.setTranslationX((1 - v) * ui.px(20) * (panelSide == Gravity.LEFT ? -1 : 1));
         });
-        barShow.snap(0);
-        barShow.to(1);                                   // 打開編輯器時工具列浮現
+        barShow.snap(1);                                 // 工具列跟著整個畫面從懸浮球湧出來
 
         wm.addView(editor, params(-1, -1));
-        bubble.setVisibility(View.GONE);
+        FrameLayout opened = editor;
+        editor.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {       // 排版完、第一次畫之前：先全部縮在懸浮球裡
+                opened.getViewTreeObserver().removeOnPreDrawListener(this);
+                if (editor == opened) flow(false, null);
+                return true;
+            }
+        });
+        popBubble(false);
         usb.connect(true);
         usb.send(UsbLink.SET_EDIT, (byte) 1);
         commit();
@@ -387,16 +399,208 @@ public class OverlayService extends Service implements UsbLink.Listener {
         return id > 0 ? getResources().getDimensionPixelSize(id) : (int) (28 * dp);
     }
 
-    private void closeEditor() {
+    private void closeEditor() { closeEditor(false); }
+
+    /** animate：關閉鍵收起時，整個編輯畫面像液體一樣流回懸浮球；轉屏、停止服務時直接拿掉。 */
+    private void closeEditor(boolean animate) {
         if (editor == null) return;
-        ui.wall = null;
+        if (closing != null) { if (!animate) finishClose(false); return; }
         store.save();
         if (usb.boardKnown() && !usb.onBoard(store.current())) toast("修改已存在手機，還沒寫入 S3-B。按「保存」才會生效");
         usb.send(UsbLink.SET_EDIT, (byte) 0);
-        wm.removeView(editor);
-        editor = null;
         capture = null;
+        closing = editor;
+        if (!animate || Spring.instant) { finishClose(false); return; }
+        WindowManager.LayoutParams lp = (WindowManager.LayoutParams) editor.getLayoutParams();
+        lp.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;   // 收起途中觸控直接交給遊戲
+        wm.updateViewLayout(editor, lp);
+        flow(true, this::finishClose);
+    }
+
+    private void finishClose() { finishClose(true); }
+
+    /**
+     * 拿掉收起的編輯畫面。later：先把內容藏起來、視窗設成全透明，隔一下再移除，
+     * 否則有些手機移除視窗時會用沒套效果的畫面多畫一幀，看起來像整個編輯畫面閃一下。
+     */
+    private void finishClose(boolean later) {
+        if (closing == null) return;
+        FrameLayout gone = closing;
+        for (Spring s : flows) s.stop();
+        flows.clear();                                   // 還沒出發的彈簧看到自己不在清單裡就不動
+        ui.wall = null;
+        if (editor == closing) editor = null;
+        closing = null;
+        if (later) {
+            gone.setVisibility(View.INVISIBLE);
+            WindowManager.LayoutParams lp = (WindowManager.LayoutParams) gone.getLayoutParams();
+            lp.alpha = 0;
+            lp.windowAnimations = 0;
+            wm.updateViewLayout(gone, lp);
+            dying.add(gone);
+            h.postDelayed(() -> { if (dying.remove(gone)) wm.removeView(gone); }, 150);
+        } else wm.removeView(gone);
+        bubble.setScaleX(1);
+        bubble.setScaleY(1);
+        bubble.setAlpha(store.bubbleAlpha);
         bubble.setVisibility(View.VISIBLE);
+    }
+
+    // ------------------------------------------------------------ 液體動效：編輯畫面和懸浮球之間
+
+    private final java.util.List<Spring> flows = new java.util.ArrayList<>();
+    private final java.util.List<View> dying = new java.util.ArrayList<>();   // 已藏起來、等著移除的編輯畫面
+    private FrameLayout closing;                         // 正在收起的編輯畫面
+    private Spring bubblePop;
+
+    /**
+     * 把編輯畫面拆成幾塊（按鍵畫布、每組工具列、狀態、面板），各自用彈簧縮向懸浮球的中心。
+     * 離懸浮球越遠的越晚出發，看起來像一灘液體被吸進去；往懸浮球方向的那一軸收得慢，被拉長成水滴狀，
+     * 越接近終點越模糊、越透明。in = true 收進去，false 從懸浮球湧出來。
+     */
+    private void flow(boolean in, Runnable done) {
+        for (Spring s : flows) s.stop();
+        flows.clear();
+        if (drop(in, done)) return;                      // Android 13+：整個畫面變成一滴液態玻璃
+        WindowManager.LayoutParams bp = (WindowManager.LayoutParams) bubble.getLayoutParams();
+        float bx = bp.x + bp.width / 2f, by = bp.y + bp.height / 2f, size = bp.width;
+        java.util.List<View> parts = new java.util.ArrayList<>();
+        parts.add(canvas);
+        ViewGroup rows = (ViewGroup) bar.getChildAt(0);
+        for (int i = 0; i < rows.getChildCount(); i++) parts.add(rows.getChildAt(i));
+        if (status.getVisibility() == View.VISIBLE) parts.add(status);
+        if (panelBox.getVisibility() == View.VISIBLE) parts.add(panelBox);
+        float diag = (float) Math.hypot(editSize.x, editSize.y);
+        int[] at = new int[2], left = {parts.size()};
+        EditorView board = canvas;
+        for (View v : parts) {
+            v.getLocationOnScreen(at);
+            float w = Math.max(1, v.getWidth()), hh = Math.max(1, v.getHeight());
+            float px = bx - at[0], py = by - at[1];
+            v.setPivotX(px);
+            v.setPivotY(py);
+            float end = Math.min(size / w, size / hh) * .5f;  // 最後比懸浮球還小，被它蓋住
+            float dx = Math.abs(px - w / 2), dy = Math.abs(py - hh / 2);
+            boolean wide = dx >= dy;                         // 主要往左右流：橫向收得慢
+            float dist = (float) Math.hypot(dx, dy);
+            Spring sp = new Spring(in ? .48f : .55f, in ? .86f : .8f, .001f, p -> {
+                float q = Math.max(0, Math.min(1, p));
+                float lead = (float) Math.pow(q, .7), lag = (float) Math.pow(q, 1.35);
+                v.setScaleX(1 + (end - 1) * (wide ? lag : lead));
+                v.setScaleY(1 + (end - 1) * (wide ? lead : lag));
+                v.setAlpha(1 - smooth(.55f, 1, q));
+                if (v == board) { board.dim = 1 - Math.min(1, q * 2.2f); board.invalidate(); }
+                if (Build.VERSION.SDK_INT >= 31) {
+                    float r = q * 14 * dp;
+                    v.setRenderEffect(r > .5f ? android.graphics.RenderEffect.createBlurEffect(r, r, android.graphics.Shader.TileMode.DECAL) : null);
+                }
+            });
+            sp.snap(in ? 0 : 1);
+            flows.add(sp);
+            Runnable each = () -> { if (--left[0] == 0) { if (done != null) done.run(); else settleFlow(parts); } };
+            long wait = Math.round(dist / diag * (in ? 140 : 90));
+            h.postDelayed(() -> { if (flows.contains(sp)) sp.then(each).to(in ? 1 : 0); }, wait);
+        }
+        if (in) h.postDelayed(() -> popBubble(true), 200);   // 液體流到時懸浮球鼓一下
+    }
+
+    /**
+     * 液態玻璃水滴（AGSL）。t = 0 時原樣輸出；t 增加時，整個編輯畫面的矩形一邊縮小一邊變圓，
+     * 中心像透鏡一樣放大、邊緣被壓縮並帶色散，往懸浮球方向拉長成水滴，表面輕微起伏，
+     * 加上邊緣光和左上角的高光，最後流到懸浮球中心、縮成懸浮球大小後淡出。
+     * 做法是反向映射：每個輸出像素算出它來自原畫面的哪一點。
+     */
+    private static final String DROP =
+        "uniform shader src; uniform float2 size; uniform float2 target; uniform float r0; uniform float t;\n" +
+        "float ss(float a, float b, float x) { float k = clamp((x - a) / (b - a), 0., 1.); return k * k * (3. - 2. * k); }\n" +
+        "float edgeLen(float2 d, float2 hs) { float2 a = abs(d) + 1e-4; return min(hs.x / a.x, hs.y / a.y); }\n" +
+        "half4 main(float2 p) {\n" +
+        "  float2 hs = size * .5, C = hs;\n" +
+        "  float k = ss(0., 1., t), w = ss(0., .55, t), wob = sin(3.14159 * t);\n" +
+        "  float2 O = mix(C, target, k);\n" +                                    // 水滴的中心從畫面中央流向懸浮球
+        "  float2 m = target - C; float ml = length(m); m = ml > 1. ? m / ml : float2(0., 1.);\n" +
+        "  float st = .6 * wob;\n" +
+        "  float2 v = p - O;\n" +
+        "  v -= m * dot(v, m) * (st / (1. + st));\n" +                            // 沿流動方向拉長
+        "  float d = length(v);\n" +
+        "  float2 dir = d > 1e-3 ? v / d : float2(0., -1.);\n" +
+        "  float th = atan(dir.y, dir.x);\n" +
+        "  float Lr = edgeLen(dir, hs);\n" +                                   // 原畫面在這個方向的邊界
+        "  float B = mix(mix(Lr, min(hs.x, hs.y), w), r0, k);\n" +              // 矩形 → 圓 → 懸浮球大小
+        "  B *= 1. + .07 * wob * sin(3. * th + 9. * t) + .03 * wob * sin(5. * th - 13. * t);\n" +   // 液面起伏
+        "  float u = d / B;\n" +
+        "  float cover = clamp((1. - u) * B + .5, 0., 1.);\n" +
+        "  if (cover <= 0.) return half4(0.);\n" +
+        "  float q = min(u, 1.) * (1. - .55 * w * (1. - min(u, 1.)));\n" +    // 中心放大約 2 倍、邊緣壓縮：透鏡
+        "  float disp = .04 * w * u * u * u;\n" +
+        "  half4 c = src.eval(C + dir * q * Lr);\n" +
+        "  c.r = src.eval(C + dir * q * (1. + disp) * Lr).r;\n" +              // 邊緣色散
+        "  c.b = src.eval(C + dir * q * (1. - disp) * Lr).b;\n" +
+        "  float body = .12 * w;\n" +                                          // 玻璃本體淡淡的白
+        "  c += half4(half3(body), body) * (1. - c.a);\n" +
+        "  float rim = ss(.84, 1., u) * w * (.45 + .55 * max(0., dot(dir, float2(-.6, -.8))));\n" +
+        "  c += half4(half3(rim * .7), rim * .7);\n" +                         // 邊緣光，左上亮
+        "  float sp = ss(B * .34, 0., length(p - O - float2(-.32, -.42) * B)) * w * .4;\n" +
+        "  c += half4(half3(sp), sp);\n" +                                     // 高光
+        "  return min(c, half4(1.)) * cover * (1. - ss(.8, 1., t));\n" +
+        "}";
+
+    /** 用水滴著色器收起或湧出；這台手機做不到時回傳 false，改用分塊縮小。 */
+    private boolean drop(boolean in, Runnable done) {
+        if (Build.VERSION.SDK_INT < 33) return false;
+        View v = in ? closing : editor;
+        android.graphics.RuntimeShader s;
+        try { s = new android.graphics.RuntimeShader(DROP); }
+        catch (RuntimeException e) { android.util.Log.w("OverlayService", "水滴著色器無法使用", e); return false; }
+        WindowManager.LayoutParams bp = (WindowManager.LayoutParams) bubble.getLayoutParams();
+        int[] at = new int[2];
+        v.getLocationOnScreen(at);
+        s.setFloatUniform("size", v.getWidth(), v.getHeight());
+        s.setFloatUniform("target", bp.x + bp.width / 2f - at[0], bp.y + bp.height / 2f - at[1]);
+        s.setFloatUniform("r0", bp.width * BubbleView.BODY);
+        Spring.Out apply = p -> {
+            float t = Math.max(0, Math.min(1, p));
+            s.setFloatUniform("t", t);
+            v.setRenderEffect(t < .0005f ? null : android.graphics.RenderEffect.createRuntimeShaderEffect(s, "src"));
+        };
+        Spring sp = new Spring(in ? .62f : .6f, in ? 1 : .9f, .0005f, apply);
+        sp.snap(in ? 0 : 1);
+        apply.set(in ? 0 : 1);                           // 湧出：第一幀就是縮在懸浮球裡
+        flows.add(sp);
+        sp.then(() -> { if (done != null) done.run(); else { flows.remove(sp); v.setRenderEffect(null); } }).to(in ? 1 : 0);
+        if (in) h.postDelayed(() -> { if (flows.contains(sp)) { popBubble(true); bubble.splash(); } }, 420);   // 水滴流到時懸浮球鼓一下
+        return true;
+    }
+
+    /** 湧出結束：清掉動畫留下的軸心、模糊。 */
+    private void settleFlow(java.util.List<View> parts) {
+        flows.clear();
+        for (View v : parts) {
+            v.setScaleX(1);
+            v.setScaleY(1);
+            v.setAlpha(1);
+            if (Build.VERSION.SDK_INT >= 31) v.setRenderEffect(null);
+        }
+        if (canvas != null) { canvas.dim = 1; canvas.invalidate(); }
+    }
+
+    private static float smooth(float a, float b, float x) {
+        float t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+        return t * t * (3 - 2 * t);
+    }
+
+    /** show = true：懸浮球從小鼓起來（帶一點回彈）；false：縮小消失。 */
+    private void popBubble(boolean show) {
+        if (bubblePop != null) bubblePop.stop();
+        bubblePop = new Spring(show ? .42f : .22f, show ? .52f : 1, .002f, k -> {
+            bubble.setScaleX(k);
+            bubble.setScaleY(k);
+            bubble.setAlpha(store.bubbleAlpha * Math.max(0, Math.min(1, k * 1.6f)));
+        });
+        bubble.setVisibility(View.VISIBLE);
+        bubblePop.snap(show ? .35f : 1);
+        if (show) bubblePop.to(1);
+        else bubblePop.then(() -> { if (editor != null) bubble.setVisibility(View.GONE); }).to(0);
     }
 
     private void saveAndSend() {

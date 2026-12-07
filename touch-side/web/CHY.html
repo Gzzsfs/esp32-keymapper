@@ -244,6 +244,7 @@ body.fullscreen #sync { left: 50%; width: min(380px, calc(100vw - 32px)); }
           <p>網頁和 APP 改的是同一份 S3-B 上的鍵位。用網頁改過後，APP 會顯示「鍵位還沒寫入 S3-B」，這時在 APP 按「寫入」會用手機上那份蓋掉網頁的修改。遊戲游標的箭頭只有 APP 能顯示，網頁版沒有。</p></details>
         <details><summary>Wi-Fi</summary>
           <p>熱點 <b id="ssid">CHY-…</b>，網址 http://192.168.4.1/CHY.html。<br>S3-B 開機時熱點是關的：按一下板上的 BOOT 鍵打開，燈會亮藍色；再按一次、按下面的「關閉 Wi-Fi」，或 5 分鐘沒人用這個網頁，就會關閉。打遊戲時熱點關著，不會影響延遲。<br>改密碼後要用新密碼重新連線。</p>
+          <p id="diag" hidden></p>
           <div class="row"><button class="clear danger" id="offBtn">關閉 Wi-Fi</button></div>
           <input type="password" id="pass" placeholder="新密碼（8–63 個英文、數字或符號）" autocomplete="new-password">
           <div class="row"><button class="clear" id="passBtn">更改密碼</button></div></details>
@@ -781,7 +782,14 @@ const setOpaque = v => { opaque.classList.toggle('on', v); document.body.classLi
 opaque.onclick = () => setOpaque(!opaque.classList.contains('on'));
 setOpaque(!!localStorage.getItem('opaque'));
 
-fetch('/api/info').then(r => r.json()).then(i => { $('#ssid').textContent = i.ssid; }).catch(() => {});
+fetch('/api/info').then(r => r.json()).then(i => {
+  $('#ssid').textContent = i.ssid;
+  if (i.up === undefined) return;                       // 舊韌體沒有診斷
+  const d = $('#diag');
+  d.textContent = `連線診斷（開機 ${Math.round(i.up / 60)} 分鐘）：鍵鼠輸入斷線 ${i.drops} 次` + (i.drops ? `（最長 ${i.longest} ms）` : '') +
+    `，S3-A 重新開機 ${i.aboots} 次，S3-A 讀鍵鼠出錯 ${i.aerr} 次，懸浮窗心跳中斷 ${i.appgaps} 次，傳輸校驗錯誤 ${i.crc} 次。`;
+  d.hidden = false;
+}).catch(() => {});
 const saved = localStorage.getItem('shot');
 if (saved) loadShot(saved, false);
 commit(); rotation(); layout();

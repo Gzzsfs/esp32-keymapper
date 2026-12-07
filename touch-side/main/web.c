@@ -177,8 +177,12 @@ static esp_err_t get_poll(httpd_req_t *r)
 
 static esp_err_t get_info(httpd_req_t *r)
 {
-    char out[64];
-    snprintf(out, sizeof out, "{\"ssid\":\"%s\",\"format\":%d}", ssid, PROFILE_VERSION);
+    char out[192];
+    uint32_t d[6];
+    app_diag(d);
+    snprintf(out, sizeof out, "{\"ssid\":\"%s\",\"format\":%d,\"drops\":%lu,\"aboots\":%lu,\"appgaps\":%lu,\"longest\":%lu,\"crc\":%lu,\"aerr\":%lu,\"up\":%lu}",
+             ssid, PROFILE_VERSION, (unsigned long)d[0], (unsigned long)d[1], (unsigned long)d[2], (unsigned long)d[3], (unsigned long)d[4], (unsigned long)d[5],
+             (unsigned long)(now_ms() / 1000));
     return send_json(r, out);
 }
 

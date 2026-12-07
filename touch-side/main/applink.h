@@ -32,5 +32,6 @@ uint8_t app_on_flags(void);
 void app_cursor_enable(bool on);
 void app_cursor_rate(uint8_t fps);
 void app_cursor_state(uint8_t out[5]);
+void app_diag(uint32_t out[6]);                                                    // 斷線、S3-A 重開機、懸浮窗心跳中斷次數、最長斷線 ms、CRC 錯誤、S3-A USB 傳輸錯誤
 void applink_start(void);
 void applink_key_event(uint8_t code, bool down);    // 可從其他任務呼叫

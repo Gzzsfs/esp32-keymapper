@@ -477,7 +477,8 @@ static void step_nodes(mapper_t *m, const profile_t *p, const kmlink_state_t *in
             }
 
             if (flagged) { step_flagged(m, p, i, down, now); continue; }
-            if (down && !m->node[i].pressed && *slot < 0) press_node(m, p, i, now);
+            // 手指用完時不記成已按下，下一圈再試，空出來就補按（否則要放開重按才有反應）
+            if (down && !m->node[i].pressed && *slot < 0 && !press_node(m, p, i, now)) continue;
             m->node[i].pressed = down;
         }
     }
@@ -495,21 +496,25 @@ void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint
     m->base_x = in->x; m->base_y = in->y; m->base_wheel = in->wheel;
 
     // 切換鍵按一下顯示游標，再按一下隱藏；懸浮窗不在時不顯示。游標期間左鍵只控制游標觸點。
+    // 懸浮窗心跳短暫中斷（cursor_enabled 暫時為 false）只先藏起來，恢復後在原位置重新出現；真的關掉由呼叫端清 cursor_on。
     bool toggle = mapper_code_down(in, p->toggle_code);
-    if (toggle && !m->toggle_prev && m->game_mode && m->cursor_enabled) m->cursor_on = !m->cursor_on;
+    if (toggle && !m->toggle_prev && m->game_mode && m->cursor_enabled) m->cursor_fresh = m->cursor_on = !m->cursor_on;
     m->toggle_prev = toggle;
-    if (!m->game_mode || !m->cursor_enabled) m->cursor_on = false;
+    if (!m->game_mode) m->cursor_on = false;
     kmlink_state_t filtered = *in;
-    bool cursor = m->cursor_on;
+    bool cursor = m->cursor_on && m->cursor_enabled;
     bool left = (in->buttons & 1) != 0;
     if (!left) m->suppress_left = false;
     if (cursor != m->cursor_active) {
         m->cursor_active = cursor;
         m->suppress_left = left && (!cursor || m->left_prev);
         bool was_down = m->touch[1].down || (p->look_mode == LOOK_RELAY && m->touch[2].down);
-        if (cursor) {
-            m->cursor_x = frac(p->cursor_x);              // 每次都從設定的位置出現
+        if (cursor && m->cursor_fresh) {                  // 按切換鍵叫出來時從設定的位置出現
+            m->cursor_fresh = false;
+            m->cursor_x = frac(p->cursor_x);
             m->cursor_y = frac(p->cursor_y);
+        }
+        if (cursor) {
             // 解除已按住或鎖定的左鍵，其他鍵位與搖桿繼續運作。
             for (int i = 0; i < p->node_count; ++i) {
                 if (p->nodes[i].code != CODE_MOUSE_LEFT) continue;

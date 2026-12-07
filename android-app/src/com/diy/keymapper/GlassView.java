@@ -87,6 +87,53 @@ final class GlassView extends FrameLayout {
             "  return half4(half3(min(c, float3(alpha)) * cover), alpha * cover);\n" +
             "}";
 
+        /**
+         * 主畫面（flat）用的玻璃，光學模型移植自 liquid-glass（github.com/bilalgursen/liquid-glass，MIT 授權，
+         * Copyright (c) Bilal Gürsen）的 controls/glass/runtime.ts：斜面高度場決定邊緣折射，加色散、頂部反光、
+         * 三層內陰影、冷暖色邊緣光和底部焦散。單位都換成像素。
+         */
+        private static final String LIQUID =
+            "uniform shader src; uniform float2 size; uniform float radius; uniform float bevel; uniform float bendPx; uniform float disp;\n" +
+            "uniform float4 tint; uniform float rim; uniform float inner; uniform float topRefl; uniform float caustic; uniform float px; uniform float sat; uniform float lens;\n" +
+            "float box(float2 q, float2 h, float r) { float2 a = abs(q) - h + r; return length(max(a, 0.)) + min(max(a.x, a.y), 0.) - r; }\n" +
+            "float ss(float a, float b, float x) { float t = clamp((x - a) / (b - a), 0., 1.); return t * t * (3. - 2. * t); }\n" +
+            "float3 gam(float3 v) { return pow(clamp(v, 0., 1.), float3(.4545)); }\n" +
+            "half4 main(float2 p) {\n" +
+            "  float2 hs = size * .5; float2 q = p - hs;\n" +
+            "  float d = box(q, hs, radius);\n" +
+            "  float2 dir = normalize(float2(box(q + float2(1., 0.), hs, radius) - d, box(q + float2(0., 1.), hs, radius) - d) + float2(1e-5));\n" +
+            "  float t = pow(clamp(-d / bevel, 0., 1.), .7142857);\n" +
+            "  float h = sqrt(max(0., 1. - (1. - t) * (1. - t)));\n" +                                    // 斜面高度：邊緣 0，平面 1
+            "  float depth = clamp(1. - h, 0., 1.);\n" +
+            "  float edge = 1. - ss(0., bevel * .35, -d);\n" +
+            "  float2 refr = -dir * bendPx * pow(edge, 1.6);\n" +                                         // 邊緣把背景往內拉
+            "  if (lens > .5) refr = -dir * bendPx * depth;\n" +                                         // 透鏡：整片都是弧面
+            "  float k = disp * .35;\n" +
+            "  half4 g = src.eval(p + refr);\n" +
+            "  float3 c = float3(src.eval(p + refr * (1. + k)).r, g.g, src.eval(p + refr * (1. - k)).b);\n" +
+            "  float l = dot(c, float3(.213, .715, .072)); c = max(mix(float3(l), c, sat), 0.);\n" +
+            "  float nx = q.x / hs.x, ny = q.y / hs.y;\n" +
+            "  c *= gam(float3(1.) - float3(1., 1., .72) * ((ss(.75, -.05, ny) * (1. - nx * .12) * topRefl * .6) + .02));\n" +   // 頂部反光
+            "  c = mix(c, mix(tint.rgb, tint.rgb * .93, pow(depth, 1.6)), tint.a);\n" +                   // 霧面或染色
+            "  float up = clamp(-dir.y, 0., 1.), left = clamp(-dir.x, 0., 1.), right = clamp(dir.x, 0., 1.), down = clamp(dir.y, 0., 1.);\n" +
+            "  c *= gam(float3(1. - ss(-bevel * .19, -bevel * .024, d) * (up + left * .6 + right * .3 + down * .15) * inner * 2.2));\n" +
+            "  c *= gam(float3(1. - ss(-bevel * .73, -bevel * .13, d) * left * inner * 2.));\n" +
+            "  float e = (d + bevel * .45) / (bevel * .26);\n" +
+            "  c *= gam(float3(1. - exp(-e * e) * (right * .9 + up * .5 + left * .4 + down * .3) * inner * 1.5));\n" +   // 內陰影
+            "  float3 rc = mix(float3(1.), mix(float3(.82, .9, 1.08), float3(1.2, .95, .78), ss(.1, -.5, nx)), down * .6);\n" +
+            "  rc = mix(rc, float3(.12, .6, 1.2), left * .85);\n" +                                     // 左側偏冷、底部偏暖
+            "  float rw = max(px * 1.1, 1.);\n" +
+            "  float yy = q.y / (30. * px);\n" +
+            "  float light = right * right * exp(-yy * yy) * .9 + down * down * .2 + left * left * .55 + up * up * .45;\n" +
+            "  c += rc * ss(rw * 1.6, 0., abs(d + rw * 1.8)) * light * rim;\n" +                          // 邊緣光
+            "  c += float3(1., .92, .86) * ss(.72, .98, depth) * down * caustic;\n" +                      // 底部焦散
+            "  float alpha = mix(g.a, 1., tint.a);\n" +
+            "  float cover = clamp(.5 - d, 0., 1.);\n" +
+            "  return half4(half3(min(c, float3(alpha)) * cover), alpha * cover);\n" +
+            "}";
+
+        private static boolean liquidBroken;             // 這台手機編譯不了新著色器：改用舊的
+
         private final Ui ui;
         private final View source;
         private final float radius;                      // dp，負值 = 膠囊
@@ -132,9 +179,9 @@ final class GlassView extends FrameLayout {
             nested = outer != null;
             if (nested) level = 0;
             if (!lens && source != null && !ui.overGame) {   // 投影：用系統的高度陰影，越上層越高、陰影越大越深；透明玻璃不投影
-                v.setElevation(clear ? 0 : (level == 2 ? 14 : level == 1 ? 4 : 3) * ui.dp);
+                v.setElevation(clear ? 0 : (ui.flat ? 8 : level == 2 ? 14 : level == 1 ? 4 : 3) * ui.dp);
                 if (Build.VERSION.SDK_INT >= 28) {           // 主題的 spotShadowAlpha 是 1，深淺由顏色的透明度決定
-                    float k = level == 2 ? FLOAT_SHADOW : CARD_SHADOW;
+                    float k = ui.flat ? (ui.dark ? .5f : .2f) : level == 2 ? FLOAT_SHADOW : CARD_SHADOW;   // 素色頁面上投影要淡
                     v.setOutlineSpotShadowColor(Color.argb(Math.round(255 * k), 0, 0, 0));
                     v.setOutlineAmbientShadowColor(Color.argb(Math.round(255 * Math.min(1, k * 2)), 0, 0, 0));
                 }
@@ -204,7 +251,11 @@ final class GlassView extends FrameLayout {
             float blur = spread();
             float radius = Math.max(.5f, (blur * ui.dp - .5f) / .57735f);   // Android 的模糊半徑換算成標準差是 0.577r + 0.5
             RenderEffect fx = blur > 0 ? RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP) : null;
-            if (Build.VERSION.SDK_INT >= 33) {
+            RuntimeShader liquid = Build.VERSION.SDK_INT >= 33 && ui.flat && !liquidBroken ? liquid(w, h, r) : null;
+            if (liquid != null) {
+                RenderEffect l = RenderEffect.createRuntimeShaderEffect(liquid, "src");
+                fx = fx == null ? l : RenderEffect.createChainEffect(l, fx);
+            } else if (Build.VERSION.SDK_INT >= 33) {
                 RuntimeShader s = new RuntimeShader(LENS);
                 s.setFloatUniform("size", w, h);
                 s.setFloatUniform("radius", r);
@@ -224,6 +275,36 @@ final class GlassView extends FrameLayout {
             record();
         }
 
+        /** flat 的玻璃參數：越上層越厚。編譯失敗時記下來，之後都用舊著色器。 */
+        private RuntimeShader liquid(int w, int h, float r) {
+            try {
+                RuntimeShader s = new RuntimeShader(LIQUID);
+                float d = ui.dp, small = Math.min(w, h);
+                s.setFloatUniform("size", w, h);
+                s.setFloatUniform("radius", r);
+                s.setFloatUniform("bevel", lens ? Math.max(2, small / 2f) : Math.max(2, Math.min(r, (level == 2 ? 22 : 16) * d)));
+                s.setFloatUniform("bendPx", (lens ? 9 : tinted() ? 6 : level == 2 ? 16 : 12) * d);
+                s.setFloatUniform("disp", .12f);
+                int t = fill();
+                s.setFloatUniform("tint", Color.red(t) / 255f, Color.green(t) / 255f, Color.blue(t) / 255f, Color.alpha(t) / 255f);
+                s.setFloatUniform("rim", lens ? .8f : .55f);
+                s.setFloatUniform("inner", tinted() ? .05f : .1f);
+                s.setFloatUniform("topRefl", tinted() ? .15f : .3f);
+                s.setFloatUniform("caustic", .08f);
+                s.setFloatUniform("px", d);
+                s.setFloatUniform("sat", 1.15f);
+                s.setFloatUniform("lens", lens ? 1 : 0);
+                return s;
+            } catch (RuntimeException e) {
+                android.util.Log.w("GlassView", "新玻璃著色器無法使用，改用舊的", e);
+                liquidBroken = true;
+                return null;
+            }
+        }
+
+        /** 染成主色的玻璃（主要按鈕）。 */
+        private boolean tinted() { return Color.alpha(tint) > 0xC0 && !(Color.red(tint) == Color.green(tint) && Color.green(tint) == Color.blue(tint)); }
+
         /** 每一幀畫之前重錄底下的內容（捲動時位置會變）。只更新 RenderNode、不 invalidate，畫面靜止時不耗電。 */
         @Override public boolean onPreDraw() { if (node != null && host.isShown()) record(); return true; }
 
@@ -236,6 +317,7 @@ final class GlassView extends FrameLayout {
             RecordingCanvas c = node.beginRecording();
             try {
                 c.translate(ox, oy);
+                c.scale(source.getScaleX(), source.getScaleY());   // 來源被縮放時（面板後面的頁面），位置已經算進 getLocationInWindow
                 source.draw(c);
             } finally { node.endRecording(); }
         }
@@ -249,6 +331,7 @@ final class GlassView extends FrameLayout {
             if (w == 0 || h == 0) return;
             boolean live = node != null && !opaque && c.isHardwareAccelerated();
             if (live && Build.VERSION.SDK_INT >= 33) c.drawRenderNode(node);   // 折射、染色、高光都在著色器裡
+            else if (ui.flat && (source == null || !live)) flatStatic(c, w, h, r);
             else {
                 if (live) { c.save(); c.clipPath(clip); c.drawRenderNode(node); c.restore(); }
                 paint.setShader(null);
@@ -270,9 +353,36 @@ final class GlassView extends FrameLayout {
             }
             if (press > .004f) {                         // 按住時整塊亮起來
                 paint.setStyle(Paint.Style.FILL);
-                paint.setColor(Color.argb(Math.round(255 * (ui.dark ? .16f : .22f) * Math.min(1, press)), 255, 255, 255));
+                int glow = ui.flat && !ui.dark && source == null ? 0 : 255;   // 白卡片上提亮看不出來，改成壓暗
+                paint.setColor(Color.argb(Math.round(255 * (ui.dark ? .16f : glow == 0 ? .08f : .22f) * Math.min(1, press)), glow, glow, glow));
                 c.drawRoundRect(0, 0, w, h, r, r, paint);
             }
+        }
+
+        /**
+         * 取不到背景時的玻璃（卡片裡的按鈕、Android 12 以下）：底下是素色卡片，沒東西可折射，
+         * 用漸層的面、頂部的亮邊和一圈細邊畫出玻璃的立體感；染色的玻璃畫成上亮下深的主色。
+         */
+        private void flatStatic(Canvas c, float w, float h, float r) {
+            float d = ui.dp;
+            paint.setStyle(Paint.Style.FILL);
+            if (tinted()) paint.setShader(new LinearGradient(0, 0, 0, h, lighten(tint, .18f), tint, Shader.TileMode.CLAMP));
+            else if (Color.alpha(tint) > 0x80 && !clear && !nested) { paint.setShader(null); paint.setColor(ui.dark ? 0xFF2C2C2E : 0xFFF7F7F9); }
+            else paint.setShader(new LinearGradient(0, 0, 0, h, ui.dark ? 0x26FFFFFF : 0x0F000000, ui.dark ? 0x0DFFFFFF : 0x08000000, Shader.TileMode.CLAMP));
+            c.drawRoundRect(0, 0, w, h, r, r, paint);
+            paint.setStyle(Paint.Style.STROKE);          // 頂部亮邊：上緣最亮，往下淡掉
+            paint.setStrokeWidth(d);
+            paint.setShader(new LinearGradient(0, 0, 0, Math.min(h, r * 1.4f + d), tinted() ? 0x8CFFFFFF : ui.dark ? 0x80FFFFFF : 0xE6FFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP));
+            c.drawRoundRect(d / 2, d / 2, w - d / 2, h - d / 2, r - d / 2, r - d / 2, paint);
+            paint.setShader(null);
+            if (tinted()) return;                        // 主色按鈕本身就看得清楚，不加外框
+            paint.setStrokeWidth(Math.max(1, d / 2));     // 一圈細邊
+            paint.setColor(ui.dark ? 0x29FFFFFF : 0x14000000);
+            c.drawRoundRect(d / 4, d / 4, w - d / 4, h - d / 4, r, r, paint);
+        }
+
+        private static int lighten(int c, float k) {
+            return Color.argb(Color.alpha(c), Math.round(Color.red(c) + (255 - Color.red(c)) * k), Math.round(Color.green(c) + (255 - Color.green(c)) * k), Math.round(Color.blue(c) + (255 - Color.blue(c)) * k));
         }
 
         @Override public boolean isStateful() { return true; }

@@ -15,7 +15,8 @@ typedef struct {
     uint8_t mouse_buttons;
 
     bool cursor_enabled;           // 懸浮窗在線，才能顯示游標
-    bool cursor_on;                // 切換鍵按出來的游標
+    bool cursor_on;                // 切換鍵按出來的游標（懸浮窗短暫失聯時保留，恢復後再顯示）
+    bool cursor_fresh;             // 下次出現時回到設定的位置（只有按切換鍵叫出來時）
     bool cursor_active, suppress_left, cursor_gap, left_prev, menu_active;
     float cursor_x, cursor_y, cursor_dx, cursor_dy;
     uint32_t cursor_change_ms, cursor_press_ms;

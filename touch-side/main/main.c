@@ -248,12 +248,22 @@ static void report_keys(const kmlink_state_t *in, int32_t wheel)
 #endif
 
 static volatile uint32_t loop_gap;          // 診斷：映射迴圈兩圈之間的最長間隔
+// 診斷（開機後累計，網頁「連線診斷」顯示）：鍵鼠輸入斷線次數、S3-A 重新開機次數、懸浮窗心跳中斷次數、最長斷線時間
+static volatile uint32_t diag_drops, diag_a_boots, diag_app_gaps, diag_longest, diag_a_errors;
+
+void app_diag(uint32_t out[6])
+{
+    out[0] = diag_drops; out[1] = diag_a_boots; out[2] = diag_app_gaps; out[3] = diag_longest;
+    out[4] = sources[0].rx.crc_errors; out[5] = diag_a_errors;
+}
 
 static void map_task(void *arg)
 {
     TickType_t wake = xTaskGetTickCount();
     touch_t panel[MAPPER_SLOTS];
-    uint32_t prev = now_ms();
+    uint32_t prev = now_ms(), down_ms = 0;
+    uint8_t session = 0, a_errs = 0;
+    bool have_session = false, enabled = false;
     while (true) {
         xTaskDelayUntil(&wake, 1);
         uint32_t now = now_ms();
@@ -264,14 +274,26 @@ static void map_task(void *arg)
 
         xSemaphoreTake(lock, portMAX_DELAY);
         if (edit_src & EDIT_WEB && (int32_t)(now - web_edit_ms) > 3000) set_edit(edit_src & ~EDIT_WEB);   // 網頁關掉了
-        mapper.cursor_enabled = cursor_requested && now_ms() - cursor_request_ms < 3000 && raw_len && !edit_mode;
+        uint32_t heard = now - cursor_request_ms;
+        mapper.cursor_enabled = cursor_requested && heard < 3000 && raw_len && !edit_mode;
+        if (enabled && !mapper.cursor_enabled && cursor_requested && heard >= 3000) diag_app_gaps++;
+        enabled = mapper.cursor_enabled;
+        if (!cursor_requested || heard >= 10000) mapper.cursor_on = false;   // 懸浮窗真的關了；短暫失聯只先藏起來
         if (up != link_up) {
             ESP_LOGI(TAG, "鍵鼠輸入%s", up ? "已連線" : "斷線，鬆開所有按鍵");
             link_up = up;
+            if (!up) { diag_drops++; down_ms = now; }
+            else if (now - down_ms > diag_longest && diag_drops) diag_longest = now - down_ms;
         }
+        uint8_t errs = in.flags >> KMLINK_F_ERR_SHIFT;
+        if (up && have_session && in.session != session) diag_a_boots++;
+        else if (up && have_session) diag_a_errors += (uint8_t)(errs - a_errs) & 0x3F;
+        if (up) { session = in.session; have_session = true; a_errs = errs; }
         link_flags = up ? in.flags : 0;
         if (!up) {
+            bool on = mapper.cursor_on;                  // 短暫斷線後游標還在，不用重按切換鍵
             mapper_release(&mapper);
+            mapper.cursor_on = on;
             mapper.has_base = false;
             mapper.mouse_buttons = 0;
         } else if (edit_mode) {

@@ -38,9 +38,11 @@ final class EditorView extends View {
     private float px(float fx) { return fx * screenW - loc[0]; }
     private float py(float fy) { return fy * screenH - loc[1]; }
 
+    float dim = 1;                                       // 畫布壓暗的程度（收進懸浮球時先淡掉）
+
     @Override protected void onDraw(Canvas c) {
         getLocationOnScreen(loc);
-        c.drawColor(0x66000000);
+        c.drawColor(Math.round(0x66 * Math.max(0, Math.min(1, dim))) << 24);
         paint.setTextAlign(Paint.Align.CENTER);
         if (p.lookOn) {
             float l = px(p.lookX), t = py(p.lookY), r = px(p.lookX + p.lookW), b = py(p.lookY + p.lookH);

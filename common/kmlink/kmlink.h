@@ -26,6 +26,7 @@ typedef struct {
 
 #define KMLINK_F_KEYBOARD  0x01      // 鍵盤已連接
 #define KMLINK_F_MOUSE     0x02      // 鼠標已連接
+#define KMLINK_F_ERR_SHIFT 2         // 高 6 位：S3-A 的 USB 傳輸錯誤次數（回繞計數，診斷用；舊版 S3-A 為 0）
 
 void kmlink_encode(const kmlink_state_t *s, uint8_t out[KMLINK_FRAME_LEN]);
 
