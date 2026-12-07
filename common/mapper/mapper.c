@@ -24,6 +24,8 @@
 #define RELAY_MIN_MS    4       // 留時間讓手機收到按下和抬起
 #define CATCHUP_STEPS  12       // 分攤換手積壓，當前輸入仍即時送出
 #define MIN_TAP_MS     25       // 點擊至少按住多久，避免低幀率遊戲漏掉
+#define TAP_GAP_MS     20       // 同一個按鍵抬起後至少隔多久再按下（略多於 60fps 一幀），遊戲才看得到抬起
+#define REPEAT_MIN_MS  (MIN_TAP_MS + TAP_GAP_MS)
 #define SWIPE_MS       120
 #define MENU_HOLD_MS   200      // 多功能鍵按住超過這個時間，鼠標改為拖動它的手指
 #define CURSOR_OFFSET_PX 2.f    // 游標點擊的隨機偏移半徑
@@ -138,6 +140,23 @@ static float random_bow(mapper_t *m)
     return s < 0 ? -bow : bow;
 }
 
+// 這次按下的輪盤中心。有隨機框時，在框往內縮一個半徑的範圍裡均勻取一點，整個輪盤都在框內；
+// 框比輪盤小時用框的中心。沒有隨機框時不取亂數，舊鍵位的行為和亂數序列都不變。
+static void joy_center(mapper_t *m, const profile_t *p)
+{
+    m->joy_cx = frac(p->joy_x);
+    m->joy_cy = frac(p->joy_y);
+    if (!p->joy_range_w || !p->joy_range_h) return;
+    float ry = frac(p->joy_r), rx = ry * p->screen_h / p->screen_w;
+    float x = frac(p->joy_range_x), y = frac(p->joy_range_y), w = frac(p->joy_range_w), h = frac(p->joy_range_h);
+    float lo_x = x + rx, hi_x = x + w - rx, lo_y = y + ry, hi_y = y + h - ry;
+    if (hi_x < lo_x) lo_x = hi_x = x + w / 2;
+    if (hi_y < lo_y) lo_y = hi_y = y + h / 2;
+    float u = (offset_sample(m) + 1) / 2, v = (offset_sample(m) + 1) / 2;
+    m->joy_cx = clampf(lo_x + u * (hi_x - lo_x), fminf(rx, .5f), fmaxf(1 - rx, .5f));
+    m->joy_cy = clampf(lo_y + v * (hi_y - lo_y), fminf(ry, .5f), fmaxf(1 - ry, .5f));
+}
+
 static void step_joystick(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint32_t now)
 {
     float tx = mapper_code_down(in, p->joy_right) - mapper_code_down(in, p->joy_left);
@@ -145,6 +164,7 @@ static void step_joystick(mapper_t *m, const profile_t *p, const kmlink_state_t 
     touch_t *t = &m->touch[0];
     float r = frac(p->joy_r) * p->screen_h;
     bool idle = tx == 0 && ty == 0, returning = t->down && m->joy_tx == 0 && m->joy_ty == 0;
+    if (!t->down && !idle) joy_center(m, p);                // 按住期間不再換位置，否則輪盤會漂移
     if (idle) {
         // 在輪盤內直接抬起；在奔跑鈕附近抬起可能鎖定自動奔跑，所以先拉回中心
         if (t->down && !returning && hypotf(m->joy_px, m->joy_py) > 1.001f) {
@@ -158,7 +178,7 @@ static void step_joystick(mapper_t *m, const profile_t *p, const kmlink_state_t 
     } else if (p->sprint_percent && ty < 0 && (in->mods & 0x22) && r > 0) {
         // 左右 Shift + 前進：同一根手指拖到輪盤正上方的奔跑鈕。同時按左右鍵時，觸點保持奔跑距離、
         // 繞輪盤中心往側邊轉 sprint_angle 度，遊戲依觸點相對輪盤中心的方向斜跑
-        float reach = fmaxf(1, fminf(p->sprint_percent / 100.f, frac(p->joy_y) * p->screen_h / r));
+        float reach = fmaxf(1, fminf(p->sprint_percent / 100.f, m->joy_cy * p->screen_h / r));
         float a = (tx != 0) * p->sprint_angle * 0.0174533f;
         tx = tx * reach * sinf(a);
         ty = -reach * cosf(a);
@@ -195,8 +215,8 @@ static void step_joystick(mapper_t *m, const profile_t *p, const kmlink_state_t 
         m->joy_py = y / over;
     }
     t->down = true;
-    t->x = clampf(frac(p->joy_x) + m->joy_dx + m->joy_px * r / p->screen_w, 0, 1);
-    t->y = clampf(frac(p->joy_y) + m->joy_dy + m->joy_py * r / p->screen_h, 0, 1);
+    t->x = clampf(m->joy_cx + m->joy_dx + m->joy_px * r / p->screen_w, 0, 1);
+    t->y = clampf(m->joy_cy + m->joy_dy + m->joy_py * r / p->screen_h, 0, 1);
 }
 
 // 換手後的起點：往移動方向的反側偏，讓下一段行程接近整個區域，而不是半個
@@ -328,6 +348,95 @@ static int alloc_slot(const mapper_t *m, const profile_t *p)
     return -1;
 }
 
+// 按鍵的手指按下。每次按下都在 radius 內重新取一個落點。沒有空的手指時回傳 false。
+static bool press_node(mapper_t *m, const profile_t *p, int i, uint32_t now)
+{
+    const profile_node_t *n = &p->nodes[i];
+    int s = alloc_slot(m, p);
+    if (s < 0) return false;
+    m->node[i].slot = (int8_t)s;
+    m->node[i].start_ms = now;
+    m->node[i].latched = true;
+    m->node[i].mx = m->node[i].my = 0;
+    float x = frac(n->x), y = frac(n->y), dx, dy;
+    float x2 = n->type == NODE_SWIPE ? frac(n->x2) : x;
+    float y2 = n->type == NODE_SWIPE ? frac(n->y2) : y;
+    contact_offset(m, p, n->radius ? n->radius : PROFILE_RADIUS_DEFAULT, &dx, &dy);
+    // 滑動鍵整段平移，起終點均留在畫面內。
+    m->node[i].dx = clampf(dx, -fminf(x, x2), 1 - fmaxf(x, x2));
+    m->node[i].dy = clampf(dy, -fminf(y, y2), 1 - fmaxf(y, y2));
+    m->touch[s] = (touch_t){true, x + m->node[i].dx, y + m->node[i].dy};
+    return true;
+}
+
+static void lift_node(mapper_t *m, int i)
+{
+    if (m->node[i].slot >= 0) m->touch[m->node[i].slot].down = false;
+    m->node[i].slot = -1;
+}
+
+enum { PH_IDLE, PH_WAIT, PH_DOWN, PH_GAP };
+
+// 連點時每一下按住多久：約半個週期，但至少 MIN_TAP_MS，抬起至少 TAP_GAP_MS
+static uint32_t repeat_period(const profile_node_t *n) { return n->repeat_ms > REPEAT_MIN_MS ? n->repeat_ms : REPEAT_MIN_MS; }
+static uint32_t repeat_down(const profile_node_t *n)
+{
+    uint32_t t = repeat_period(n), d = t / 2;
+    if (d > t - TAP_GAP_MS) d = t - TAP_GAP_MS;
+    return d < MIN_TAP_MS ? MIN_TAP_MS : d;
+}
+
+// 有觸發旗標的按住鍵：
+//   NF_TAP_RELEASE  按住時不動作，放開後點一下（按住 MIN_TAP_MS）
+//   NF_HOLD_FIRST   按住 hold_ms 後才開始，之前放開就什麼都不做
+//   NF_TAP_PRESS    開始時先點一下，隔 TAP_GAP_MS 再按住到放開
+//   NF_REPEAT       開始後每 repeat_ms 點一下（最短 REPEAT_MIN_MS），放開就停
+// 點擊中途放開，仍按滿 MIN_TAP_MS 才抬起，遊戲才看得到
+static void step_flagged(mapper_t *m, const profile_t *p, int i, bool held, uint32_t now)
+{
+    const profile_node_t *n = &p->nodes[i];
+    uint8_t f = n->flags;
+    bool edge = held && !m->node[i].pressed, released = !held && m->node[i].pressed;
+    m->node[i].pressed = held;
+    uint32_t age = now - m->node[i].start_ms;
+
+    if (f & NF_TAP_RELEASE) {
+        if (m->node[i].slot >= 0) { if (age >= MIN_TAP_MS) lift_node(m, i); }
+        else if (released) press_node(m, p, i, now);
+        return;
+    }
+    if (edge && m->node[i].phase == PH_IDLE) {
+        m->node[i].phase = PH_WAIT;
+        m->node[i].key_ms = now;
+        m->node[i].taps = 0;
+    }
+    switch (m->node[i].phase) {
+    case PH_WAIT:
+        if (!held) m->node[i].phase = PH_IDLE;
+        else if ((!(f & NF_HOLD_FIRST) || now - m->node[i].key_ms >= n->hold_ms) && press_node(m, p, i, now))
+            m->node[i].phase = PH_DOWN;
+        break;
+    case PH_DOWN: {
+        bool tapping = (f & NF_REPEAT) || ((f & NF_TAP_PRESS) && !m->node[i].taps);
+        uint32_t hold = f & NF_REPEAT ? repeat_down(n) : MIN_TAP_MS;
+        if (!held || tapping) {
+            if (age < (held ? hold : MIN_TAP_MS)) break;
+            lift_node(m, i);
+            m->node[i].taps++;
+            m->node[i].gap_ms = now;
+            m->node[i].phase = held ? PH_GAP : PH_IDLE;
+        }
+        break;
+    }
+    case PH_GAP: {
+        uint32_t gap = f & NF_REPEAT ? repeat_period(n) - repeat_down(n) : TAP_GAP_MS;
+        if (!held) m->node[i].phase = PH_IDLE;
+        else if (now - m->node[i].gap_ms >= gap && press_node(m, p, i, now)) m->node[i].phase = PH_DOWN;
+        break;
+    }
+    }
+}
+
 static void step_nodes(mapper_t *m, const profile_t *p, const kmlink_state_t *in, int32_t wheel, uint32_t now)
 {
     // 先處理抬起，讓槽位可以馬上被新按鍵使用
@@ -338,9 +447,10 @@ static void step_nodes(mapper_t *m, const profile_t *p, const kmlink_state_t *in
             bool down = is_wheel ? (n->code == CODE_WHEEL_UP ? wheel > 0 : wheel < 0) : mapper_code_down(in, n->code);
             int8_t *slot = &m->node[i].slot;
             uint32_t age = now - m->node[i].start_ms;
+            bool flagged = n->type == NODE_HOLD && (n->flags & NF_MASK) && !is_wheel;
 
             if (pass == 0) {
-                if (*slot < 0) continue;
+                if (*slot < 0 || flagged) continue;
                 touch_t *t = &m->touch[*slot];
                 bool release;
                 if (n->type == NODE_SWIPE) {
@@ -366,24 +476,8 @@ static void step_nodes(mapper_t *m, const profile_t *p, const kmlink_state_t *in
                 continue;
             }
 
-            bool edge = down && !m->node[i].pressed;
-            if (edge && *slot < 0) {
-                int s = alloc_slot(m, p);
-                if (s >= 0) {
-                    *slot = (int8_t)s;
-                    m->node[i].start_ms = now;
-                    m->node[i].latched = true;
-                    m->node[i].mx = m->node[i].my = 0;
-                    float x = frac(n->x), y = frac(n->y), dx, dy;
-                    float x2 = n->type == NODE_SWIPE ? frac(n->x2) : x;
-                    float y2 = n->type == NODE_SWIPE ? frac(n->y2) : y;
-                    contact_offset(m, p, 5.0f, &dx, &dy);
-                    // 滑動鍵整段平移，起終點均留在畫面內。
-                    m->node[i].dx = clampf(dx, -fminf(x, x2), 1 - fmaxf(x, x2));
-                    m->node[i].dy = clampf(dy, -fminf(y, y2), 1 - fmaxf(y, y2));
-                    m->touch[s] = (touch_t){true, x + m->node[i].dx, y + m->node[i].dy};
-                }
-            }
+            if (flagged) { step_flagged(m, p, i, down, now); continue; }
+            if (down && !m->node[i].pressed && *slot < 0) press_node(m, p, i, now);
             m->node[i].pressed = down;
         }
     }
@@ -423,6 +517,7 @@ void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint
                 if (slot >= 0) m->touch[slot].down = false;
                 m->node[i].slot = -1;
                 m->node[i].pressed = m->node[i].latched = false;
+                m->node[i].phase = PH_IDLE;
             }
         }
         m->touch[1].down = false;

@@ -1,6 +1,19 @@
 package com.diy.keymapper;
 public class Dump {
     private static void check(boolean ok) { if (!ok) throw new AssertionError(); }
+    /** 和 tests/web_profile.js 的 v3sample 相同 */
+    static Profile v3sample(Profile p) {
+        Profile r = new Profile(); r.copyFrom(p);
+        r.joyRangeOn = true; r.joyRangeX = .05f; r.joyRangeY = .4f; r.joyRangeW = .3f; r.joyRangeH = .55f;
+        r.nodes.get(0).mode = Profile.MODE_REPEAT; r.nodes.get(0).repeatMs = 120;
+        r.nodes.get(1).mode = Profile.MODE_TAP_RELEASE; r.nodes.get(1).holdMs = 300;      // 放開才點不用等待時間
+        r.nodes.get(2).holdMs = 250;
+        r.nodes.get(3).mode = Profile.MODE_TAP_PRESS; r.nodes.get(3).holdMs = 100;
+        r.nodes.get(4).radius = 12;
+        r.nodes.get(6).radius = 20;
+        return r;
+    }
+
     public static void main(String[] a) throws Exception {
         Profile p = Profile.defaults("t");
         // 選鍵分組要剛好涵蓋全部按鍵，不漏不重
@@ -34,8 +47,27 @@ public class Dump {
         for (int i = 0; i < 60; i++) q.nodes.add(new Profile.Node(1, 4, .5f, .5f));
         q.joyOn = q.lookOn = false;
         java.nio.file.Files.write(java.nio.file.Paths.get(a[1]), q.toBytes());
+        // 版本 3：只有用到新功能才寫，沒用到維持版本 2
+        check(!p.needsV3() && p.toBytes()[2] == 2);
+        Profile v = new Profile(); v.copyFrom(p);
+        v.joyOn = false; v.joyRangeOn = true; check(v.toBytes()[2] == 2);              // 輪盤關著，隨機框不算
+        v.joyOn = true; check(v.toBytes()[2] == 3);
+        v.joyRangeOn = false; v.nodes.get(5).mode = Profile.MODE_REPEAT; check(v.toBytes()[2] == 2);   // 滑動鍵不套用觸發方式
+        Profile p3 = v3sample(p);
+        java.nio.file.Files.write(java.nio.file.Paths.get(a[2]), p3.toBytes());
+        check(p3.toBytes().length == 52 + 7 * 18);
+        Profile q3 = new Profile(); q3.copyFrom(q);
+        for (Profile.Node e : q3.nodes) e.radius = 6;
+        java.nio.file.Files.write(java.nio.file.Paths.get(a[3]), q3.toBytes());
+        Profile s3 = new Profile(); s3.copyFrom(p3);                                    // 存檔和復原保留新欄位
+        check(java.util.Arrays.equals(s3.toBytes(), p3.toBytes()) && s3.nodes.get(1).holdMs == 300);
+        Profile r3 = Profile.fromBytes(p3.toBytes());
+        check(r3.joyRangeOn && r3.nodes.get(0).mode == Profile.MODE_REPEAT && r3.nodes.get(0).repeatMs == 120
+                && r3.nodes.get(1).mode == Profile.MODE_TAP_RELEASE && r3.nodes.get(2).holdMs == 250 && r3.nodes.get(4).radius == 12);
+        byte[] b3 = p3.toBytes().clone(); b3[43] = 1; check(Profile.fromBytes(b3) == null);   // 步驟序列還不支援
+        b3 = p3.toBytes().clone(); b3[52 + 17] = 1; check(Profile.fromBytes(b3) == null);
         // 讀回：解析再寫出要和原本完全相同；不合法的拒絕
-        for (Profile r : new Profile[]{p, q, Profile.defaults("d")}) {
+        for (Profile r : new Profile[]{p, q, Profile.defaults("d"), p3, q3}) {
             byte[] raw = r.toBytes();
             check(java.util.Arrays.equals(Profile.fromBytes(raw).toBytes(), raw));
         }

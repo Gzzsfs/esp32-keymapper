@@ -498,9 +498,24 @@ public class OverlayService extends Service implements UsbLink.Listener {
                     k -> { n.type = k + 1; canvas.invalidate(); commit(); h.post(() -> { if (canvas != null && canvas.selected == n) showPanel(n); }); });
             ui.note(panel, n.type == Profile.MENU ? "短按：點一下這個位置。長按：手指按住不放，用鼠標拖向要選的東西（像武器輪盤），放開按鍵就選取。"
                     : "按住：跟著按鍵按下和放開。切換：按一下按住，再按一下放開。滑動：從按鍵滑到藍色圓點。多功能：短按點擊，長按用鼠標選擇。", ui.sub);
+            Runnable again = () -> h.post(() -> { if (canvas != null && canvas.selected == n) showPanel(n); });
+            boolean wheel = n.code == 0xF5 || n.code == 0xF6;
+            if (n.type == Profile.HOLD && !wheel) {
+                ui.segments(panel, "按下後", new String[]{"按住", "點後按住", "連點", "放開才點"}, n.mode,
+                        k -> { n.mode = k; commit(); again.run(); });
+                ui.note(panel, MODE_NOTES[n.mode], ui.sub);
+                if (n.mode == Profile.MODE_REPEAT)
+                    ui.slider(panel, "連點間隔", "%.0f ms", n.repeatMs, Profile.REPEAT_MIN, 1000, true, v -> n.repeatMs = Math.round(v), this::commit);
+                if (n.mode != Profile.MODE_TAP_RELEASE) {
+                    ui.slider(panel, "按住多久才生效", "%.0f ms", n.holdMs, 0, 1000, false, v -> n.holdMs = Math.round(v / 10) * 10, this::commit);
+                    ui.note(panel, "按住超過這個時間才開始動作，提早放開就不算。0 = 立刻。", ui.sub);
+                }
+            }
             float shortSide = Math.min(editSize.x, editSize.y);
             ui.slider(panel, "按鍵大小", "%.0f dp", n.size * shortSide * 2 / dp, 16, 120, false,
                     v -> { n.size = v * dp / 2 / shortSide; canvas.invalidate(); }, this::commit);
+            ui.slider(panel, "落點隨機範圍", "%.0f px", n.radius, 1, 30, false, v -> n.radius = Math.round(v), this::commit);
+            ui.note(panel, "每次按下的位置在按鍵中心這個半徑內隨機，以遊戲畫面像素計算。預設 5。", ui.sub);
             if (n.type == Profile.MENU) {
                 ui.slider(panel, "選單半徑", "%.0f dp", n.menuR * screenH / dp, 30, 400, false,
                         v -> { n.menuR = v * dp / screenH; canvas.invalidate(); }, this::commit);
@@ -518,6 +533,10 @@ public class OverlayService extends Service implements UsbLink.Listener {
                 ui.slider(panel, "奔跑時斜向角度", "%.0f°", p.sprintAngle, 0, 80, false, v -> p.sprintAngle = Math.round(v), this::commit);
                 ui.note(panel, "奔跑中按左或右鍵，手指繞輪盤中心往側邊轉這個角度。斜跑時停下來，就調小一點。", ui.sub);
             }
+            ui.toggle(panel, "輪盤位置隨機", "給浮動輪盤的遊戲用：每次按下方向鍵，輪盤中心在虛線框內隨機。固定輪盤的遊戲不要開，按到圈外會沒反應。", p.joyRangeOn,
+                    v -> { p.joyRangeOn = v; if (v) p.fitRange(); canvas.invalidate(); commit();
+                           h.post(() -> { if (canvas != null) showPanel(EditorView.JOYSTICK); }); });
+            if (p.joyRangeOn) ui.note(panel, "拖動虛線框移動，拖右下角的點改大小。框比輪盤小時，輪盤固定在框的中心。", ui.sub);
             remove("移除移動輪盤", () -> p.joyOn = false);
         } else if (item == EditorView.CURSOR) {
             ui.note(panel, "按「" + Keys.name(p.toggleCode) + "」顯示遊戲游標，再按一次隱藏。游標每次都從這個十字出現，拖動十字可以改位置。按鍵在 APP 的「設定」更改。", ui.text);
@@ -531,6 +550,13 @@ public class OverlayService extends Service implements UsbLink.Listener {
         }
         panelScroll.scrollTo(0, 0);
     }
+
+    private static final String[] MODE_NOTES = {
+        "按鍵按下時手指按住，放開就抬起。",
+        "按下先點一下，再按住到放開。適合要點兩下並按住的按鈕。",
+        "按住期間一直點，放開就停。",
+        "按住時不動作，放開按鍵時才點一下。",
+    };
 
     /** 可以復原，所以不再跳確認視窗。 */
     private void remove(String name, Runnable r) {

@@ -3,7 +3,7 @@
 'use strict';
 const fs = require('fs'), assert = require('assert');
 const P = require('../touch-side/web/profile.js');
-const [p1, p2] = process.argv.slice(2).map(f => new Uint8Array(fs.readFileSync(f)));
+const [p1, p2, p3, p4] = process.argv.slice(2).map(f => new Uint8Array(fs.readFileSync(f)));
 
 // 和 Dump.java 的 p 相同的內容
 const p = P.defaults();
@@ -46,4 +46,21 @@ assert.strictEqual(P.fromBytes(new Uint8Array(0)), null);
 const all = P.GROUPS.flatMap(g => g[1]);
 assert(all.length === P.KEYS.size && new Set(all).size === all.length && all.every(c => P.KEYS.has(c)));
 assert(Object.values(P.CODES).every(c => P.KEYS.has(c)));
+// 版本 3：和 Dump.java 的 v3sample 相同，要逐位元組一樣；沒用到新功能時維持版本 2
+assert.strictEqual(P.toBytes(p)[2], 2);
+const v = JSON.parse(JSON.stringify(p));
+v.joyRangeOn = true; v.joyRangeX = .05; v.joyRangeY = .4; v.joyRangeW = .3; v.joyRangeH = .55;
+v.nodes[0].mode = P.MODE_REPEAT; v.nodes[0].repeatMs = 120;
+v.nodes[1].mode = P.MODE_TAP_RELEASE; v.nodes[1].holdMs = 300;
+v.nodes[2].holdMs = 250;
+v.nodes[3].mode = P.MODE_TAP_PRESS; v.nodes[3].holdMs = 100;
+v.nodes[4].radius = 12; v.nodes[6].radius = 20;
+assert.deepStrictEqual(Array.from(P.toBytes(v)), Array.from(p3), '版本 3：網頁和 APP 寫出的鍵位不同');
+for (const b of [p3, p4]) assert.deepStrictEqual(Array.from(P.toBytes(P.fromBytes(b))), Array.from(b), '版本 3 讀回後寫出不同');
+const r3 = P.fromBytes(p3);
+assert(r3.joyRangeOn && r3.nodes[0].mode === P.MODE_REPEAT && r3.nodes[0].repeatMs === 120 && r3.nodes[1].mode === P.MODE_TAP_RELEASE &&
+       r3.nodes[2].holdMs === 250 && r3.nodes[3].mode === P.MODE_TAP_PRESS && r3.nodes[4].radius === 12 && r3.nodes[5].radius === P.RADIUS);
+{ const b = p3.slice(); b[43] = 1; assert.strictEqual(P.fromBytes(b), null); }
+{ const old = P.fromBytes(p3); old.joyRangeX = .2; const web = P.fromBytes(p1); const got = P.adopt(old, P.toBytes(web));
+  assert(!got.joyRangeOn && got.joyRangeX === .2, 'adopt 要保留關閉的隨機框'); }
 console.log('網頁鍵位格式與 APP 一致');

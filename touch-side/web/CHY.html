@@ -368,6 +368,12 @@ function draw() {
     label('視角區域', l + w / 2, t + h / 2, fs);
     grip(l + w, t + h);
   }
+  if (p.joyOn && p.joyRangeOn) {                     // 輪盤中心隨機出現的範圍
+    const l = X(p.joyRangeX), t = Y(p.joyRangeY), w = X(p.joyRangeW), h = Y(p.joyRangeH);
+    ctx.fillStyle = 'rgba(102,187,106,.08)'; ctx.fillRect(l, t, w, h);
+    ctx.strokeStyle = 'rgba(102,187,106,.8)'; ctx.lineWidth = 2; ctx.setLineDash([6, 5]); ctx.strokeRect(l, t, w, h); ctx.setLineDash([]);
+    grip(l + w, t + h);
+  }
   if (p.joyOn) {
     const x = X(p.joyX), y = Y(p.joyY), r = p.joyR * H;
     ctx.fillStyle = sel === JOY ? 'rgba(102,187,106,.4)' : 'rgba(102,187,106,.2)'; ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
@@ -426,6 +432,11 @@ function pick(x, y) {
   for (let i = p.nodes.length - 1; i >= 0; i--) { const n = p.nodes[i]; if (near(X(n.x), Y(n.y), Math.max(18, radius(n) + 3))) return { item: n }; }
   if (near(X(p.cursorX), Y(p.cursorY), 20)) return { item: CURSOR };
   if (p.joyOn && near(X(p.joyX), Y(p.joyY), p.joyR * H)) return { item: JOY };
+  if (p.joyOn && p.joyRangeOn) {
+    const r = X(p.joyRangeX + p.joyRangeW), b = Y(p.joyRangeY + p.joyRangeH);
+    if (near(r, b, 18)) return { item: JOY, part: 'rangeSize' };
+    if (x >= X(p.joyRangeX) && x <= r && y >= Y(p.joyRangeY) && y <= b) return { item: JOY, part: 'range' };
+  }
   if (p.lookOn && x >= X(p.lookX) && x <= X(p.lookX + p.lookW) && y >= Y(p.lookY) && y <= Y(p.lookY + p.lookH)) return { item: LOOK };
   return null;
 }
@@ -448,7 +459,9 @@ stage.addEventListener('pointermove', e => {
     if (drag.part === 'size') { p.lookW = clamp(p.lookW + dx, .05, 1 - p.lookX); p.lookH = clamp(p.lookH + dy, .05, 1 - p.lookY); }
     else { p.lookX = clamp(p.lookX + dx, 0, 1 - p.lookW); p.lookY = clamp(p.lookY + dy, 0, 1 - p.lookH); }
   } else if (it === JOY) {
-    if (drag.part === 'size') p.joyR = clamp(p.joyR + dx * W / H, .03, .5);
+    if (drag.part === 'rangeSize') { p.joyRangeW = clamp(p.joyRangeW + dx, .03, 1 - p.joyRangeX); p.joyRangeH = clamp(p.joyRangeH + dy, .03, 1 - p.joyRangeY); }
+    else if (drag.part === 'range') { p.joyRangeX = clamp(p.joyRangeX + dx, 0, 1 - p.joyRangeW); p.joyRangeY = clamp(p.joyRangeY + dy, 0, 1 - p.joyRangeH); }
+    else if (drag.part === 'size') p.joyR = clamp(p.joyR + dx * W / H, .03, .5);
     else if (drag.part === 'sprint') p.sprintReach = clamp((p.joyY - P.sprintY(p) - dy) / p.joyR, 1.1, 8);   // 只能上下移動
     else { p.joyX = clamp(p.joyX + dx, 0, 1); p.joyY = clamp(p.joyY + dy, 0, 1); }
   } else if (it === CURSOR) { p.cursorX = clamp(p.cursorX + dx, 0, 1); p.cursorY = clamp(p.cursorY + dy, 0, 1); }
@@ -532,6 +545,12 @@ function removeButton(to, name, run) {
   to.append(el('button', { className: 'clear danger wide', textContent: name, on: { click: () => { run(); sel = null; commit(); panel(); toast('已移除，按「復原」可以找回'); } } }));
 }
 
+const MODE_NOTES = [                                  // 和 APP 的 OverlayService 相同
+  '按鍵按下時手指按住，放開就抬起。',
+  '按下先點一下，再按住到放開。適合要點兩下並按住的按鈕。',
+  '按住期間一直點，放開就停。',
+  '按住時不動作，放開按鍵時才點一下。',
+];
 function panel() {
   const box = $('#panel');
   box.innerHTML = '';
@@ -551,6 +570,9 @@ function panel() {
       slider(box, '奔跑時斜向角度', v => Math.round(v) + '°', p.sprintAngle, 0, 80, false, v => p.sprintAngle = Math.round(v));
       note(box, '奔跑中按左或右鍵，手指繞輪盤中心往側邊轉這個角度。斜跑時停下來，就調小一點。');
     }
+    toggle(box, '輪盤位置隨機', p.joyRangeOn, v => { p.joyRangeOn = v; if (v) P.fitRange(p); commit(); panel(); });
+    note(box, p.joyRangeOn ? '每次按下方向鍵，輪盤中心在虛線框內隨機。拖動虛線框移動，拖右下角的點改大小。框比輪盤小時，輪盤固定在框的中心。'
+      : '給浮動輪盤的遊戲用：每次按下方向鍵，輪盤中心在框內隨機。固定輪盤的遊戲不要開，按到圈外會沒反應。');
     removeButton(box, '移除移動輪盤', () => p.joyOn = false);
   } else if (sel === LOOK) {
     slider(box, '水平靈敏度', v => v.toFixed(2), p.sensX, .05, 10, true, v => p.sensX = v);
@@ -571,6 +593,16 @@ function panel() {
     segments(box, '觸發方式', ['按住', '切換', '滑動', '多功能'], n.type - 1, k => { n.type = k + 1; commit(); panel(); });
     note(box, n.type === P.MENU ? '短按：點一下這個位置。長按：手指按住不放，用鼠標拖向要選的東西（像武器輪盤），放開按鍵就選取。'
       : '按住：跟著按鍵按下和放開。切換：按一下按住，再按一下放開。滑動：從按鍵滑到藍色圓點。多功能：短按點擊，長按用鼠標選擇。');
+    if (n.type === P.HOLD && n.code !== 0xF5 && n.code !== 0xF6) {
+      segments(box, '按下後', ['按住', '點後按住', '連點', '放開才點'], n.mode, k => { n.mode = k; commit(); panel(); });
+      note(box, MODE_NOTES[n.mode]);
+      if (n.mode === P.MODE_REPEAT)
+        slider(box, '連點間隔', v => Math.round(v) + ' ms', n.repeatMs, P.REPEAT_MIN, 1000, true, v => n.repeatMs = Math.round(v));
+      if (n.mode !== P.MODE_TAP_RELEASE) {
+        slider(box, '按住多久才生效', v => Math.round(v / 10) * 10 + ' ms', n.holdMs, 0, 1000, false, v => n.holdMs = Math.round(v / 10) * 10);
+        note(box, '按住超過這個時間才開始動作，提早放開就不算。0 = 立刻。');
+      }
+    }
     slider(box, '按鍵大小', px, n.size * sh * 2, 30, 400, false, v => n.size = v / 2 / sh);
     if (n.type === P.MENU) {
       slider(box, '選單半徑', px, n.menuR * p.screenH, 60, 1000, false, v => n.menuR = v / p.screenH);
@@ -578,6 +610,8 @@ function panel() {
       note(box, '虛線圓是長按後手指能移動的範圍，手指不會超出這個圓。');
     }
     note(box, '大小只用來對準截圖上的按鈕，以遊戲畫面像素計算，不影響手指按下的位置。');
+    slider(box, '落點隨機範圍', px, n.radius, 1, 30, false, v => n.radius = Math.round(v));
+    note(box, '每次按下的位置在按鍵中心這個半徑內隨機，以遊戲畫面像素計算。預設 5。');
     removeButton(box, '刪除這個按鍵', () => p.nodes.splice(p.nodes.indexOf(n), 1));
     if (!n.code) key.click();                         // 新按鍵直接等待綁定
   }

@@ -26,6 +26,7 @@ typedef struct {
     uint16_t base_x, base_y, base_wheel;
     uint32_t offset_seed;
     float joy_px, joy_py, joy_dx, joy_dy;
+    float joy_cx, joy_cy;                  // 這次按下的輪盤中心（比例）；有隨機框時每次按下重新取
     float joy_tx, joy_ty, joy_fx, joy_fy, joy_gx, joy_gy, joy_bow;   // 目標方向、本段移動的起點、終點和弧度
     uint32_t joy_seg_ms, joy_seg_len, joy_push_end;
     float look_px, look_py, carry_x, carry_y;
@@ -36,7 +37,8 @@ typedef struct {
     bool look_lifting, look_rejoin, relay;
     uint8_t catchup_steps;                 // 剩餘幾步補完換手期間累積的位移
     uint8_t look_slot;                     // 目前負責視角的手指
-    struct { bool pressed, latched; int8_t slot; uint32_t start_ms; float dx, dy, mx, my; } node[PROFILE_MAX_NODES];   // mx/my：多功能鍵被鼠標拖動的距離（像素）
+    // mx/my：多功能鍵被鼠標拖動的距離（像素）。phase/key_ms/gap_ms：有觸發旗標的按鍵（見 step_flagged）
+    struct { bool pressed, latched; int8_t slot; uint8_t phase, taps; uint32_t start_ms, key_ms, gap_ms; float dx, dy, mx, my; } node[PROFILE_MAX_NODES];
 } mapper_t;
 
 void mapper_init(mapper_t *m);

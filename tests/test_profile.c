@@ -31,6 +31,24 @@ int main(int c, char **v)
     assert(profile_parse(v1, n - 8 - 10, &p) && p.node_count == 6 && p.cursor_x == 32768 && p.sprint_angle == SPRINT_ANGLE_DEFAULT);
     v1[36 + 5 * 10] = NODE_MENU; assert(!profile_parse(v1, n - 8 - 10, &p));       // 版本 1 不認多功能鍵
     n = rd(v[2], b, sizeof b);
-    assert(n == PROFILE_MAX_LEN && profile_parse(b, n, &p) && p.node_count == PROFILE_MAX_NODES && !p.joy_up && !p.look_w && !p.sprint_percent);
+    assert(n == PROFILE_HEADER_V2 + PROFILE_MAX_NODES * PROFILE_NODE_V2 && profile_parse(b, n, &p) && p.node_count == PROFILE_MAX_NODES && !p.joy_up && !p.look_w && !p.sprint_percent);
+    assert(p.nodes[0].radius == PROFILE_RADIUS_DEFAULT && !p.nodes[0].flags && !p.joy_range_w);
+    // 版本 3：輪盤隨機框、觸發方式、落點半徑
+    n = rd(v[3], b, sizeof b);
+    assert(b[2] == 3 && n == PROFILE_HEADER_LEN + 7 * PROFILE_NODE_LEN && profile_parse(b, n, &p));
+    assert(!profile_parse(b, n - 1, &p) && !profile_parse(b, n + 1, &p) && p.node_count == 7 && p.touch_ms == 4);
+    assert(p.joy_range_x == 3277 && p.joy_range_y == 26214 && p.joy_range_w == 19661 && p.joy_range_h == 36044);
+    assert(p.nodes[0].flags == NF_REPEAT && p.nodes[0].repeat_ms == 120 && p.nodes[0].radius == 5);
+    assert(p.nodes[1].flags == NF_TAP_RELEASE && p.nodes[1].hold_ms == 0);
+    assert(p.nodes[2].flags == NF_HOLD_FIRST && p.nodes[2].hold_ms == 250);
+    assert(p.nodes[3].flags == (NF_TAP_PRESS | NF_HOLD_FIRST) && p.nodes[3].hold_ms == 100);
+    assert(p.nodes[4].radius == 12 && !p.nodes[4].flags && p.nodes[5].radius == 5);
+    assert(p.nodes[6].type == NODE_MENU && p.nodes[6].radius == 20 && p.nodes[6].x2 == 13107 && p.nodes[6].y2 == 384);
+    b[43] = 1; assert(!profile_parse(b, n, &p)); b[43] = 0;                       // 步驟序列這一版還不支援
+    b[PROFILE_HEADER_LEN + 17] = 1; assert(!profile_parse(b, n, &p)); b[PROFILE_HEADER_LEN + 17] = 0;
+    b[2] = 4; assert(!profile_parse(b, n, &p)); b[2] = 3;
+    b[48] = b[49] = 0; assert(profile_parse(b, n, &p) && !p.joy_range_w);           // 框寬 0 = 不隨機
+    n = rd(v[4], b, sizeof b);
+    assert(n == PROFILE_MAX_LEN && profile_parse(b, n, &p) && p.node_count == PROFILE_MAX_NODES && p.nodes[39].radius == 6);
     puts("APP 與 S3-B 鍵位格式一致");
 }

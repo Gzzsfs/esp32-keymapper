@@ -78,13 +78,15 @@ final class Store {
         JSONArray jc = new JSONArray();
         for (int c : p.joyCodes) jc.put(c);
         o.put("joyCodes", jc).put("sprintOn", p.sprintOn).put("sprintReach", p.sprintReach).put("sprintAngle", p.sprintAngle);
+        o.put("joyRangeOn", p.joyRangeOn).put("joyRangeX", p.joyRangeX).put("joyRangeY", p.joyRangeY).put("joyRangeW", p.joyRangeW).put("joyRangeH", p.joyRangeH);
         o.put("cursorX", p.cursorX).put("cursorY", p.cursorY);
         o.put("lookOn", p.lookOn).put("lookX", p.lookX).put("lookY", p.lookY).put("lookW", p.lookW).put("lookH", p.lookH);
         o.put("sensX", p.sensX).put("sensY", p.sensY).put("lookMode", p.lookMode).put("touchMs", p.touchMs);
         JSONArray ns = new JSONArray();
         for (Profile.Node n : p.nodes)
             ns.put(new JSONObject().put("type", n.type).put("code", n.code).put("x", n.x).put("y", n.y).put("x2", n.x2).put("y2", n.y2)
-                    .put("size", n.size).put("menuR", n.menuR).put("menuSens", n.menuSens));
+                    .put("size", n.size).put("menuR", n.menuR).put("menuSens", n.menuSens)
+                    .put("mode", n.mode).put("holdMs", n.holdMs).put("repeatMs", n.repeatMs).put("radius", n.radius));
         return o.put("nodes", ns);
     }
 
@@ -98,6 +100,9 @@ final class Store {
         p.sprintReach = Math.max(1.1f, Math.min(8f, (float) o.optDouble("sprintReach", 2.8)));
         p.sprintAngle = Math.max(0, Math.min(80, o.optInt("sprintAngle", 45)));   // 以下是 APP 2.0 新增，舊存檔用預設值
         p.cursorX = (float) o.optDouble("cursorX", .5); p.cursorY = (float) o.optDouble("cursorY", .5);
+        p.joyRangeOn = o.optBoolean("joyRangeOn", false);                // 以下是 APP 2.2 新增
+        p.joyRangeX = (float) o.optDouble("joyRangeX", p.joyRangeX); p.joyRangeY = (float) o.optDouble("joyRangeY", p.joyRangeY);
+        p.joyRangeW = (float) o.optDouble("joyRangeW", p.joyRangeW); p.joyRangeH = (float) o.optDouble("joyRangeH", p.joyRangeH);
         p.lookOn = o.getBoolean("lookOn"); p.lookX = f(o, "lookX"); p.lookY = f(o, "lookY"); p.lookW = f(o, "lookW"); p.lookH = f(o, "lookH");
         p.sensX = f(o, "sensX"); p.sensY = f(o, "sensY");
         p.lookMode = o.optInt("lookMode", 0);            // 舊存檔沒有這一項
@@ -109,6 +114,10 @@ final class Store {
             n.x2 = f(j, "x2"); n.y2 = f(j, "y2");
             n.size = (float) j.optDouble("size", Profile.SIZE);
             n.menuR = (float) j.optDouble("menuR", .2); n.menuSens = (float) j.optDouble("menuSens", 1);
+            n.mode = Math.max(0, Math.min(3, j.optInt("mode", Profile.MODE_HOLD)));
+            n.holdMs = Math.max(0, Math.min(5000, j.optInt("holdMs", 0)));
+            n.repeatMs = Math.max(Profile.REPEAT_MIN, Math.min(5000, j.optInt("repeatMs", 100)));
+            n.radius = Math.max(1, Math.min(255, j.optInt("radius", Profile.RADIUS)));
             p.nodes.add(n);
         }
         return p;

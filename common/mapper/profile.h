@@ -5,13 +5,16 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define PROFILE_VERSION    2         // 1 = APP 1.9.4 以前，頭 36 byte，仍可讀
+#define PROFILE_VERSION    3         // 1 = APP 1.9.4 以前；2 = APP 2.1 以前。舊版本仍可讀
 #define PROFILE_MAX_NODES  40
 #define PROFILE_HEADER_V1  36
-#define PROFILE_HEADER_LEN 44
+#define PROFILE_HEADER_V2  44
+#define PROFILE_HEADER_LEN 52
 #define SPRINT_ANGLE_DEFAULT 45      // 版本 1 沒有這一項
-#define PROFILE_NODE_LEN   10
+#define PROFILE_NODE_V2    10        // 版本 1、2 的節點長度
+#define PROFILE_NODE_LEN   18
 #define PROFILE_MAX_LEN    (PROFILE_HEADER_LEN + PROFILE_MAX_NODES * PROFILE_NODE_LEN)
+#define PROFILE_RADIUS_DEFAULT 5     // 按鍵落點隨機半徑（設定畫面像素），節點寫 0 時用這個
 
 // 按鍵代碼：0x04..0xE7 = HID 鍵盤 usage（0xE0..0xE7 為左右 Ctrl/Shift/Alt/Win）
 enum {
@@ -30,6 +33,15 @@ enum {
 
 #define PROFILE_TOUCH_MS_MAX 20
 
+// 節點觸發方式（版本 3），只對 NODE_HOLD 的一般按鍵有效，滾輪和其他類型忽略
+enum {
+    NF_TAP_PRESS   = 1,     // 按下先點一下，再按住
+    NF_TAP_RELEASE = 2,     // 按住時不動作，放開才點一下；和其他旗標同時設定時以這個為準
+    NF_REPEAT      = 4,     // 按住期間連點，間隔 repeat_ms
+    NF_HOLD_FIRST  = 8,     // 按住 hold_ms 之後才開始動作，提早放開就什麼都不做
+    NF_MASK        = 15,
+};
+
 // 視角手指到達區域邊緣時怎麼換手
 enum {
     LOOK_SINGLE = 0,    // 單指：抬起、在另一側重新按下
@@ -40,6 +52,9 @@ enum {
 typedef struct {
     uint8_t type, code;
     uint16_t x, y, x2, y2;
+    uint8_t flags;                 // NF_*，版本 2 以前為 0
+    uint8_t radius;                // 落點隨機半徑（設定畫面像素）
+    uint16_t hold_ms, repeat_ms;
 } profile_node_t;
 
 typedef struct {
@@ -48,6 +63,7 @@ typedef struct {
     uint16_t screen_w, screen_h;   // 遊戲方向的像素尺寸，用來保持比例
     uint8_t joy_up, joy_left, joy_down, joy_right;   // 全為 0 = 不用搖桿
     uint16_t joy_x, joy_y, joy_r;  // joy_r：相對螢幕高度
+    uint16_t joy_range_x, joy_range_y, joy_range_w, joy_range_h;   // 每次按下時輪盤中心在這個框內隨機（浮動輪盤用）；w = 0 = 固定在 joy_x/joy_y
     uint16_t sprint_percent;       // 奔跑鈕在輪盤正上方多遠，占輪盤半徑的百分比；0 = 不用
     uint16_t look_x, look_y, look_w, look_h;         // 視角區域左上角和大小；w = 0 = 不用
     uint16_t sens_x, sens_y;       // 每個鼠標計數移動多少像素，256 = 1 像素

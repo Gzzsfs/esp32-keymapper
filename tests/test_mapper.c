@@ -26,9 +26,9 @@ int main(void)
         .joy_up = 0x1A, .joy_left = 0x04, .joy_down = 0x16, .joy_right = 0x07, .joy_x = F(.18), .joy_y = F(.72), .joy_r = F(.14),
         .look_x = F(.45), .look_y = F(.15), .look_w = F(.35), .look_h = F(.6), .sens_x = 256, .sens_y = 256, .node_count = 5,
         .cursor_x = F(.5), .cursor_y = F(.5), .sprint_angle = 45,
-        .nodes = {{NODE_HOLD, CODE_MOUSE_LEFT, F(.88), F(.62), 0, 0}, {NODE_TOGGLE, CODE_MOUSE_RIGHT, F(.8), F(.4), 0, 0},
-                  {NODE_HOLD, 0x2C, F(.92), F(.8), 0, 0}, {NODE_SWIPE, 0x14, F(.5), F(.5), F(.6), F(.7)},
-                  {NODE_HOLD, CODE_WHEEL_UP, F(.4), F(.9), 0, 0}}};
+        .nodes = {{NODE_HOLD, CODE_MOUSE_LEFT, F(.88), F(.62), 0, 0, 0, 0, 0, 0}, {NODE_TOGGLE, CODE_MOUSE_RIGHT, F(.8), F(.4), 0, 0, 0, 0, 0, 0},
+                  {NODE_HOLD, 0x2C, F(.92), F(.8), 0, 0, 0, 0, 0, 0}, {NODE_SWIPE, 0x14, F(.5), F(.5), F(.6), F(.7), 0, 0, 0, 0},
+                  {NODE_HOLD, CODE_WHEEL_UP, F(.4), F(.9), 0, 0, 0, 0, 0, 0}}};
     float x, y;
     mapper_to_panel(1, 0, 0, &x, &y); assert(x == 1 && y == 0);
     mapper_to_panel(3, 0, 0, &x, &y); assert(x == 0 && y == 1);
@@ -294,7 +294,7 @@ int main(void)
     P.cursor_x = P.cursor_y = F(.5); P.look_mode = LOOK_SINGLE;
 
     // 多功能鍵：短按 = 點擊；長按後鼠標拖動同一根手指（不超過半徑），視角暫停，放開時抬起
-    P.nodes[5] = (profile_node_t){NODE_MENU, 0x15, F(.6), F(.5), F(.1), 512};   // 半徑 = 10% 螢幕高 = 108 px，靈敏度 2
+    P.nodes[5] = (profile_node_t){NODE_MENU, 0x15, F(.6), F(.5), F(.1), 512, 0, 0, 0, 0};   // 半徑 = 10% 螢幕高 = 108 px，靈敏度 2
     P.node_count = 6; reset();
     S.keys[0] = 0x15; step(1); assert(downs() == 1);
     int ms_slot = -1; for (int i = 2; i < MAPPER_SLOTS; i++) if (M.touch[i].down) ms_slot = i;
@@ -315,6 +315,88 @@ int main(void)
     S.x += 30; step(10); assert(M.touch[1].down);                        // 放開後視角恢復
     P.node_count = 5; S.x = S.y = 0; reset();
 
+    // 觸發方式（版本 3）：第 6 個按鍵 R，統計它的手指按下次數、最短按住和最短抬起時間
+    P.nodes[5] = (profile_node_t){NODE_HOLD, 0x15, F(.6), F(.5), 0, 0, 0, 0, 0, 0};
+    P.node_count = 6;
+    {
+        struct { uint8_t flags; uint16_t hold, rep; int press_ms, want_lo, want_hi; } cases[] = {
+            {0, 0, 0, 300, 1, 1},
+            {NF_TAP_RELEASE, 0, 0, 500, 1, 1},
+            {NF_TAP_RELEASE | NF_HOLD_FIRST, 200, 0, 500, 1, 1},   // 鬆開才點為準
+            {NF_HOLD_FIRST, 200, 0, 100, 0, 0},                    // 沒按滿就放開：不動作
+            {NF_HOLD_FIRST, 200, 0, 500, 1, 1},
+            {NF_TAP_PRESS, 0, 0, 500, 2, 2},
+            {NF_TAP_PRESS, 0, 0, 10, 1, 1},                        // 點擊中途放開：只點一下
+            {NF_REPEAT, 0, 100, 1000, 10, 11},
+            {NF_REPEAT, 0, 10, 1000, 22, 23},                      // 太快：最短 45 ms 一下
+            {NF_REPEAT | NF_HOLD_FIRST, 300, 100, 1000, 7, 8},
+        };
+        for (unsigned c = 0; c < sizeof cases / sizeof cases[0]; c++) {
+            P.nodes[5].flags = cases[c].flags; P.nodes[5].hold_ms = cases[c].hold; P.nodes[5].repeat_ms = cases[c].rep;
+            reset();
+            int edges = 0, first = -1, run = 0, min_down = 9999, min_up = 9999; bool was = false, ever = false;
+            for (int t = 0; t < cases[c].press_ms + 300; t++) {
+                S.keys[0] = t < cases[c].press_ms ? 0x15 : 0;
+                step(1);
+                int sl = M.node[5].slot; bool d = sl >= 0 && M.touch[sl].down;
+                if (d != was) {
+                    if (was) min_down = run < min_down ? run : min_down;
+                    else if (ever) min_up = run < min_up ? run : min_up;
+                    run = 0;
+                }
+                run++;
+                if (d && !was) { edges++; ever = true; if (first < 0) first = t; }
+                if (cases[c].flags & NF_TAP_RELEASE && t < cases[c].press_ms) assert(!d);   // 按住期間完全不動作
+                was = d;
+            }
+            assert(!was && downs() == 0);
+            if (edges < cases[c].want_lo || edges > cases[c].want_hi) { printf("觸發方式 %u：按下 %d 次\n", c, edges); assert(0); }
+            if (edges) assert(min_down >= 25);
+            if (edges > 1) assert(min_up >= 20);
+            if (cases[c].flags == NF_HOLD_FIRST && edges) assert(first == 200);
+            if (cases[c].flags & NF_TAP_RELEASE) assert(first == cases[c].press_ms);
+        }
+        // 滾輪不套用觸發方式
+        P.nodes[5] = (profile_node_t){NODE_HOLD, CODE_WHEEL_DOWN, F(.6), F(.5), 0, 0, NF_TAP_RELEASE, 0, 0, 0};
+        reset(); S.wheel -= 1; step(1); assert(downs() == 1);
+        step(40); assert(downs() == 0);
+        // 落點半徑：可調，預設 5 px
+        P.nodes[5] = (profile_node_t){NODE_HOLD, 0x15, F(.6), F(.5), 0, 0, 0, 30, 0, 0};
+        float far = 0;
+        for (int i = 0; i < 300; i++) {
+            S.keys[0] = 0x15; step(1);
+            int sl = M.node[5].slot; assert(sl >= 0);
+            float d = hypotf((M.touch[sl].x - .6f) * 2400, (M.touch[sl].y - .5f) * 1080);
+            assert(d <= 30.01f); far = fmaxf(far, d);
+            S.keys[0] = 0; step(30);
+        }
+        assert(far > 20);
+        P.node_count = 5;
+    }
+
+    // 輪盤隨機框：每次按下中心不同，整個輪盤留在框內；按住期間不漂移
+    {
+        P.joy_range_x = F(.05); P.joy_range_y = F(.4); P.joy_range_w = F(.3); P.joy_range_h = F(.55);
+        float rx = .14f * 1080 / 2400, ry = .14f, sx = 0, sxx = 0;
+        reset();
+        for (int i = 0; i < 200; i++) {
+            S.keys[0] = 0x1A; step(1);
+            float cx = M.joy_cx, cy = M.joy_cy;
+            assert(cx - rx >= .05f - 1e-4f && cx + rx <= .35f + 1e-4f && cy - ry >= .4f - 1e-4f && cy + ry <= .95f + 1e-4f);
+            assert(near(M.touch[0].x, cx + M.joy_dx) && near(M.touch[0].y, cy + M.joy_dy));
+            step(150); assert(M.joy_cx == cx && M.joy_cy == cy);
+            sx += cx; sxx += cx * cx;
+            S.keys[0] = 0; step(30); assert(!M.touch[0].down);
+        }
+        assert(sxx / 200 - (sx / 200) * (sx / 200) > 1e-4f);
+        P.joy_range_w = F(.05); P.joy_range_h = F(.05);                   // 框比輪盤小：用框的中心
+        S.keys[0] = 0x1A; step(1); assert(near(M.joy_cx, .075f) && near(M.joy_cy, .425f));
+        S.keys[0] = 0; step(100);
+        P.joy_range_w = 0; S.keys[0] = 0x1A; step(1); assert(M.joy_cx == F(.18) / 65535.0f);   // 關閉：固定位置
+        S.keys[0] = 0; step(100);
+        P.joy_range_x = P.joy_range_y = P.joy_range_h = 0;
+    }
+
     // S3-A 重啟：不能產生跳動
     reset(); S.session = 9; S.x = 30000; step(3); assert(!M.touch[1].down);
 
@@ -323,7 +405,7 @@ int main(void)
     for (int i = 0; i < 300000; i++) {
         size_t l = rand() % (PROFILE_MAX_LEN + 1); uint8_t *d = malloc(l + 1);
         for (size_t k = 0; k < l; k++) d[k] = rand();
-        if (l > 5) { d[0] = 'K'; d[1] = 'M'; d[2] = 1 + (i & 1); }
+        if (l > 5) { d[0] = 'K'; d[1] = 'M'; d[2] = 1 + i % 3; }
         profile_parse(d, l, &q); free(d);
     }
     (void)b;

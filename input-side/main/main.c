@@ -7,6 +7,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "driver/gpio.h"
 #include "driver/uart.h"
 #include "esp_log.h"
 #include "esp_random.h"
@@ -22,6 +23,7 @@ static const char *TAG = "input";
 #define LINK_UART   UART_NUM_1
 #define LINK_TX     17
 #define LINK_RX     18
+#define KB_FLG      4            // 一體板：鍵鼠口限流開關的過流旗標，低電位 = 過流（開發板上沒接，內部上拉讀到高）
 #define MAX_IFACES  4            // S3 只有 8 個 USB 通道，接 Hub 後最多也就夠開這些介面
 
 typedef struct {
@@ -232,6 +234,17 @@ static void log_port(void)
              (int)r.prtena, (int)(r.prtlnsts & 1), (int)(r.prtlnsts >> 1), (int)r.prtspd);
 }
 
+// 鍵鼠口過流：限流開關會自己限流並在解除後恢復，這裡只負責提示
+static void log_overcurrent(void)
+{
+    static int prev = 1;
+    int now = gpio_get_level(KB_FLG);
+    if (now == prev) return;
+    prev = now;
+    if (!now) ESP_LOGW(TAG, "鍵鼠口過流（超過 1A 或短路），已自動限流；請拔掉耗電大的設備或改用帶電源的 Hub");
+    else ESP_LOGI(TAG, "鍵鼠口過流已解除");
+}
+
 // 經 COM 口輸出狀態，方便不接 S3-B 時單獨測試
 static void log_task(void *arg)
 {
@@ -247,6 +260,7 @@ static void log_task(void *arg)
         prev = now;
         if (tick % 100) continue;
         log_port();
+        log_overcurrent();
         uint32_t n = mouse_reports;
         if (n != last_reports)
             ESP_LOGI(TAG, "鼠標 %" PRIu32 " Hz  位移 (%d, %d)", n - last_reports,
@@ -270,6 +284,9 @@ void app_main(void)
     ESP_ERROR_CHECK(uart_driver_install(LINK_UART, 256, 0, 0, NULL, 0));
     ESP_ERROR_CHECK(uart_param_config(LINK_UART, &uart));
     ESP_ERROR_CHECK(uart_set_pin(LINK_UART, LINK_TX, LINK_RX, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
+
+    const gpio_config_t flg = {.pin_bit_mask = 1ULL << KB_FLG, .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE};
+    ESP_ERROR_CHECK(gpio_config(&flg));
 
     events = xQueueCreate(16, sizeof(event_t));
     assert(events);

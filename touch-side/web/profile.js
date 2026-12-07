@@ -3,6 +3,8 @@
 (function (root) {
   'use strict';
   const HOLD = 1, TOGGLE = 2, SWIPE = 3, MENU = 4, MAX_NODES = 40;
+  // 按住類按鍵按下後的動作，和韌體的 NF_* 旗標對應；預設落點半徑（遊戲畫面像素）；連點最短間隔
+  const MODE_HOLD = 0, MODE_TAP_PRESS = 1, MODE_REPEAT = 2, MODE_TAP_RELEASE = 3, RADIUS = 5, REPEAT_MIN = 45;
   const SIZE = .054;                                   // 按鍵圈預設半徑，相對螢幕短邊；只用來對準，不寫入板子
   // APP 用 32 位 float 計算，這裡照樣捨入，兩邊寫出的位元組才會完全相同
   const F = Math.fround, round = v => Math.floor(v + .5);
@@ -41,7 +43,8 @@
 
   // ------------------------------------------------------------ 鍵位
   function node(type, code, x, y) {
-    return { type, code, x, y, x2: Math.min(1, F(F(x) + F(.1))), y2: y, size: SIZE, menuR: .2, menuSens: 1 };
+    return { type, code, x, y, x2: Math.min(1, F(F(x) + F(.1))), y2: y, size: SIZE, menuR: .2, menuSens: 1,
+             mode: MODE_HOLD, holdMs: 0, repeatMs: 100, radius: RADIUS };
   }
 
   function blank() {
@@ -50,6 +53,7 @@
       toggleCode: 0x35, cursorX: .5, cursorY: .5, sprintAngle: 45, touchMs: 0,
       joyOn: true, lookOn: true, joyCodes: [0x1A, 0x04, 0x16, 0x07],
       joyX: .17, joyY: .72, joyR: .14, sprintOn: false, sprintReach: 2.8,
+      joyRangeOn: false, joyRangeX: .04, joyRangeY: .38, joyRangeW: .3, joyRangeH: .58,
       lookX: .48, lookY: .12, lookW: .34, lookH: .62, sensX: 1, sensY: 1, lookMode: 0,
       nodes: [],
     };
@@ -63,6 +67,13 @@
   }
 
   const sprintY = p => Math.max(0, p.joyY - p.joyR * p.sprintReach);
+  // 剛打開輪盤隨機時：框沒有包住輪盤中心，就換成以輪盤為中心、輪盤四倍大的框（和 Profile.java 的 fitRange 相同）
+  function fitRange(p) {
+    if (p.joyX >= p.joyRangeX && p.joyX <= p.joyRangeX + p.joyRangeW && p.joyY >= p.joyRangeY && p.joyY <= p.joyRangeY + p.joyRangeH) return;
+    p.joyRangeW = Math.min(1, p.joyR * p.screenH / p.screenW * 4); p.joyRangeH = Math.min(1, p.joyR * 4);
+    p.joyRangeX = Math.max(0, Math.min(1 - p.joyRangeW, p.joyX - p.joyRangeW / 2));
+    p.joyRangeY = Math.max(0, Math.min(1 - p.joyRangeH, p.joyY - p.joyRangeH / 2));
+  }
 
   function uses(p, code) {
     const u = [];
@@ -77,13 +88,25 @@
 
   // Java 的 Math.round：.5 往正無窮
 
+  // 寫入板子的觸發旗標，只有按住類型才有
+  function flags(k) {
+    if (k.type !== HOLD) return 0;
+    const f = k.mode === MODE_TAP_PRESS ? 1 : k.mode === MODE_REPEAT ? 4 : k.mode === MODE_TAP_RELEASE ? 2 : 0;
+    return k.holdMs > 0 && k.mode !== MODE_TAP_RELEASE ? f | 8 : f;
+  }
+  // 輪盤隨機框會寫入板子：輪盤開著、有綁按鍵、框不是空的
+  const rangeUsed = p => p.joyOn && p.joyRangeOn && p.joyCodes.some(c => c) &&
+    round(F(F(p.joyRangeW) * 65535)) > 0 && round(F(F(p.joyRangeH) * 65535)) > 0;
+  // 沒用到版本 3 的功能就照舊寫版本 2，舊韌體也讀得懂
+  const needsV3 = p => rangeUsed(p) || p.nodes.slice(0, MAX_NODES).some(k => flags(k) || k.radius !== RADIUS);
+
   function toBytes(p) {
     const o = [];
     const u8 = v => o.push(v & 0xFF);
     const u16 = v => { v = Math.max(0, Math.min(65535, v)); o.push(v & 0xFF, v >> 8); };
     const frac = v => u16(round(F(F(v) * 65535)));
-    const n = Math.min(p.nodes.length, MAX_NODES);
-    u8(0x4B); u8(0x4D); u8(2);
+    const n = Math.min(p.nodes.length, MAX_NODES), v3 = needsV3(p);
+    u8(0x4B); u8(0x4D); u8(v3 ? 3 : 2);
     u8(p.rotation); u8(p.toggleCode); u8(n);
     u16(p.screenW); u16(p.screenH);
     for (const c of p.joyCodes) u8(p.joyOn ? c : 0);
@@ -93,21 +116,32 @@
     u16(p.lookMode); u16(p.sprintOn ? round(F(F(p.sprintReach) * 100)) : 0);
     frac(p.cursorX); frac(p.cursorY);
     u8(Math.max(0, Math.min(80, p.sprintAngle))); u8(Math.max(0, Math.min(20, p.touchMs || 0))); u16(0);
+    if (v3) {
+      const r = rangeUsed(p);
+      frac(r ? p.joyRangeX : 0); frac(r ? p.joyRangeY : 0); frac(r ? p.joyRangeW : 0); frac(r ? p.joyRangeH : 0);
+    }
     for (let i = 0; i < n; i++) {
       const k = p.nodes[i];
       u8(k.type); u8(k.code); frac(k.x); frac(k.y);
       if (k.type === MENU) { frac(k.menuR); u16(round(F(F(k.menuSens) * 256))); }
       else { frac(k.x2); frac(k.y2); }
+      if (v3) {
+        const f = flags(k);
+        u8(f); u8(k.radius === RADIUS ? 0 : Math.max(1, Math.min(255, k.radius)));
+        u16(f & 8 ? k.holdMs : 0); u16(f & 4 ? k.repeatMs : 0);
+        u8(0); u8(0);                                  // 預留給步驟序列
+      }
     }
     return new Uint8Array(o);
   }
 
   // 板子上的鍵位 -> 模型。按鍵大小、關閉的輪盤和視角原本的位置不在二進位裡，用預設值。不合法時回傳 null。
   function fromBytes(b) {
-    if (!b || b.length < 36 || b[0] !== 0x4B || b[1] !== 0x4D || (b[2] !== 1 && b[2] !== 2)) return null;
-    const v2 = b[2] === 2, head = v2 ? 44 : 36, count = b[5];
+    if (!b || b.length < 36 || b[0] !== 0x4B || b[1] !== 0x4D || b[2] < 1 || b[2] > 3) return null;
+    const v2 = b[2] >= 2, v3 = b[2] === 3, head = v3 ? 52 : v2 ? 44 : 36, size = v3 ? 18 : 10, count = b[5];
     const u16 = i => b[i] | b[i + 1] << 8, f = i => u16(i) / 65535;
-    if (b[3] > 3 || count > MAX_NODES || b.length !== head + count * 10 || !u16(6) || !u16(8)) return null;
+    if (b.length < head || b[3] > 3 || count > MAX_NODES || b.length !== head + count * size || !u16(6) || !u16(8)) return null;
+    if (v3 && b[43]) return null;
     const p = blank();
     p.rotation = b[3]; p.toggleCode = b[4];
     p.screenW = u16(6); p.screenH = u16(8);
@@ -124,24 +158,36 @@
     p.sprintOn = !b[33] && reach >= 110 && reach <= 800;
     if (p.sprintOn) p.sprintReach = reach / 100;
     if (v2) { p.cursorX = f(36); p.cursorY = f(38); p.sprintAngle = Math.min(80, b[40]); p.touchMs = b[41] <= 20 ? b[41] : 0; }
+    if (v3 && u16(48) && u16(50)) {
+      p.joyRangeOn = true; p.joyRangeX = f(44); p.joyRangeY = f(46); p.joyRangeW = f(48); p.joyRangeH = f(50);
+    }
     for (let i = 0; i < count; i++) {
-      const o = head + i * 10, k = node(b[o], b[o + 1], f(o + 2), f(o + 4));
+      const o = head + i * size, k = node(b[o], b[o + 1], f(o + 2), f(o + 4));
       if (k.type < HOLD || k.type > (v2 ? MENU : SWIPE)) return null;
       if (k.type === MENU) { k.menuR = f(o + 6); k.menuSens = u16(o + 8) / 256; }
       else { k.x2 = f(o + 6); k.y2 = f(o + 8); }
+      if (v3) {
+        if (b[o + 17]) return null;
+        const fl = b[o + 10] & 15;
+        k.mode = fl & 2 ? MODE_TAP_RELEASE : fl & 4 ? MODE_REPEAT : fl & 1 ? MODE_TAP_PRESS : MODE_HOLD;
+        if (fl & 8) k.holdMs = u16(o + 12);
+        if (fl & 4) k.repeatMs = u16(o + 14);
+        if (b[o + 11]) k.radius = b[o + 11];
+      }
       p.nodes.push(k);
     }
     return p;
   }
 
   // 換成板子上的鍵位，保留只存在這裡的東西，和 Profile.java 的 adopt 相同：
-  // 按鍵大小（類型和按鍵相同、位置最近的那個）、關閉的視角範圍和輪盤按鍵、關閉時的奔跑距離。不合法時回傳 null。
+  // 按鍵大小（類型和按鍵相同、位置最近的那個）、關閉的視角範圍和輪盤按鍵、關閉時的奔跑距離和輪盤隨機框。不合法時回傳 null。
   function adopt(old, b) {
     const q = fromBytes(b);
     if (!q) return null;
     if (!q.lookOn) { q.lookW = old.lookW; q.lookH = old.lookH; }
     if (!q.joyOn) q.joyCodes = old.joyCodes.slice();
     if (!q.sprintOn) q.sprintReach = old.sprintReach;
+    if (!q.joyRangeOn) for (const k of ['joyRangeX', 'joyRangeY', 'joyRangeW', 'joyRangeH']) q[k] = old[k];
     const used = new Set();
     for (const k of q.nodes) {
       let best = -1, bestD = Infinity;
@@ -154,6 +200,6 @@
     return q;
   }
 
-  const api = { adopt, HOLD, TOGGLE, SWIPE, MENU, MAX_NODES, SIZE, KEYS, GROUPS, CODES, keyName, node, blank, defaults, sprintY, uses, toBytes, fromBytes };
+  const api = { adopt, HOLD, TOGGLE, SWIPE, MENU, MAX_NODES, MODE_HOLD, MODE_TAP_PRESS, MODE_REPEAT, MODE_TAP_RELEASE, RADIUS, REPEAT_MIN, SIZE, KEYS, GROUPS, CODES, keyName, node, blank, defaults, sprintY, fitRange, uses, toBytes, fromBytes };
   if (typeof module !== 'undefined') module.exports = api; else root.Profile = api;
 })(this);

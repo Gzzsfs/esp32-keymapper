@@ -16,3 +16,4 @@ __pycache__/
 
 # 由 make-tuner.sh 產生（內嵌背景圖）
 android-app/design/glass-tuner.html
+/release/
