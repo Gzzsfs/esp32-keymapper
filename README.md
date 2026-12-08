@@ -2,10 +2,11 @@
 
 用兩塊 ESP32-S3 開發板，讓鍵盤滑鼠操作 Android 手機上的遊戲：S3-A 讀取鍵鼠，經 UART 傳給 S3-B，由 S3-B 以 USB 觸控螢幕的身分向手機輸出觸控。手機不需要 root，APP 負責在遊戲畫面上編輯鍵位。
 
-- **接線與燒錄教學（保姆級，簡體中文）**：https://chenhaoyue.top/archives/esp32-keymapper-guide
+- **接線與燒錄教學（保姆級，簡體中文）**：雙板無需電腦 https://chenhaoyue.top/archives/esp32-keymapper-guide ；單板＋Windows 電腦 https://chenhaoyue.top/archives/esp32-keymapper-single-pc
 - **網頁燒錄（免安裝）**：https://chenhaoyue.top/flasher/
 - **APP 下載**：https://pan.quark.cn/s/b3d2d6064de1?pwd=aEvR （提取碼 `aEvR`）
 - **硬體**：兩塊黑色 YD-ESP32-S3（ESP32-S3-DevKitC-1 相容板，N8R8／N16R8）、兩根杜邦線（A 的 GPIO17 → B 的 GPIO18、GND → GND）。
+- **單板＋電腦**：也可以只用 S3-B，鍵鼠插 Windows 電腦，`windows-app` 經 USB 線（S3-B 的 COM 口）送給 S3-B，不用焊接，見下方「Windows 版」。
 
 > 只用在離線單機遊戲。線上對戰遊戲一般不允許外設映射，對其他玩家不公平，帳號也可能被封。
 >
@@ -19,7 +20,7 @@ GPL-3.0，見 `LICENSE`。
 
 - `input-side` 為 S3-A，`touch-side` 為 S3-B。
 - `common` 包含通訊協議、鍵位格式與映射演算法。
-- `android-app` 為手機 APP，`tests` 為電腦端測試，`touch-side/web` 為網頁版鍵位。
+- `android-app` 為手機 APP，`windows-app` 為 Windows 版（取代 S3-A），`tests` 為電腦端測試，`touch-side/web` 為網頁版鍵位。
 - `touch-test` 是早期測試專案，日常更新 S3-B 請使用 `touch-side`。
 
 ## 本機建置
@@ -35,6 +36,7 @@ sh tests/run.sh
 ./idf.sh input-side build
 ./idf.sh touch-side build
 ./android-app/build.sh
+./windows-app/build.sh     # 需要 .tools/zig（zig 0.17.1）
 ```
 
 ## 穩定版本
@@ -66,7 +68,7 @@ APP 每秒透過 USB 命令 0x06 續期。S3-B 在 3 秒未續期後停止接管
 
 ## 映射落點
 
-S3-B 預設在每次按下映射鍵時取一次圓形範圍內的偏移，半徑最多 5 個設定畫面像素。按住期間固定，滑動鍵的起終點一起平移。移動輪盤每次起步偏移最多 3 像素，且不超過輪盤半徑的 3%，轉向期間沿用同一偏移。起步軌跡和按住微動見下節。視角和左 Alt 游標不套用偏移。這些數值由韌體設定，APP 1.3 沒有調整開關。
+S3-B 預設在每次按下映射鍵時取一次圓形範圍內的偏移，半徑最多 5 個設定畫面像素。按住期間固定，滑動鍵的起終點一起平移。移動輪盤每次起步偏移最多 20 像素，且不超過輪盤半徑的 15%（2026-12-08 起；原為 3 像素、3%，同一個起始點按久了有些遊戲會不認），轉向期間沿用同一偏移。起步軌跡和按住微動見下節。視角和左 Alt 游標不套用偏移。這些數值由韌體設定，APP 1.3 沒有調整開關。
 
 ## 輪盤起步與按住微動
 
@@ -194,3 +196,15 @@ UI 參數調節網頁：`android-app/design/glass-tuner.html`，用瀏覽器打�
 - **沒做的**：步驟序列（巨集）之後再做，格式已預留欄位，現在收到非 0 的步驟數會拒絕；重複幀過濾不做，現在畫面沒變本來就不重送，只在手指按著時每 20 ms 補送一次。
 
 **格式版本 3**：頭 52 byte（[42] 保留、[43] 步驟數、[44..51] 輪盤隨機框 x y w h，w = 0 = 不隨機），節點 18 byte（多了旗標、落點半徑、hold_ms、repeat_ms、2 byte 預留給步驟），詳見 `common/mapper/profile.c`。APP 和網頁**只有用到新功能時才寫版本 3**，沒用到照舊寫版本 2，所以現有鍵位內容不變，舊韌體也讀得懂；用了新功能就要配新的 S3-B 韌體。
+
+## Windows 版（2026-12-08）
+
+只用一塊 S3-B：電腦接 S3-B 的 **COM 口**，手機接 S3-B 的 **USB 口**。`windows-app/build/keymapper-pc.exe` 讀電腦的鍵盤滑鼠，送出和 S3-A 一樣的 kmlink 幀；S3-B 兩個來源都收，S3-A 在線時優先。手機 APP、鍵位、遊戲游標、網頁設定都不變。
+
+- S3-B 的 COM 口改為 2 Mbps（原為 115200，只做測試用），並每 0.5 秒輸出一行 `#KM phone=… app=… src=… flags=…` 給 Windows 程式判斷狀態。開機前的 ROM 訊息仍是 115200，之後的日誌要用 `idf.py monitor -b 2000000` 看。
+- 程式自動找會回報狀態的 CH34x／ESP32 串口；也可以手動選。打開串口時先放掉 RTS 再放掉 DTR，不會把板子重開。
+- 「接管」：滑動按鈕或按 Ctrl+Alt+F12。游標鎖在程式視窗中央並隱藏，滑鼠用 Raw Input 讀原始位移，鍵盤用低層鉤子讀並擋下（電腦上的程式收不到）；可選擇擋住 Win 鍵、Alt+Tab。再按 Ctrl+Alt+F12、切到別的視窗或程式結束時，送出全部放開。
+- 有變化就送，最快 1 ms 一幀；沒變化每 10 ms 一幀當心跳。和 S3-A 一樣最多同時 6 個一般按鍵（修飾鍵另計）。
+- 介面沿用 APP 的配色和液態玻璃控件（滑動確認、分段選擇、滑桿、開關）：Direct2D 畫底，Direct3D 像素著色器畫玻璃（APP 的 AGSL 改寫成 HLSL，執行時用系統的 d3dcompiler_47.dll 編譯）。設定存在登錄檔 `HKCU\Software\CHY\KeymapperPC`。
+- 需要 Windows 10 以上。沒有程式碼簽章，Windows 可能提示來源不明；程式會攔截鍵盤，防毒軟體也可能誤報。
+

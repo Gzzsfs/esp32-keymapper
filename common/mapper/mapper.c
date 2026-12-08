@@ -2,6 +2,8 @@
 #include <math.h>
 #include <string.h>
 
+#define JOY_START_PX   20.f     // 輪盤每次按下的起始點在中心這個半徑內隨機（設定畫面像素），同一個點按太多次有些遊戲會不認
+#define JOY_START_R    .15f     // 且不超過輪盤半徑的這個比例，固定輪盤的遊戲推的方向最多偏約 8°
 #define JOY_PUSH_MIN_MS 90      // 從中心推到底的時間，每次按下在此範圍內隨機
 #define JOY_PUSH_MAX_MS 120
 #define JOY_TURN_MS    40       // 改向時每移動一個輪盤半徑的時間
@@ -187,7 +189,7 @@ static void step_joystick(mapper_t *m, const profile_t *p, const kmlink_state_t 
     }
     bool press = !t->down;
     if (press) {
-        contact_offset(m, p, fminf(3.0f, r * .03f), &m->joy_dx, &m->joy_dy);
+        contact_offset(m, p, fminf(JOY_START_PX, r * JOY_START_R), &m->joy_dx, &m->joy_dy);
         m->joy_px = m->joy_py = 0;                        // 一定從中心按下
     }
     if (press || (returning && !idle)) m->joy_push_end = now + random_ms(m, JOY_PUSH_MIN_MS, JOY_PUSH_MAX_MS);

@@ -122,6 +122,8 @@ void usb_init(void)
     ESP_ERROR_CHECK(tinyusb_driver_install(&cfg));
 }
 
+bool usb_mounted(void) { return tud_mounted(); }
+
 static uint16_t coord(float v) { return (uint16_t)lroundf((v < 0 ? 0 : v > 1 ? 1 : v) * 32767); }
 
 bool usb_send_touch(const touch_t t[MAPPER_SLOTS], uint32_t now, uint8_t min_ms)

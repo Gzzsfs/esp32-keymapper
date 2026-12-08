@@ -1,6 +1,7 @@
 // S3-B：從 S3-A 接收鍵鼠狀態，按鍵位設定轉成觸控，經 USB 送給手機。
 // 接線：B GPIO18(RX) <- A GPIO17(TX)，B GPIO17(TX) -> A GPIO18(RX)，GND 相連
-// 測試用：COM 口（115200）也接受同樣的 kmlink 幀，可用電腦模擬 S3-A。S3-A 在線時優先。
+// COM 口（2 Mbps）也接受同樣的 kmlink 幀：Windows 版從這裡送鍵鼠，不用 S3-A。S3-A 在線時優先。
+#include <stdio.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -27,7 +28,9 @@ typedef struct {
     bool seen;
 } source_t;
 
+// 0 = S3-A（GPIO18），1 = COM 口（電腦程式，或測試時用電腦模擬輸入）。兩邊都有資料時用 A。
 static source_t sources[2] = {{.port = UART_NUM_1}, {.port = UART_NUM_0}};
+static volatile int8_t active_src = -1;     // 目前用哪個來源，-1 = 都沒有
 static portMUX_TYPE src_lock = portMUX_INITIALIZER_UNLOCKED;
 
 static SemaphoreHandle_t lock;              // 保護以下設定和映射狀態
@@ -219,8 +222,10 @@ static bool get_input(kmlink_state_t *out, uint32_t now)
         if (sources[i].seen && (int32_t)(now - sources[i].last_ms) < KMLINK_TIMEOUT_MS) {
             *out = sources[i].state;
             ok = true;
+            active_src = i;
         }
     }
+    if (!ok) active_src = -1;
     portEXIT_CRITICAL(&src_lock);
     return ok;
 }
@@ -335,13 +340,21 @@ void app_main(void)
     usb_init();
     applink_start();
     open_uart(&sources[0], KMLINK_BAUD, 17, 18);
-    open_uart(&sources[1], 115200, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
+    // COM 口和 A 板線路一樣用 2 Mbps：Windows 程式從這裡送鍵鼠。開機前的 ROM、bootloader 訊息仍是 115200，
+    // 之後的日誌（含下面的狀態行）都變成 2 Mbps，看日誌要用 idf.py monitor -b 2000000
+    open_uart(&sources[1], KMLINK_BAUD, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
     xTaskCreatePinnedToCore(map_task, "map", 4096, NULL, 11, NULL, 1);
     web_start();                            // 映射先跑起來，Wi-Fi 開機要一點時間
 
     uint32_t last = 0;
-    while (true) {
-        vTaskDelay(pdMS_TO_TICKS(1000));
+    for (int tick = 0;; tick++) {
+        vTaskDelay(pdMS_TO_TICKS(500));
+        // 給 Windows 程式讀的狀態行（每 0.5 秒）：手機有沒有接上、APP 懸浮窗在不在、用哪個輸入來源、app_on_flags
+        xSemaphoreTake(lock, portMAX_DELAY);
+        bool app = cursor_requested && now_ms() - cursor_request_ms < 3000;
+        xSemaphoreGive(lock);
+        printf("#KM phone=%d app=%d src=%d flags=%u\n", usb_mounted(), app, active_src, app_on_flags());
+        if (tick & 1) continue;
         uint32_t n = usb_touch_reports(), busy, gap, downs;
         usb_touch_stats(&busy, &gap, &downs);
         portENTER_CRITICAL(&src_lock);

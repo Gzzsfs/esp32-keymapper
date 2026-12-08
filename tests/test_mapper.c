@@ -17,7 +17,7 @@ static void reset(void) { mapper_init(&M); memset(&S, 0, sizeof S); step(2); }
 // 輪盤觸點是否在指定方向的末端附近（起步偏移 3 px + 微動範圍直徑 10 px）
 static bool joy_at(float ux, float uy)
 {
-    return hypotf((M.touch[0].x - .18f - ux * .14f * 1080 / 2400) * 2400, (M.touch[0].y - .72f - uy * .14f) * 1080) < 13.2f;
+    return hypotf((M.touch[0].x - M.joy_dx - .18f - ux * .14f * 1080 / 2400) * 2400, (M.touch[0].y - M.joy_dy - .72f - uy * .14f) * 1080) < 13.2f;   // 扣掉這次按下的隨機起始點
 }
 
 int main(void)
@@ -35,7 +35,7 @@ int main(void)
 
     // 搖桿：先按在中心，再推到半徑處；斜向不超過半徑；鬆開即抬起
     reset(); S.keys[0] = 0x1A; step(1);
-    assert(M.touch[0].down && near(M.touch[0].y, .72f));
+    assert(M.touch[0].down && near(M.touch[0].y, .72f + M.joy_dy));
     step(130); assert(joy_at(0, -1));
     S.keys[1] = 0x07; step(60); assert(joy_at(.7071f, -.7071f));
     S.keys[0] = S.keys[1] = 0; step(1); assert(!M.touch[0].down);
@@ -125,7 +125,7 @@ int main(void)
         S.mods = n & 1 ? 2 : 0x20; step(5); assert(!downs());      // 只按 Shift 不動
         S.mods = 0; S.keys[0] = 0x1A; step(200); assert(joy_at(0, -1));
         S.mods = n & 1 ? 2 : 0x20;
-        for (int i = 0; i < 100; i++) { step(1); assert(downs() == 1 && M.touch[0].down && M.touch[0].y > .72f - .14f * 2.8f - .004f); }
+        for (int i = 0; i < 100; i++) { step(1); assert(downs() == 1 && M.touch[0].down && M.touch[0].y - M.joy_dy > .72f - .14f * 2.8f - .004f); }
         for (int i = 0; i < 500; i++) { step(1); assert(joy_at(0, -2.8f)); }
         S.keys[1] = 0x07; step(100); assert(joy_at(2.8f * .7071f, -2.8f * .7071f));   // 斜跑：同距離往右轉 45°
         S.keys[1] = 0x04; step(150); assert(joy_at(-2.8f * .7071f, -2.8f * .7071f)); S.keys[1] = 0;
@@ -140,7 +140,7 @@ int main(void)
             assert(++ms < 100);
             if (n % 3 == 2 && ms == 40) break;
         }
-        if (n % 3 == 1) { assert(settled >= 18 && hypotf((last.x - .18f) * 2400, (last.y - .72f) * 1080) < 3.2f); continue; }
+        if (n % 3 == 1) { assert(settled >= 18 && hypotf((last.x - M.joy_dx - .18f) * 2400, (last.y - M.joy_dy - .72f) * 1080) < .3f); continue; }
         S.mods = 0; S.keys[0] = 0x16; ms = 0;                      // 回程中又按方向鍵：同一觸點接著走，仍至少 90 ms
         do { step(1); ms++; assert(M.touch[0].down); } while (hypotf(M.joy_px, M.joy_py - 1) > 1e-5f && ms < 200);
         assert(ms >= 90 && ms <= 125);
@@ -154,14 +154,15 @@ int main(void)
     // 每次按下可有不同落點，同一次長按或轉向不重抽。
     reset();
     float first_x = 0, first_j = 0;
-    bool varied = false, joy_varied = false;
+    bool varied = false, joy_varied = false, joy_far = false;
     for (int i = 0; i < 128; ++i) {
         S.buttons = 1; S.keys[0] = P.joy_up; step(1);
         touch_t b = M.touch[2], j = M.touch[0];
         float jdx = M.joy_dx, jdy = M.joy_dy;
         assert(b.down && j.down);
         assert(hypotf((b.x - P.nodes[0].x / 65535.f)*2400, (b.y - P.nodes[0].y / 65535.f)*1080) <= 5.01f);
-        assert(hypotf((j.x - P.joy_x / 65535.f)*2400, (j.y - P.joy_y / 65535.f)*1080) <= 3.01f);
+        assert(hypotf((j.x - P.joy_x / 65535.f)*2400, (j.y - P.joy_y / 65535.f)*1080) <= fminf(20, .15f * P.joy_r / 65535.f * 1080) + .01f);
+        joy_far |= hypotf((j.x - P.joy_x / 65535.f)*2400, (j.y - P.joy_y / 65535.f)*1080) > 12;   // 起始點真的會散開，不只是原本的 3 px
         if (!i) { first_x = b.x; first_j = j.x; }
         varied |= b.x != first_x; joy_varied |= j.x != first_j;
         step(130);
@@ -171,7 +172,7 @@ int main(void)
         assert(joy_at(1, 0) && M.joy_dx == jdx && M.joy_dy == jdy);
         S.buttons = S.keys[0] = 0; step(30); assert(!downs());
     }
-    assert(varied && joy_varied);
+    assert(varied && joy_varied && joy_far);
 
     // 視角：三種換手方式都不能丟位移；統計換手次數和最長停頓
     static const char *names[] = {"單指", "雙指接力", "單指穩定"};

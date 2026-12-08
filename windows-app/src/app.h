@@ -1,0 +1,149 @@
+// CHY 鍵鼠映射 Windows 版：電腦讀鍵盤滑鼠，經 USB 線（板子的 COM 口）送給 S3-B，由 S3-B 轉成觸控給手機。
+// 送的是和 S3-A 一樣的 kmlink 幀，板子不分來源。
+#pragma once
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <d2d1_1.h>
+#include <dwrite.h>
+#include <stdint.h>
+#include <math.h>
+#include <algorithm>
+#include <functional>
+#include <string>
+#include <vector>
+
+#define APP_VERSION L"1.0.0"
+
+// 啟動和錯誤記錄，寫在 %TEMP%\keymapper-pc.log（main.cpp）
+void trace(const char *fmt, ...);
+
+// ================================================================ io.cpp：連線與鍵鼠接管
+
+struct PortInfo {
+    std::wstring name, desc;        // COM5、裝置名稱
+    bool likely;                    // CH34x 或 Espressif 的 USB 串口，自動尋找時先試
+};
+std::vector<PortInfo> list_ports();
+
+struct BoardStatus {
+    bool board = false;             // 收到板子的狀態行（新版 S3-B 韌體每 0.5 秒一行）
+    bool open = false;              // 串口開著（舊版韌體沒有狀態行，但仍可送鍵鼠）
+    bool phone = false;             // 手機已把板子當 USB 裝置接上
+    bool app = false;               // 手機上的懸浮球在線
+    int src = -1;                   // 板子目前用的輸入：0 = S3-A，1 = 電腦，-1 = 都沒有
+    unsigned flags = 0;
+    std::wstring port;
+};
+
+namespace io {
+void start(HWND notify);            // 啟動輸入執行緒和連線執行緒
+void stop();
+void begin_capture();               // 開始把鍵鼠送給手機（UI 執行緒呼叫，先把游標鎖好）
+void end_capture();                 // 結束：送出「全部放開」
+bool capturing();
+void set_port(const std::wstring &p);   // L"" = 自動
+void set_scale(float s);            // 滑鼠倍率
+void set_block_system(bool b);      // 接管時擋住 Win 鍵、Alt+Tab
+BoardStatus status();
+void rates(int *mouse_hz, int *frames_per_s);
+}
+
+#define WM_IO_STATUS (WM_APP + 1)   // 連線狀態變了
+#define WM_IO_STOP   (WM_APP + 2)   // 在接管中按了結束熱鍵
+
+// ================================================================ gfx.cpp：彈簧、玻璃、文字、圖示
+
+struct Spring { float x = 0, v = 0; };
+// liquid-glass physics.ts 的 stepSpring（解析解）。omega = 速度，zeta = 阻尼比。回傳是否還在動。
+bool spring_step(Spring &s, float target, float omega, float zeta, float dt);
+const float PRESS_W = 16, PRESS_Z = .6f;
+inline float lerpf(float a, float b, float t) { return a + (b - a) * t; }
+inline float sat(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+inline float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
+inline float smooth(float a, float b, float v) { float t = sat((v - a) / (b - a)); return t * t * (3 - 2 * t); }
+uint32_t mix_argb(uint32_t a, uint32_t b, float t);
+
+// 一片透鏡此刻的樣子（像素）。和 APP 的 Liquid.Lens 一樣。
+struct Lens {
+    float cx = 0, cy = 0, hx = 0, hy = 0, radius = 0, bevel = 0, refract = 0, mag = 0, disp = 0, frost = 1;
+    float rim = 0, inner = 0, topRefl = 0, caustic = 0, shadow = 0, shadowSoft = 0, shadowOff = 0;
+    float stretchX = 1, stretchY = 1;
+    uint32_t frostCenter = 0xFFFFFFFF, frostEdge = 0xFFE9EBEF;
+};
+// pressedLens：從平常的小膠囊（rw × rh）變成按住的大透鏡（lw × lh）
+void lens_press(Lens &L, float press, float rw, float rh, float lw, float lh, float frostAtRest, float u, float k);
+
+struct Palette {
+    bool dark;
+    uint32_t bg, card, cell2, text, sub, ter, line, fill, accent, good, warn, danger, track, rowPress;
+    static Palette make(bool dark);
+};
+
+enum Icon { IC_KEYBOARD, IC_CHIP, IC_PHONE, IC_PC, IC_GEAR, IC_WAVE, IC_CURSOR, IC_SHIELD, IC_LINK, IC_COUNT };
+enum Align { LEFT, CENTER, RIGHT };
+
+struct Gfx {
+    float dp = 1;
+    Palette pal = Palette::make(false);
+    ID2D1Factory1 *factory = nullptr;
+    ID2D1DeviceContext *dc = nullptr;
+    IDWriteFactory *dw = nullptr;
+    ID2D1SolidColorBrush *solid = nullptr;
+    ID2D1StrokeStyle *round = nullptr;              // 圓頭圓角的線
+    std::vector<Lens> lenses;                       // 這一幀要畫的玻璃，畫完底再一起畫
+    std::vector<std::function<void()>> overs;       // 畫在玻璃上面的東西（圓鈕上的記號等）
+    float oy = 0;                                   // 捲動：內容座標 → 視窗座標的位移
+
+    void init(ID2D1Factory1 *f, IDWriteFactory *w);
+    void begin(ID2D1DeviceContext *c);              // 每一幀開始畫底時
+    ID2D1SolidColorBrush *brush(uint32_t argb);
+    void fill_round(float l, float t, float r, float b, float rad, uint32_t c);
+    void fill_round4(float l, float t, float r, float b, float tl, float bl, uint32_t c);   // 上下兩組圓角不同
+    void fill_circle(float cx, float cy, float r, uint32_t c);
+    void line(float x0, float y0, float x1, float y1, float w, uint32_t c, bool dashed = false);
+    // 文字：cy 是這一行的垂直中線
+    void text(const std::wstring &s, float x, float cy, float size, uint32_t c, int weight = 400, Align a = LEFT, ID2D1Brush *b = nullptr);
+    float text_width(const std::wstring &s, float size, int weight = 400);
+    // 會換行的段落，回傳高度
+    float para(const std::wstring &s, float x, float top, float width, float size, uint32_t c, bool draw = true);
+    void icon(Icon id, float cx, float cy, float size, uint32_t c, float stroke = 1.7f);
+    void glass(const Lens &L) { Lens l = L; l.cy += oy; lenses.push_back(l); }
+    void over(std::function<void()> f) { overs.push_back(std::move(f)); }
+    IDWriteTextFormat *format(float size, int weight);
+    ID2D1PathGeometry *geometry();                  // 新的空路徑，呼叫者 Release
+};
+
+// ================================================================ widgets.cpp：液態玻璃控件
+
+struct Widget {
+    D2D1_RECT_F r{};                // 版面位置（內容座標，像素）
+    bool enabled = true;
+    virtual ~Widget() {}
+    virtual float width(Gfx &g) { return 0; }          // 固定寬度的控件（開關、分段選擇）；0 = 填滿
+    virtual float height(Gfx &g, float width) = 0;
+    virtual bool advance(float dt) { return false; }    // 回傳是否還在動
+    virtual void paint(Gfx &g) = 0;
+    virtual bool down(float x, float y, long t) { return false; }   // 回傳是否接手這次拖動
+    virtual void move(float x, float y, long t) {}
+    virtual void up(float x, float y, long t) {}
+    virtual void cancel() {}
+    virtual void wheel(float delta) {}
+};
+
+Widget *make_switch(bool on, std::function<void(bool)> changed);
+Widget *make_slider(int steps, int value, std::function<void(int)> live, std::function<void()> done);
+Widget *make_tabs(std::vector<std::wstring> names, int selected, std::function<void(int)> pick);
+void tabs_set(Widget *w, std::vector<std::wstring> names, int selected);
+
+struct Slide : Widget {
+    std::function<void(Slide *)> confirm;   // 滑到底
+    std::function<void()> stop;             // 完成後點勾
+    std::function<void()> changed;          // 狀態變了
+    virtual void success() = 0;             // 外面的動作完成：圓鈕變成勾
+    virtual void unlock() = 0;              // 回到平常
+    virtual bool done() = 0;
+    virtual void slide_to_end() = 0;        // 快捷鍵：自己滑到底
+    virtual void set_labels(const std::wstring &label, const std::wstring &pending, const std::wstring &ok) = 0;
+};
+Slide *make_slide(const std::wstring &label, const std::wstring &pending, const std::wstring &ok, bool done);
