@@ -30,12 +30,25 @@ final class Ui {
     int groupColor;                                      // flat：分組的底色（面板裡用半透明）
     boolean overGame;                                    // 疊在遊戲上的懸浮窗：玻璃是透明的，系統投影會從玻璃透出來，所以不投影
 
+    /**
+     * 簡化畫面：不用 RenderEffect、著色器（玻璃只畫靜態的）。上次開 APP 時畫面沒跑起來（白屏卡住）就自動打開，
+     * 有些手機的繪圖驅動處理這些特效會卡死。存在 "boot" 偏好設定裡，設定頁可以關掉。
+     */
+    static boolean safe;
+    private static boolean safeLoaded;
+    static void loadSafe(Context c) {
+        if (safeLoaded) return;
+        safeLoaded = true;
+        safe = c.getSharedPreferences("boot", 0).getBoolean("safe", false);
+    }
+
     Ui(Context c, boolean dark) { this(c, dark, false); }
 
     Ui(Context c, boolean dark, boolean flat) {
         this.c = c;
         this.dark = dark;
         this.flat = flat;
+        loadSafe(c);
         dp = c.getResources().getDisplayMetrics().density;
         // flat 的顏色照 iOS 的系統色（systemGroupedBackground、secondaryLabel …），文字對比都在 4.5:1 以上
         bg = dark ? 0xFF000000 : flat ? 0xFFF2F2F7 : 0xFFF5F5F7;

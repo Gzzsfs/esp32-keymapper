@@ -245,7 +245,7 @@ final class GlassView extends FrameLayout {
             float r = r();
             clip.reset();
             clip.addRoundRect(0, 0, w, h, r, r, Path.Direction.CW);
-            if (Build.VERSION.SDK_INT < 31 || source == null || host == null || !host.isAttachedToWindow()) return;
+            if (Build.VERSION.SDK_INT < 31 || Ui.safe || source == null || host == null || !host.isAttachedToWindow()) return;
             node = new RenderNode("glass");
             node.setPosition(0, 0, w, h);
             float blur = spread();

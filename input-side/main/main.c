@@ -50,7 +50,7 @@ static uint8_t transfer_errors;              // 診斷：USB 傳輸錯誤次數�
 
 // 診斷（2026-12-09 iOS 測試：按住兩鍵時手指一起放開又按下）：鍵盤原始報告有變化、或 USB 傳輸出錯時，
 // 從 COM 口印一行。內容只有按鍵碼。查完把 KBD_TRACE 改成 0。
-#define KBD_TRACE 1
+#define KBD_TRACE 0
 #if KBD_TRACE
 static uint8_t trace_last[MAX_IFACES][8];
 static uint32_t trace_same[MAX_IFACES];

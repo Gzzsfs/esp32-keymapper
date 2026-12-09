@@ -490,7 +490,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
                 v.setScaleY(1 + (end - 1) * (wide ? lead : lag));
                 v.setAlpha(1 - smooth(.55f, 1, q));
                 if (v == board) { board.dim = 1 - Math.min(1, q * 2.2f); board.invalidate(); }
-                if (Build.VERSION.SDK_INT >= 31) {
+                if (Build.VERSION.SDK_INT >= 31 && !Ui.safe) {
                     float r = q * 14 * dp;
                     v.setRenderEffect(r > .5f ? android.graphics.RenderEffect.createBlurEffect(r, r, android.graphics.Shader.TileMode.DECAL) : null);
                 }
@@ -547,7 +547,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
 
     /** 用水滴著色器收起或湧出；這台手機做不到時回傳 false，改用分塊縮小。 */
     private boolean drop(boolean in, Runnable done) {
-        if (Build.VERSION.SDK_INT < 33) return false;
+        if (Build.VERSION.SDK_INT < 33 || Ui.safe) return false;
         View v = in ? closing : editor;
         android.graphics.RuntimeShader s;
         try { s = new android.graphics.RuntimeShader(DROP); }

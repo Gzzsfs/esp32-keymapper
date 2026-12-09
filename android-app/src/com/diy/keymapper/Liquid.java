@@ -143,7 +143,7 @@ final class Liquid {
             c.translate(cx, L.cy);
             c.scale(L.stretchX, L.stretchY);
             c.translate(-L.hx, -L.hy);
-            if (!broken && Build.VERSION.SDK_INT >= 33 && c.isHardwareAccelerated() && shaded(c, L, under, w, h)) { c.restore(); return; }
+            if (!broken && !Ui.safe && Build.VERSION.SDK_INT >= 33 && c.isHardwareAccelerated() && shaded(c, L, under, w, h)) { c.restore(); return; }
             path.reset();                                // 後備：裁成透鏡的形狀，放大底下的內容
             path.addRoundRect(0, 0, w, h, L.radius, L.radius, Path.Direction.CW);
             c.save();

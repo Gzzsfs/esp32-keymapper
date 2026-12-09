@@ -102,7 +102,7 @@ final class Accordion extends LinearLayout {
             fade.addUpdateListener(a -> {
                 float k = (float) a.getAnimatedValue();
                 body.setAlpha(k);
-                if (Build.VERSION.SDK_INT >= 31) {
+                if (Build.VERSION.SDK_INT >= 31 && !Ui.safe) {
                     float r = (1 - k) * 2 * ui.dp;
                     body.setRenderEffect(r > .3f ? android.graphics.RenderEffect.createBlurEffect(r, r, android.graphics.Shader.TileMode.DECAL) : null);
                 }

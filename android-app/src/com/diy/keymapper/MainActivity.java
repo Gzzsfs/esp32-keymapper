@@ -18,6 +18,7 @@ import android.widget.*;
 /** 三個分頁：控制（連線和啟動，點遊戲名稱選鍵位）、燒錄（從伺服器更新板子的韌體）、設定。細項放在底部面板。 */
 public class MainActivity extends Activity implements UsbLink.Listener {
     private final Handler h = new Handler(Looper.getMainLooper());
+    private static final Handler bootH = new Handler(Looper.getMainLooper());   // onPause 會清掉 h，開機檢查不能放在 h 上
     private UsbLink usb;
     private Store store;
     private Ui ui;
@@ -73,6 +74,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        boot();
         usb = UsbLink.get(this);
         flash = Flash.get(this);
         store = Store.get(this);
@@ -88,6 +90,51 @@ public class MainActivity extends Activity implements UsbLink.Listener {
             return in.consumeSystemWindowInsets();
         });
         if (b == null && Build.VERSION.SDK_INT >= 33) requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 1);
+    }
+
+    // ------------------------------------------------------------ 開不起來時自救
+
+    /**
+     * 有用戶開 APP 一直白屏（小米 14 Pro、HyperOS 2）。開啟時先記下「開始」，畫面跑滿 3 秒才清掉：
+     * 主執行緒或繪圖卡住時清不掉，下次開啟就改用簡化畫面（不用 RenderEffect、著色器）。
+     * 當機時把錯誤存起來，下次開啟顯示，用戶可以複製傳給開發者。
+     */
+    private void boot() {
+        android.content.SharedPreferences bp = getSharedPreferences("boot", 0);
+        Ui.loadSafe(this);
+        boolean stuck = bp.getBoolean("starting", false) && !Ui.safe;
+        if (stuck) { Ui.safe = true; bp.edit().putBoolean("safe", true).commit(); }
+        bp.edit().putBoolean("starting", true).commit();   // 同步寫入：卡住被強制關掉前一定要存好
+        bootH.postDelayed(() -> bp.edit().putBoolean("starting", false).apply(), 3000);
+        String crash = bp.getString("crash", null);
+        Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
+            java.io.StringWriter w = new java.io.StringWriter();
+            e.printStackTrace(new java.io.PrintWriter(w));
+            String s = "APP " + versionName() + "，Android " + Build.VERSION.RELEASE + "，" + Build.MANUFACTURER + " " + Build.MODEL
+                    + "，執行緒 " + t.getName() + "\n" + w;
+            bp.edit().putString("crash", s.length() > 6000 ? s.substring(0, 6000) : s).commit();
+            if (prev != null) prev.uncaughtException(t, e);
+        });
+        if (crash != null || stuck) bootH.post(() -> {
+            if (isFinishing() || isDestroyed()) return;
+            bp.edit().remove("crash").apply();
+            String msg = crash != null ? "上次 APP 發生錯誤而關閉。請按「複製」把錯誤內容傳給開發者。\n\n" + crash
+                                       : "上次開啟時畫面卡住，已自動改用簡化畫面（不顯示玻璃特效）。可以在「設定 → 外觀」關掉簡化畫面。";
+            AlertDialog.Builder d = new AlertDialog.Builder(this).setTitle(crash != null ? "APP 上次關閉了" : "已改用簡化畫面").setMessage(msg)
+                    .setPositiveButton("好", null);
+            if (crash != null) d.setNeutralButton("複製", (x, y) -> {
+                android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("錯誤", crash));
+                toast("已複製");
+            });
+            d.show();
+        });
+    }
+
+    private String versionName() {
+        try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; }
+        catch (Exception e) { return "?"; }
     }
 
     @Override protected void onSaveInstanceState(Bundle b) { super.onSaveInstanceState(b); b.putInt("tab", tab); }
@@ -902,6 +949,11 @@ public class MainActivity extends Activity implements UsbLink.Listener {
 
         g = ui.group(l, "外觀");
         ui.toggle(g, R.drawable.ic_eye, GRAY, "降低透明度", null, store.opaque, v -> { GlassView.opaque = store.opaque = v; overlayChanged(); refresh(root); });
+        ui.toggle(g, R.drawable.ic_tune, GRAY, "簡化畫面", "不顯示玻璃特效，畫面卡住或白屏時用", Ui.safe, v -> {
+            Ui.safe = v;
+            getSharedPreferences("boot", 0).edit().putBoolean("safe", v).apply();
+            recreate();
+        });
 
         ui.header(l, "說明");
         Accordion g2 = new Accordion(ui);
