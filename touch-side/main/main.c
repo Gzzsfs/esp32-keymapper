@@ -9,6 +9,10 @@
 #include "driver/uart.h"
 #include "esp_log.h"
 #include "esp_random.h"
+#include "esp_system.h"
+#include "hal/usb_wrap_ll.h"
+#include "soc/rtc_cntl_reg.h"
+#include "soc/usb_serial_jtag_reg.h"
 #include "esp_timer.h"
 #include "nvs_flash.h"
 #include "applink.h"
@@ -100,6 +104,126 @@ static void load_profile(void)
     ESP_LOGI(TAG, "%s", ok ? "已載入鍵位" : "沒有鍵位，等待 APP 寫入");
 }
 
+// 輸出模式：0 = Android（觸控螢幕），1 = iOS（滑鼠+觸控板，手機要開縮放）。存在 NVS "usb"/"ios"，開機時套用
+static bool load_ios(void)
+{
+    uint8_t v = 0;
+    nvs_handle_t h;
+    if (nvs_open("usb", NVS_READONLY, &h) == ESP_OK) {
+        nvs_get_u8(h, "ios", &v);
+        nvs_close(h);
+    }
+    return v == 1;
+}
+
+bool app_set_ios(bool on)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("usb", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_u8(h, "ios", on);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    ESP_LOGI(TAG, "輸出模式改為 %s，存檔 %s（重新開機後生效）", on ? "iOS" : "Android", esp_err_to_name(err));
+    return err == ESP_OK;
+}
+
+// Windows 程式（COM 口文字指令）或 APP（USB 廠商請求）要求換模式；-1 = 沒有。主迴圈存檔後重新開機
+static volatile int8_t want_mode = -1;
+static volatile bool want_download;
+
+void app_request_mode(bool ios) { want_mode = ios; }
+void app_request_download(void) { want_download = true; }
+
+// 進 ROM 下載模式（APP 燒錄）：USB 口從 TinyUSB（USB-OTG）換回內建的 USB-Serial-JTAG，
+// 設「強制下載開機」再軟重啟，ROM 就從同一個 USB 口提供下載（作法同 Arduino 的 usb_persist_restart）
+static void enter_download(void)
+{
+    ESP_LOGI(TAG, "APP 要求燒錄，重新開機進下載模式");
+    xSemaphoreTake(lock, portMAX_DELAY);
+    mapper_release(&mapper);
+    xSemaphoreGive(lock);
+    vTaskDelay(pdMS_TO_TICKS(50));
+    usb_disconnect();
+    vTaskDelay(pdMS_TO_TICKS(200));
+    _usb_wrap_ll_enable_bus_clock(false);      // 關掉 USB-OTG 並保持重置（Arduino 的 periph_ll_disable_clk_set_rst）
+    SYSTEM.perip_rst_en0.usb_rst = 1;
+    CLEAR_PERI_REG_MASK(RTC_CNTL_USB_CONF_REG, RTC_CNTL_SW_HW_USB_PHY_SEL | RTC_CNTL_SW_USB_PHY_SEL | RTC_CNTL_USB_PAD_ENABLE);
+    CLEAR_PERI_REG_MASK(USB_SERIAL_JTAG_CONF0_REG, USB_SERIAL_JTAG_PHY_SEL);
+    SET_PERI_REG_MASK(USB_SERIAL_JTAG_CONF0_REG, USB_SERIAL_JTAG_USB_PAD_ENABLE);
+    REG_WRITE(RTC_CNTL_OPTION1_REG, RTC_CNTL_FORCE_DOWNLOAD_BOOT);
+    esp_restart();
+}
+
+static void apply_mode_request(void)
+{
+    if (want_download) enter_download();
+    int8_t m = want_mode;
+    if (m < 0) return;
+    want_mode = -1;
+    if (m == usb_ios()) { ESP_LOGI(TAG, "要求換成 %s，已經是了", m ? "iOS" : "Android"); return; }
+    if (!app_set_ios(m)) return;
+    xSemaphoreTake(lock, portMAX_DELAY);
+    mapper_release(&mapper);
+    xSemaphoreGive(lock);
+    ESP_LOGI(TAG, "換輸出模式，重新開機");
+    vTaskDelay(pdMS_TO_TICKS(100));
+    usb_disconnect();
+    vTaskDelay(pdMS_TO_TICKS(300));
+    esp_restart();
+}
+
+// COM 口（電腦）送來的文字指令，夾在 kmlink 幀之間：「#KMSET ios=0」或「#KMSET ios=1」，換行結尾。
+// kmlink 幀裡剛好出現整行指令的機率可以忽略；其他 byte 一律丟掉
+typedef struct { char buf[24]; uint8_t len; } cmd_rx_t;
+
+static void cmd_feed(cmd_rx_t *c, uint8_t b)
+{
+    if (b == '#') { c->buf[0] = '#'; c->len = 1; return; }
+    if (!c->len) return;
+    if (b == '\n' || b == '\r') {
+        c->buf[c->len] = 0;
+        if (!strcmp(c->buf, "#KMSET ios=0")) app_request_mode(false);
+        else if (!strcmp(c->buf, "#KMSET ios=1")) app_request_mode(true);
+        c->len = 0;
+        return;
+    }
+    if (b < 0x20 || b > 0x7E || c->len >= sizeof c->buf - 1) { c->len = 0; return; }
+    c->buf[c->len++] = b;
+}
+
+// iOS 墊底手指的位置（遊戲畫面比例，和鍵位同一個座標），存在 NVS "usb"/"dummy"（x 高 16 位、y 低 16 位）。
+// 網頁上拖動「墊底」標記設定；預設遊戲畫面正上方邊緣
+static volatile uint16_t dummy_gx = 32768, dummy_gy = 655;
+
+static void load_dummy(void)
+{
+    uint32_t v;
+    nvs_handle_t h;
+    if (nvs_open("usb", NVS_READONLY, &h) == ESP_OK) {
+        if (nvs_get_u32(h, "dummy", &v) == ESP_OK) { dummy_gx = v >> 16; dummy_gy = v & 0xFFFF; }
+        nvs_close(h);
+    }
+}
+
+void app_get_dummy(uint16_t *x, uint16_t *y) { *x = dummy_gx; *y = dummy_gy; }
+
+bool app_set_dummy(uint16_t x, uint16_t y)
+{
+    dummy_gx = x;
+    dummy_gy = y;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("usb", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_u32(h, "dummy", (uint32_t)x << 16 | y);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    ESP_LOGI(TAG, "墊底手指位置 %.3f, %.3f，存檔 %s", x / 65535.f, y / 65535.f, esp_err_to_name(err));
+    return err == ESP_OK;
+}
+
 uint16_t app_on_get_profile(uint8_t *out, uint16_t max)
 {
     xSemaphoreTake(lock, portMAX_DELAY);
@@ -177,6 +301,8 @@ static void rx_task(void *arg)
 {
     source_t *s = arg;
     uint8_t buf[64];
+    cmd_rx_t cmd = {0};
+    const bool from_pc = s == &sources[1];
     while (true) {
         int n = uart_read_bytes(s->port, buf, 1, portMAX_DELAY);      // 先等 1 byte，再取走已到的
         if (n <= 0) continue;
@@ -185,6 +311,7 @@ static void rx_task(void *arg)
         if (avail > sizeof buf - 1) avail = sizeof buf - 1;
         if (avail) n += uart_read_bytes(s->port, buf + 1, avail, 0);
         for (int i = 0; i < n; i++) {
+            if (from_pc) cmd_feed(&cmd, buf[i]);
             kmlink_state_t st;
             if (!kmlink_feed(&s->rx, buf[i], &st)) continue;
             portENTER_CRITICAL(&src_lock);
@@ -280,10 +407,11 @@ static void map_task(void *arg)
         xSemaphoreTake(lock, portMAX_DELAY);
         if (edit_src & EDIT_WEB && (int32_t)(now - web_edit_ms) > 3000) set_edit(edit_src & ~EDIT_WEB);   // 網頁關掉了
         uint32_t heard = now - cursor_request_ms;
-        mapper.cursor_enabled = cursor_requested && heard < 3000 && raw_len && !edit_mode;
+        // iOS 的游標是系統指標，不用懸浮窗
+        mapper.cursor_enabled = (usb_ios() || (cursor_requested && heard < 3000)) && raw_len && !edit_mode;
         if (enabled && !mapper.cursor_enabled && cursor_requested && heard >= 3000) diag_app_gaps++;
         enabled = mapper.cursor_enabled;
-        if (!cursor_requested || heard >= 10000) mapper.cursor_on = false;   // 懸浮窗真的關了；短暫失聯只先藏起來
+        if (!usb_ios() && (!cursor_requested || heard >= 10000)) mapper.cursor_on = false;   // 懸浮窗真的關了；短暫失聯只先藏起來
         if (up != link_up) {
             ESP_LOGI(TAG, "鍵鼠輸入%s", up ? "已連線" : "斷線，鬆開所有按鍵");
             link_up = up;
@@ -312,15 +440,25 @@ static void map_task(void *arg)
         } else {
             mapper_step(&mapper, &profile, &in, now);
         }
+        if (usb_ios()) {                         // 墊底手指（網頁設定的位置，換算成手機直放座標）
+            float dx, dy;
+            mapper_to_panel(profile.rotation, dummy_gx / 65535.f, dummy_gy / 65535.f, &dx, &dy);
+            usb_set_dummy(dx, dy);
+        }
         for (int i = 0; i < MAPPER_SLOTS; i++) {
             panel[i].down = mapper.touch[i].down;
             mapper_to_panel(profile.rotation, mapper.touch[i].x, mapper.touch[i].y, &panel[i].x, &panel[i].y);
         }
-        // 不再當普通鼠標和鍵盤（多數 Android 遊戲不認），累積的位移直接丟掉
+        // Android 不再當普通鼠標和鍵盤（多數遊戲不認），累積的位移直接丟掉；
+        // iOS 游標期間 mapper 把位移和左鍵放在這裡，當滑鼠送出（系統指標）
+        bool pointer = usb_ios() && mapper.game_mode;
+        uint8_t mb = pointer ? mapper.mouse_buttons : 0;
+        int32_t mdx = pointer ? mapper.mouse_dx : 0, mdy = pointer ? mapper.mouse_dy : 0;
         mapper.mouse_dx = mapper.mouse_dy = mapper.mouse_wheel = 0;
         uint8_t min_ms = profile.touch_ms ? profile.touch_ms : TOUCH_MS_DEFAULT;
         xSemaphoreGive(lock);
         usb_send_touch(panel, now, min_ms);
+        if (usb_ios()) usb_send_mouse(mb, mdx, mdy, 0);
     }
 }
 
@@ -337,7 +475,18 @@ void app_main(void)
     mapper_init(&mapper);
     mapper.offset_seed = (uint32_t)esp_timer_get_time();
     load_profile();
-    usb_init();
+    const bool ios = load_ios();
+    if (ios) {
+        load_dummy();
+        mapper.slot_limit = 6;              // iOS 觸控板 7 指，最後一格留給墊底手指（usb.c）
+        // 接力交接拉長：iOS 新指的按下晚到，舊指太早放開時遊戲會短暫沒有視角手指，轉動一頓一頓（2026-12-09 實測黏手）
+        mapper.relay_min = 20;
+        mapper.relay_short = 30;
+        mapper.relay_long = 45;
+        mapper.cursor_system = true;        // 遊戲游標用 AssistiveTouch 的系統指標（iPhone 上沒有 APP 畫游標）
+    }
+    usb_init(ios);
+    ESP_LOGI(TAG, "輸出模式：%s", ios ? "iOS（滑鼠+觸控板，手機要開「輔助使用 → 縮放」）" : "Android（觸控螢幕）");
     applink_start();
     open_uart(&sources[0], KMLINK_BAUD, 17, 18);
     // COM 口和 A 板線路一樣用 2 Mbps：Windows 程式從這裡送鍵鼠。開機前的 ROM、bootloader 訊息仍是 115200，
@@ -349,11 +498,14 @@ void app_main(void)
     uint32_t last = 0;
     for (int tick = 0;; tick++) {
         vTaskDelay(pdMS_TO_TICKS(500));
+        apply_mode_request();
         // 給 Windows 程式讀的狀態行（每 0.5 秒）：手機有沒有接上、APP 懸浮窗在不在、用哪個輸入來源、app_on_flags
         xSemaphoreTake(lock, portMAX_DELAY);
         bool app = cursor_requested && now_ms() - cursor_request_ms < 3000;
         xSemaphoreGive(lock);
-        printf("#KM phone=%d app=%d src=%d flags=%u\n", usb_mounted(), app, active_src, app_on_flags());
+        // ios=（2026-12 起）：輸出模式 0 Android、1 iOS，Windows 程式的「手機系統」按鈕用；舊版 Windows 程式只讀前四個欄位
+        printf("#KM phone=%d app=%d src=%d flags=%u ios=%d\n", usb_mounted(), app, active_src, app_on_flags(), usb_ios());
+        if (usb_ios()) usb_pad_dump();
         if (tick & 1) continue;
         uint32_t n = usb_touch_reports(), busy, gap, downs;
         usb_touch_stats(&busy, &gap, &downs);

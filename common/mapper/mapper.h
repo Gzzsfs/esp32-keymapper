@@ -26,6 +26,13 @@ typedef struct {
     uint8_t session;
     uint16_t base_x, base_y, base_wheel;
     uint32_t offset_seed;
+    uint8_t slot_limit;            // 按鍵最多用到第幾槽（不含），預設 MAPPER_SLOTS；iOS 觸控板 7 指、留一格墊底，設成 6
+    // 雙指接力的交接時間（毫秒）：新指按下後至少等 relay_min 才放開舊指，平常重疊 relay_short..relay_long（隨機）。
+    // 預設照 Android 調；iOS 的觸控經縮放轉換，新指的按下晚一點才到遊戲，要重疊久一點
+    uint8_t relay_min, relay_short, relay_long;
+    // 游標用手機系統的指標（iOS：AssistiveTouch 的圓形指標）：游標期間不出觸點，
+    // 鼠標位移和左鍵改放進 mouse_dx/dy、mouse_buttons，由呼叫端當普通滑鼠送出
+    bool cursor_system;
     float joy_px, joy_py, joy_dx, joy_dy;
     float joy_cx, joy_cy;                  // 這次按下的輪盤中心（比例）；有隨機框時每次按下重新取
     float joy_tx, joy_ty, joy_fx, joy_fy, joy_gx, joy_gy, joy_bow;   // 目標方向、本段移動的起點、終點和弧度

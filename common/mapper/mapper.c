@@ -41,6 +41,10 @@ void mapper_init(mapper_t *m)
     memset(m, 0, sizeof *m);
     m->cursor_x = m->cursor_y = .5f;
     m->game_mode = true;
+    m->slot_limit = MAPPER_SLOTS;
+    m->relay_min = RELAY_MIN_MS;
+    m->relay_short = RELAY_SHORT_MS;
+    m->relay_long = RELAY_MS;
     mapper_release(m);
 }
 
@@ -256,7 +260,7 @@ static void step_look(mapper_t *m, const profile_t *p, int32_t dx, int32_t dy, u
     uint32_t overlap = now - m->relay_ms;
     float tx = m->look_px + m->carry_x, ty = m->look_py + m->carry_y;
     bool blocked = tx < x0 || tx > x0 + w || ty < y0 || ty > y0 + h;
-    if (m->relay && overlap >= RELAY_MIN_MS && (blocked || overlap >= m->relay_hold)) {
+    if (m->relay && overlap >= m->relay_min && (blocked || overlap >= m->relay_hold)) {
         t->down = false;
         m->look_slot = m->look_slot == 1 ? 2 : 1;
         t = &m->touch[m->look_slot];
@@ -302,10 +306,10 @@ static void step_look(mapper_t *m, const profile_t *p, int32_t dx, int32_t dy, u
                 m->look_lifting = true;
                 m->look_lift_ms = now;
             }
-        } else if (!m->relay && now - m->relay_ms >= RELAY_MIN_MS) {
+        } else if (!m->relay && now - m->relay_ms >= m->relay_min) {
             // 甩得越快越早開始，最多提前 40%
-            float gx = clampf(fmaxf(fabsf(m->look_vx), fabsf(m->look_fx)) * RELAY_MS * 1.2f, w * RELAY_MARGIN, w * .4f);
-            float gy = clampf(fmaxf(fabsf(m->look_vy), fabsf(m->look_fy)) * RELAY_MS * 1.2f, h * RELAY_MARGIN, h * .4f);
+            float gx = clampf(fmaxf(fabsf(m->look_vx), fabsf(m->look_fx)) * m->relay_long * 1.2f, w * RELAY_MARGIN, w * .4f);
+            float gy = clampf(fmaxf(fabsf(m->look_vy), fabsf(m->look_fy)) * m->relay_long * 1.2f, h * RELAY_MARGIN, h * .4f);
             if (nx != cx || ny != cy || (m->look_vx > 0 && cx > x0 + w - gx) || (m->look_vx < 0 && cx < x0 + gx) ||
                 (m->look_vy > 0 && cy > y0 + h - gy) || (m->look_vy < 0 && cy < y0 + gy)) {
                 float sx, sy;
@@ -313,7 +317,7 @@ static void step_look(mapper_t *m, const profile_t *p, int32_t dx, int32_t dy, u
                 m->touch[m->look_slot == 1 ? 2 : 1] = (touch_t){true, clampf(sx / p->screen_w, 0, 1), clampf(sy / p->screen_h, 0, 1)};
                 m->relay = true;
                 m->relay_ms = now;
-                m->relay_hold = random_ms(m, RELAY_SHORT_MS, RELAY_MS);
+                m->relay_hold = random_ms(m, m->relay_short, m->relay_long);
             }
         }
     }
@@ -342,7 +346,8 @@ static void step_menu(mapper_t *m, const profile_t *p, int i, int32_t dx, int32_
 
 static int alloc_slot(const mapper_t *m, const profile_t *p)
 {
-    for (int s = FIRST_TAP_SLOT + (p->look_mode == LOOK_RELAY); s < MAPPER_SLOTS; s++) {
+    const int limit = m->slot_limit && m->slot_limit < MAPPER_SLOTS ? m->slot_limit : MAPPER_SLOTS;
+    for (int s = FIRST_TAP_SLOT + (p->look_mode == LOOK_RELAY); s < limit; s++) {
         bool used = m->touch[s].down;
         for (int i = 0; i < PROFILE_MAX_NODES && !used; i++) used = m->node[i].slot == s;
         if (!used) return s;
@@ -558,7 +563,11 @@ void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint
             reset_look(m);
         }
     }
-    if (m->cursor_active) {
+    if (m->cursor_active && m->cursor_system) {
+        m->mouse_dx = dx;
+        m->mouse_dy = dy;
+        m->mouse_buttons = !m->cursor_gap && left && !m->suppress_left ? 1 : 0;
+    } else if (m->cursor_active) {
         m->cursor_x = clampf(m->cursor_x + dx / (float)p->screen_w, 0, 1);
         m->cursor_y = clampf(m->cursor_y + dy / (float)p->screen_h, 0, 1);
         touch_t *t = &m->touch[1];

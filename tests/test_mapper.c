@@ -298,6 +298,17 @@ int main(void)
     assert(M.cursor_active && near(M.cursor_x, .2f) && near(M.cursor_y, .9f));   // 出現位置可調
     P.cursor_x = P.cursor_y = F(.5); P.look_mode = LOOK_SINGLE;
 
+    // iOS 系統指標：游標期間不出觸點，位移和左鍵交給呼叫端當滑鼠送
+    reset(); M.cursor_system = true; M.cursor_enabled = true;
+    S.keys[1] = 0x35; step(1); S.keys[1] = 0; step(6); assert(M.cursor_active);
+    S.x += 7; S.y -= 3; step(1); assert(M.mouse_dx == 7 && M.mouse_dy == -3 && !downs());
+    step(1); assert(M.mouse_dx == 0 && M.mouse_dy == 0);
+    S.buttons = 1; step(1); assert(M.mouse_buttons == 1 && !downs());
+    S.buttons = 0; step(1); assert(M.mouse_buttons == 0);
+    S.keys[1] = 0x35; step(1); S.keys[1] = 0; S.buttons = 1; step(6);       // 收起游標：左鍵回到鍵位，不再送滑鼠
+    assert(!M.cursor_active && M.mouse_buttons == 0);
+    S.buttons = 0; step(2); reset(); M.cursor_system = false;
+
     // 多功能鍵：短按 = 點擊；長按後鼠標拖動同一根手指（不超過半徑），視角暫停，放開時抬起
     P.nodes[5] = (profile_node_t){NODE_MENU, 0x15, F(.6), F(.5), F(.1), 512, 0, 0, 0, 0};   // 半徑 = 10% 螢幕高 = 108 px，靈敏度 2
     P.node_count = 6; reset();
@@ -400,6 +411,27 @@ int main(void)
         P.joy_range_w = 0; S.keys[0] = 0x1A; step(1); assert(M.joy_cx == F(.18) / 65535.0f);   // 關閉：固定位置
         S.keys[0] = 0; step(100);
         P.joy_range_x = P.joy_range_y = P.joy_range_h = 0;
+    }
+
+    // iOS 模式（slot_limit = 7）：同時按 6 個按鍵，最多只用到第 7 槽（索引 6），第 8 槽永遠不按下
+    {
+        profile_t keep = P;
+        P.node_count = 6;
+        for (int k = 0; k < 6; k++) P.nodes[k] = (profile_node_t){NODE_HOLD, 0x1E + k, F(.1f + k * .12f), F(.5), 0, 0, 0, 0, 0, 0};
+        reset(); M.slot_limit = 7;
+        for (int k = 0; k < 6; k++) S.keys[k] = 0x1E + k;
+        step(5);
+        assert(!M.touch[MAPPER_SLOTS - 1].down);
+        int n = 0; for (int i = 0; i < 7; i++) n += M.touch[i].down;
+        assert(n == 7 - 2 - (P.look_mode == LOOK_RELAY));      // 第 2 槽起（接力時第 3 槽起）到第 6 槽
+        memset(S.keys, 0, sizeof S.keys); step(2);
+        reset();                                                // 預設 8 槽：6 個按鍵都按得下去
+        for (int k = 0; k < 6; k++) S.keys[k] = 0x1E + k;
+        step(5);
+        n = 0; for (int i = 0; i < MAPPER_SLOTS; i++) n += M.touch[i].down;
+        assert(n == (P.look_mode == LOOK_RELAY ? 5 : 6));
+        memset(S.keys, 0, sizeof S.keys); step(2);
+        P = keep;
     }
 
     // S3-A 重啟：不能產生跳動

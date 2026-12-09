@@ -89,6 +89,17 @@ final class SlideToConfirm extends Liquid.Animated {
 
     boolean done() { return state == 2; }
 
+    /** 建立時外面的工作已經在跑（畫面重建）：直接停在「執行中」，不再執行 confirm。 */
+    SlideToConfirm busy() {
+        state = 1;
+        locked = arrived = greeted = nudged = true;
+        collapse.x = 1;
+        describe();
+        return this;
+    }
+
+    boolean busyNow() { return state == 1; }
+
     private void describe() { setContentDescription(state == 2 ? doneLabel + "，點兩下停止" : state == 1 ? pendingLabel : label); }
 
     @Override protected void onMeasure(int w, int hs) { setMeasuredDimension(MeasureSpec.getSize(w), Math.round(h + 2 * my)); }

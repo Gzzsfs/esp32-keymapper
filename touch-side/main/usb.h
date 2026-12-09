@@ -1,10 +1,15 @@
-// USB 複合裝置：介面 0 觸控屏、介面 1 鼠標+鍵盤、介面 2 給 APP 用的數據通道
+// USB 複合裝置。Android 模式：介面 0 觸控屏、介面 1 鼠標+鍵盤、介面 2 給 APP 用的數據通道。
+// iOS 模式：只有介面 0「相對滑鼠 + 觸控板」（手機要打開輔助使用的縮放），見 usb.c。
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
 #include "mapper.h"
 
-void usb_init(void);
+void usb_init(bool ios);                    // 開機時決定一次，換模式要重新開機
+bool usb_ios(void);
+void usb_disconnect(void);                  // 重新開機前先讓手機知道板子拔掉了
+void usb_pad_dump(void);
+void usb_set_dummy(float x, float y);       // iOS 墊底手指位置（手機直放座標 0..1）                    // iOS 診斷：印出手指按放紀錄（#PAD 行）
 // 送出目前觸點（座標已轉成手機直屏方向）。沒有變化時不送；USB 忙時回傳 false，下次再試。
 bool usb_send_touch(const touch_t panel[MAPPER_SLOTS], uint32_t now_ms, uint8_t min_ms);
 bool usb_send_mouse(uint8_t buttons, int32_t dx, int32_t dy, int32_t wheel);

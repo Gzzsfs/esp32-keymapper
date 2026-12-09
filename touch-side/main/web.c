@@ -13,13 +13,16 @@
 #include "esp_event.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
+#include "esp_attr.h"
 #include "esp_mac.h"
+#include "esp_system.h"
 #include "esp_netif.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "nvs.h"
 #include "applink.h"
 #include "profile.h"
+#include "usb.h"
 
 #define DEFAULT_PASS "chylab123"
 #define TX_POWER     34          // 單位 0.25 dBm = 8.5 dBm：同一個房間夠用，少耗手機的電、少發熱
@@ -34,12 +37,13 @@ extern const char html_start[] asm("_binary_CHY_html_start");
 extern const char html_end[] asm("_binary_CHY_html_end");
 extern const char js_start[] asm("_binary_profile_js_start");
 extern const char js_end[] asm("_binary_profile_js_end");
-extern const char wall_start[] asm("_binary_wallpaper_jpg_start");
-extern const char wall_end[] asm("_binary_wallpaper_jpg_end");
 
 static char ssid[16], pass[64];
 static volatile uint32_t last_use_ms;      // 最後一次有人用網頁（或連上熱點）
-static volatile bool want_off, want_config;
+static volatile bool want_off, want_config, want_restart, want_on;
+// 網頁切換輸出模式要重新開機；開機後熱點預設是關的，用這個記號讓熱點自動打開，網頁重新連上就能繼續
+#define RESUME_MAGIC 0x57494649u
+static RTC_NOINIT_ATTR uint32_t wifi_resume;
 static bool wifi_on;
 
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
@@ -72,13 +76,6 @@ static esp_err_t send_text(httpd_req_t *r, const char *type, const char *start, 
 static esp_err_t get_html(httpd_req_t *r) { used(); return send_text(r, "text/html; charset=utf-8", html_start, html_end); }
 static esp_err_t get_js(httpd_req_t *r) { return send_text(r, "application/javascript; charset=utf-8", js_start, js_end); }
 
-// 背景圖和 APP 同一張；換圖後重新編譯 S3-B。瀏覽器快取一天
-static esp_err_t get_wall(httpd_req_t *r)
-{
-    httpd_resp_set_type(r, "image/jpeg");
-    httpd_resp_set_hdr(r, "Cache-Control", "max-age=86400");
-    return httpd_resp_send(r, wall_start, wall_end - wall_start);
-}
 
 static esp_err_t send_json(httpd_req_t *r, const char *s)
 {
@@ -177,11 +174,13 @@ static esp_err_t get_poll(httpd_req_t *r)
 
 static esp_err_t get_info(httpd_req_t *r)
 {
-    char out[192];
+    char out[224];
     uint32_t d[6];
+    uint16_t gx, gy;
     app_diag(d);
-    snprintf(out, sizeof out, "{\"ssid\":\"%s\",\"format\":%d,\"drops\":%lu,\"aboots\":%lu,\"appgaps\":%lu,\"longest\":%lu,\"crc\":%lu,\"aerr\":%lu,\"up\":%lu}",
-             ssid, PROFILE_VERSION, (unsigned long)d[0], (unsigned long)d[1], (unsigned long)d[2], (unsigned long)d[3], (unsigned long)d[4], (unsigned long)d[5],
+    app_get_dummy(&gx, &gy);
+    snprintf(out, sizeof out, "{\"ssid\":\"%s\",\"ios\":%d,\"dummy\":[%.4f,%.4f],\"format\":%d,\"drops\":%lu,\"aboots\":%lu,\"appgaps\":%lu,\"longest\":%lu,\"crc\":%lu,\"aerr\":%lu,\"up\":%lu}",
+             ssid, usb_ios(), gx / 65535.f, gy / 65535.f, PROFILE_VERSION, (unsigned long)d[0], (unsigned long)d[1], (unsigned long)d[2], (unsigned long)d[3], (unsigned long)d[4], (unsigned long)d[5],
              (unsigned long)(now_ms() / 1000));
     return send_json(r, out);
 }
@@ -219,6 +218,31 @@ static esp_err_t post_wifi(httpd_req_t *r)
             ESP_LOGI(TAG, "Wi-Fi 密碼已更改");
         }
     }
+    return send_json(r, ok ? "{\"ok\":1}" : "{\"ok\":0}");
+}
+
+// 輸出模式：內容 "0" = Android、"1" = iOS。存好後回覆，稍後在 wifi_task 重新開機
+static esp_err_t post_output(httpd_req_t *r)
+{
+    uint8_t buf[4];
+    int n = read_body(r, buf, sizeof buf);
+    bool ok = n == 1 && (buf[0] == '0' || buf[0] == '1');
+    if (ok && (buf[0] == '1') != usb_ios()) {
+        ok = app_set_ios(buf[0] == '1');
+        if (ok) want_restart = true;
+    }
+    return send_json(r, ok ? "{\"ok\":1}" : "{\"ok\":0}");
+}
+
+// 墊底手指位置：「x,y」，遊戲畫面比例 0..1
+static esp_err_t post_dummy(httpd_req_t *r)
+{
+    char buf[32];
+    int n = read_body(r, (uint8_t *)buf, sizeof buf - 1);
+    float x, y;
+    bool ok = n > 0;
+    if (ok) { buf[n] = 0; ok = sscanf(buf, "%f,%f", &x, &y) == 2 && x >= 0 && x <= 1 && y >= 0 && y <= 1; }
+    if (ok) ok = app_set_dummy((uint16_t)(x * 65535 + .5f), (uint16_t)(y * 65535 + .5f));
     return send_json(r, ok ? "{\"ok\":1}" : "{\"ok\":0}");
 }
 
@@ -286,8 +310,17 @@ static void wifi_task(void *arg)
         vTaskDelay(pdMS_TO_TICKS(20));
         low = gpio_get_level(BOOT_GPIO) == 0 ? low + 1 : 0;
         if (low == 2) wifi_set(!wifi_on);                  // 按住 40ms 才算一次，避免彈跳；放開前不會再觸發
+        if (want_on) { want_on = false; wifi_set(true); }
         if (want_off) { want_off = false; vTaskDelay(pdMS_TO_TICKS(300)); wifi_set(false); }   // 先讓回覆送出去
         if (want_config) { want_config = false; vTaskDelay(pdMS_TO_TICKS(300)); apply_wifi(); }
+        if (want_restart) {
+            ESP_LOGI(TAG, "換輸出模式，重新開機（熱點會自動打開）");
+            vTaskDelay(pdMS_TO_TICKS(500));         // 先讓回覆送出去
+            wifi_resume = RESUME_MAGIC;
+            usb_disconnect();
+            vTaskDelay(pdMS_TO_TICKS(300));
+            esp_restart();
+        }
         if (wifi_on && (int32_t)(now_ms() - last_use_ms) > IDLE_OFF_MS) { ESP_LOGI(TAG, "5 分鐘沒人用網頁"); wifi_set(false); }
     }
 }
@@ -313,7 +346,7 @@ static bool net_init(void)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.core_id = 0;
     cfg.stack_size = 6144;
-    cfg.max_uri_handlers = 12;
+    cfg.max_uri_handlers = 12;              // 目前用 10 個
     cfg.max_open_sockets = 5;
     cfg.lru_purge_enable = true;
     httpd_handle_t srv;
@@ -321,13 +354,14 @@ static bool net_init(void)
     const httpd_uri_t uris[] = {
         {.uri = "/CHY.html", .method = HTTP_GET, .handler = get_html},
         {.uri = "/profile.js", .method = HTTP_GET, .handler = get_js},
-        {.uri = "/wallpaper.jpg", .method = HTTP_GET, .handler = get_wall},
         {.uri = "/api/profile", .method = HTTP_GET, .handler = get_profile},
         {.uri = "/api/profile", .method = HTTP_POST, .handler = post_profile},
         {.uri = "/api/poll", .method = HTTP_GET, .handler = get_poll},
         {.uri = "/api/info", .method = HTTP_GET, .handler = get_info},
         {.uri = "/api/wifi", .method = HTTP_POST, .handler = post_wifi},
         {.uri = "/api/wifi/off", .method = HTTP_POST, .handler = post_off},
+        {.uri = "/api/output", .method = HTTP_POST, .handler = post_output},
+        {.uri = "/api/dummy", .method = HTTP_POST, .handler = post_dummy},
     };
     for (size_t i = 0; i < sizeof uris / sizeof uris[0]; i++) httpd_register_uri_handler(srv, &uris[i]);
     httpd_register_err_handler(srv, HTTPD_404_NOT_FOUND, not_found);
@@ -353,6 +387,9 @@ void web_start(void)
     gpio_config(&boot);
     led_init();
     led(false);
+    const bool resume = wifi_resume == RESUME_MAGIC && esp_reset_reason() == ESP_RST_SW;
+    wifi_resume = 0;
     xTaskCreatePinnedToCore(wifi_task, "wifi_btn", 6144, NULL, 3, NULL, 0);   // Wi-Fi 和網頁伺服器在這裡第一次初始化
+    if (resume) want_on = true;
     ESP_LOGI(TAG, "按 BOOT 打開 Wi-Fi 熱點 %s 調整鍵位", ssid);
 }

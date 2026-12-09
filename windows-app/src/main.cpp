@@ -252,6 +252,7 @@ static bool init_gpu()
     D3D11_RASTERIZER_DESC rd = {};
     rd.FillMode = D3D11_FILL_SOLID;
     rd.CullMode = D3D11_CULL_NONE;
+    rd.ScissorEnable = TRUE;                     // 每片玻璃各自裁掉標題列以上
     dev->CreateRasterizerState(&rd, &raster);
     return true;
 }
@@ -289,6 +290,8 @@ static void draw_lenses()
             c.fc[i] = ((L.frostCenter >> (16 - 8 * i)) & 255) / 255.f;
             c.fe[i] = ((L.frostEdge >> (16 - 8 * i)) & 255) / 255.f;
         }
+        D3D11_RECT clip = {0, (LONG)L.clipTop, W, H};
+        ctx->RSSetScissorRects(1, &clip);
         ctx->UpdateSubresource(cb, 0, nullptr, &c, 0, 0);
         ctx->Draw(4, 0);
     }
@@ -304,8 +307,10 @@ static void fallback_lenses()
         float hx = L.hx * L.stretchX, hy = L.hy * L.stretchY;
         D2D1_ROUNDED_RECT rr = D2D1::RoundedRect(D2D1::RectF(L.cx - hx, L.cy - hy, L.cx + hx, L.cy + hy), L.radius, L.radius);
         uint32_t c = L.frostCenter;
+        dc->PushAxisAlignedClip(D2D1::RectF(0, L.clipTop, (float)W, (float)H), D2D1_ANTIALIAS_MODE_ALIASED);
         dc->FillRoundedRectangle(rr, g.brush((c & 0xFFFFFF) | (uint32_t)(255 * fmaxf(.25f, sat(L.frost))) << 24));
         dc->DrawRoundedRectangle(rr, g.brush(0x99FFFFFF), dp);
+        dc->PopAxisAlignedClip();
     }
 }
 
@@ -346,12 +351,35 @@ static void save_settings()
 static const uint32_t BLUE = 0xFF0A84FF, ORANGE = 0xFFFF9F0A, GREEN = 0xFF30D158, INDIGO = 0xFF5E5CE6, GRAY = 0xFF8E8E93;
 
 static Slide *slide;
-static Widget *port_tabs, *scale_slider, *block_switch;
-static std::vector<Widget *> widgets;
+static Widget *port_tabs, *scale_slider, *block_switch, *mode_tabs;
+// 手機系統：按下後到板子回報新模式前顯示「切換中」；10 秒還沒變就放棄（板子沒收到或存檔失敗）
+static const std::vector<std::wstring> MODE_NAMES = {L"Android", L"iPhone"};
+static int mode_pending = -1;
+static DWORD mode_pending_at;
+static bool mode_failed;
+static std::vector<Widget *> pages[2], bar_widgets;   // 每一頁的控件（內容座標）；標題列上的（視窗座標）
+static int page;                                        // 0 控制、1 燒錄
+static Spring page_pos;                                 // 換頁動畫，跟著 page 走
+static Widget *page_tabs;
+static bool active_bar;                                 // 按住的控件在標題列上
+static bool win_active = true, mouse_tracking;
+struct CapButton { D2D1_RECT_F r{}; Spring hover, press; bool hot = false, down = false; };
+static CapButton caps[2];                               // 標題列右邊：0 縮小、1 關閉
+// 燒錄頁
+static bool fboard_b = true;
+static int fmode = flash::AUTO;
+static Widget *fboard_tabs, *fport_tabs, *fmode_tabs, *fprogress, *fhelp;
+static Slide *fslide;
+static std::vector<PortInfo> fports;
+static std::vector<std::wstring> fport_names;
+static std::wstring fport_choice;                       // 空 = 自動
+static flash::State fs;
+static int fs_last = flash::IDLE;
+static DWORD flist_tried;
 static std::vector<std::wstring> port_names;    // 分段選擇裡的串口（第 0 個是「自動」）
 static BoardStatus st;
-static Spring scroll;
-static float scroll_target, content_h;
+static Spring scrolls[2];
+static float scroll_targets[2], content_hs[2];
 static Widget *active;
 static bool dark;
 static POINT saved_cursor;
@@ -382,6 +410,16 @@ static void refresh_ports()
         if (it == port_names.end()) { if (port_names.size() >= 4) port_names.pop_back(); port_names.push_back(cfg_port); sel = (int)port_names.size() - 1; }
         else sel = (int)(it - port_names.begin());
     }
+    fports = all;
+    fport_names = {L"自動"};
+    for (auto &p : all) if (p.rom && fport_names.size() < 4) fport_names.push_back(p.name);
+    for (auto &p : all) if (p.likely && !p.rom && fport_names.size() < 4) fport_names.push_back(p.name);
+    for (auto &p : all) if (!p.likely && fport_names.size() < 4) fport_names.push_back(p.name);
+    auto fit = std::find(fport_names.begin(), fport_names.end(), fport_choice);
+    if (fit == fport_names.end()) fport_choice.clear();
+    int fsel = fport_choice.empty() ? 0 : (int)(fit - fport_names.begin());
+    if (fport_tabs) tabs_set(fport_tabs, fport_names, fsel);
+    else fport_tabs = make_tabs(fport_names, fsel, [](int k) { fport_choice = k ? fport_names[k] : L""; flash::reset(); });
     if (port_tabs) tabs_set(port_tabs, port_names, sel);
     else port_tabs = make_tabs(port_names, sel, [](int k) {
         cfg_port = k == 0 ? L"" : port_names[k];
@@ -427,7 +465,15 @@ static void build_widgets()
     refresh_ports();
     scale_slider = make_slider(100, scale_step(cfg_scale), [](int k) { cfg_scale = step_scale(k); io::set_scale(cfg_scale); }, [] { save_settings(); });
     block_switch = make_switch(cfg_block, [](bool v) { cfg_block = v; io::set_block_system(v); save_settings(); });
-    widgets = {slide, port_tabs, scale_slider, block_switch};
+    mode_tabs = make_tabs(MODE_NAMES, 0, [](int k) {
+        if (!st.board || st.ios < 0) return;
+        if (k == (mode_pending >= 0 ? mode_pending : st.ios)) return;
+        mode_pending = k;
+        mode_pending_at = GetTickCount();
+        mode_failed = false;
+        io::request_mode(k == 1);               // 計時器 1 每 0.5 秒重畫，逾時會在畫面上恢復
+    });
+    pages[0] = {slide, port_tabs, mode_tabs, scale_slider, block_switch};
 }
 
 // 卡片：圓角 26，裡面的列之間畫分隔線（從文字開始）
@@ -492,7 +538,8 @@ static float paint_scene(bool draw)
     std::wstring title, detail;
     uint32_t dot;
     int seg[3] = {capturing ? 1 : 0, st.board || st.open ? 1 : 2, st.board ? (st.phone ? 1 : 2) : 0};
-    if (!st.open) { title = L"找不到板子"; detail = L"用 USB 線把板子的 COM 口接到電腦"; dot = g.pal.warn; }
+    if (fs.state == flash::RUNNING) { title = L"正在燒錄"; detail = L"燒錄頁正在用串口，燒完會自動連回"; dot = BLUE; }
+    else if (!st.open) { title = L"找不到板子"; detail = L"用 USB 線把板子的 COM 口接到電腦"; dot = g.pal.warn; }
     else if (!st.board) { title = L"板子沒有回應"; detail = st.port + L" 開著，但沒收到板子的狀態。板子可能是舊版韌體"; dot = g.pal.warn; }
     else if (!st.phone) { title = L"手機沒接上"; detail = L"板子已連線（" + st.port + L"），把板子的 USB 口接到手機"; dot = g.pal.warn; }
     else if (capturing) {
@@ -502,7 +549,8 @@ static float paint_scene(bool draw)
         dot = g.pal.good;
     } else {
         title = L"準備就緒";
-        detail = st.port + (st.app ? L" · 手機上的懸浮球已開" : L" · 手機上的懸浮球沒開，遊戲游標不會顯示");
+        detail = st.port + (st.ios == 1 ? std::wstring(L" · iPhone 模式（游標用 AssistiveTouch 指標）")
+                            : st.app ? L" · 手機上的懸浮球已開" : L" · 手機上的懸浮球沒開，遊戲游標不會顯示");
         dot = g.pal.good;
     }
     float card_t = y, card_b = y + 158 * dp;
@@ -516,7 +564,7 @@ static float paint_scene(bool draw)
     y = card_b;
 
     // ---------------- 滑動確認
-    slide->enabled = st.open;
+    slide->enabled = st.open && fs.state != flash::RUNNING;
     if (!st.open && !slide->done()) slide->set_labels(L"先接上板子", L"正在接管", L"接管中");
     else slide->set_labels(L"滑動開始接管", L"正在接管", L"接管中");
     y += 14 * dp;
@@ -532,9 +580,20 @@ static float paint_scene(bool draw)
     y += 44 * dp;
     float t = y, rowh = 52 * dp;
     float tw = port_tabs->width(g), th = port_tabs->height(g, tw), m = 8 * dp;
-    float row1 = t + rowh / 2, row2 = t + rowh * 1.5f;
-    if (draw) g.fill_round(l, t, r, t + rowh * 2, 26 * dp, g.pal.card);
+    float row1 = t + rowh / 2, row2 = t + rowh * 1.5f, row3 = t + rowh * 2.5f;
+    if (draw) g.fill_round(l, t, r, t + rowh * 3, 26 * dp, g.pal.card);
     port_tabs->r = D2D1::RectF(r - 16 * dp + m - tw, row1 - th / 2, r - 16 * dp + m, row1 + th / 2);
+    // 手機系統：板子回報了模式才能切換
+    if (mode_pending >= 0 && st.board && st.ios == mode_pending) mode_pending = -1;
+    if (mode_pending >= 0 && GetTickCount() - mode_pending_at > 10000) { mode_pending = -1; mode_failed = true; }
+    bool mode_known = st.board && st.ios >= 0;
+    tabs_set(mode_tabs, MODE_NAMES, mode_pending >= 0 ? mode_pending : st.ios == 1);
+    float mw = mode_tabs->width(g), mh = mode_tabs->height(g, mw);
+    mode_tabs->r = mode_known || mode_pending >= 0 ? D2D1::RectF(r - 16 * dp + m - mw, row3 - mh / 2, r - 16 * dp + m, row3 + mh / 2)
+                                                   : D2D1::RectF(-100, -100, -100, -100);
+    std::wstring mode_sub = mode_pending >= 0 ? L"切換中，板子正在重新開機…"
+                          : mode_failed ? L"板子沒有切換，請再試一次"
+                          : st.ios == 1 ? L"iPhone 要先打開「縮放」" : L"";
     if (draw) {
         row_icon(l, row1, IC_CHIP, BLUE);
         g.text(L"板子", l + 58 * dp, row1, 16, g.pal.text);
@@ -543,10 +602,20 @@ static float paint_scene(bool draw)
         row_icon(l, row2, IC_WAVE, GREEN);
         g.text(L"回報率", l + 58 * dp, row2, 16, g.pal.text);
         g.text(capturing ? fmt(L"滑鼠 %d Hz · %d 幀/秒", mouse_hz, frames) : std::wstring(L"接管時顯示"), r - 16 * dp, row2, 15, g.pal.sub, 400, RIGHT);
+        separator(l, r, t + rowh * 2);
+        row_icon(l, row3, IC_PHONE, ORANGE);
+        if (mode_sub.empty()) g.text(L"手機系統", l + 58 * dp, row3, 16, g.pal.text);
+        else {
+            g.text(L"手機系統", l + 58 * dp, row3 - 9 * dp, 16, g.pal.text);
+            g.text(mode_sub, l + 58 * dp, row3 + 11 * dp, 13, mode_failed && mode_pending < 0 ? g.pal.warn : g.pal.sub);
+        }
+        if (mode_known || mode_pending >= 0) mode_tabs->paint(g);
+        else g.text(st.board ? L"板子韌體太舊" : L"接上板子後可切換", r - 16 * dp, row3, 15, g.pal.sub, 400, RIGHT);
     }
-    y = t + rowh * 2 + 8 * dp;
+    y = t + rowh * 3 + 8 * dp;
     std::wstring foot = st.open ? L"目前用 " + st.port + L"。自動會試每個 CH34x 和 ESP32 的串口，找到會回報狀態的板子。"
                                 : L"自動會試每個 CH34x 和 ESP32 的串口，找到會回報狀態的板子。找不到時可以直接選串口。";
+    foot += L"\n手機系統要和接的手機一致，換了之後板子會重新開機（約 2 秒），鍵位會保留。iPhone／iPad 要先在「設定 → 輔助使用 → 縮放」打開縮放，墊底位置在板子的網頁上調。";
     y += g.para(foot, l + 20 * dp, y, r - l - 40 * dp, 13, g.pal.sub, draw);
 
     // ---------------- 接管
@@ -584,6 +653,380 @@ static float paint_scene(bool draw)
     return y + 24 * dp;
 }
 
+
+// ================================================================ 標題列（自己畫，不用 Windows 的）
+
+static float bar_h() { return 52 * dp; }
+static float page_ox(int p) { return roundf((p - page_pos.x) * W); }
+static uint32_t alpha(uint32_t c, float a) { return (c & 0xFFFFFF) | (uint32_t)lroundf(((c >> 24) & 255) * sat(a)) << 24; }
+
+static int cap_at(float x, float y)
+{
+    for (int i = 0; i < 2; i++)
+        if (x >= caps[i].r.left && x <= caps[i].r.right && y >= caps[i].r.top && y <= caps[i].r.bottom) return i;
+    return -1;
+}
+
+static void paint_bar()
+{
+    float bh = bar_h(), cy = bh / 2;
+    g.fill_round(0, 0, (float)W, bh, 0, g.pal.bg);
+    // 內容捲上來時才出現的細線（和 iOS 的導覽列一樣）
+    float a = lerpf(sat(scrolls[0].x / (12 * dp)), sat(scrolls[1].x / (12 * dp)), sat(page_pos.x));
+    if (a > .01f) g.line(0, bh - .5f, (float)W, bh - .5f, fmaxf(1, dp / 3), alpha(g.pal.line, a));
+    uint32_t ink = win_active ? g.pal.text : g.pal.sub;
+    g.text(L"CHY 鍵鼠映射", 18 * dp, cy, 14, ink, 600);
+    float tw = page_tabs->width(g), th = page_tabs->height(g, tw);
+    page_tabs->r = D2D1::RectF(roundf((W - tw) / 2), cy - th / 2, roundf((W - tw) / 2) + tw, cy + th / 2);
+    page_tabs->paint(g);
+    float rad = 14 * dp;
+    for (int i = 0; i < 2; i++) {                // 0 縮小、1 關閉：平常只有記號，指上去才浮出圓底
+        float cx = W - 14 * dp - rad - (1 - i) * (2 * rad + 6 * dp);
+        caps[i].r = D2D1::RectF(cx - rad, cy - rad, cx + rad, cy + rad);
+        float hv = sat(caps[i].hover.x), pr = sat(caps[i].press.x);
+        uint32_t base = i == 1 ? 0xFFFF453A : g.pal.track;
+        if (hv > .01f) g.fill_circle(cx, cy, rad * (1 - .1f * pr), alpha(i == 1 ? mix_argb(base, 0xFFD70015, pr) : mix_argb(base, g.pal.rowPress, pr), hv));
+        g.icon(i ? IC_CLOSE : IC_MINUS, cx, cy, 20 * dp, i == 1 ? mix_argb(ink, 0xFFFFFFFF, hv) : ink);
+    }
+}
+
+static void go_page(int k)
+{
+    page = k;
+    tabs_set(page_tabs, {L"控制", L"燒錄"}, k);
+    flash::Firmware fw;
+    if (k == 1 && !flash::firmware(true, &fw) && !flash::loading()) { flist_tried = GetTickCount(); flash::load_list(hwnd, false); }
+}
+
+// ================================================================ 燒錄頁
+
+// 要燒哪個串口。自動：下載模式的 USB 口 → 回報狀態的 S3-B → 唯一一個 CH34x／ESP32 串口
+static bool flash_target(std::wstring *port, bool *rom, std::wstring *title, std::wstring *why)
+{
+    *rom = false;
+    if (!fport_choice.empty()) {
+        *port = fport_choice;
+        for (auto &p : fports) if (p.name == fport_choice) *rom = p.rom;
+        return true;
+    }
+    for (auto &p : fports) if (p.rom) { *port = p.name; *rom = true; return true; }
+    if (fboard_b && st.board && !st.port.empty()) { *port = st.port; return true; }
+    std::vector<std::wstring> c;
+    for (auto &p : fports) if (p.likely && !(st.board && p.name == st.port)) c.push_back(p.name);
+    if (c.size() == 1) { *port = c[0]; return true; }
+    if (c.empty()) {
+        *title = L"找不到板子";
+        *why = !fboard_b && st.board ? L"現在只接著 S3-B（" + st.port + L"）。用 USB 線把 S3-A 的 COM 口接到電腦"
+             : fboard_b ? L"用 USB 線把 S3-B 的 COM 口接到電腦" : L"用 USB 線把 S3-A 的 COM 口接到電腦";
+    } else {
+        *title = L"有好幾個串口";
+        *why = L"在下面的「串口」選要燒的那一個";
+    }
+    return false;
+}
+
+static std::wstring size_text(int n) { return n >= 1 << 20 ? fmt(L"%.1f MB", n / 1048576.0) : fmt(L"%d KB", n / 1024); }
+
+// 進度卡：六個步驟的節點、總進度條、目前在做什麼。沒在燒錄時收起來
+struct FlashProgress : Widget {
+    Spring show, line, bar, good, bad, pop[flash::STEPS];
+    float clock = 0, h_full = 0;
+    int last = flash::IDLE;
+    flash::State s;
+
+    float height(Gfx &g, float width) override {
+        h_full = 136 * g.dp + g.para(s.detail, 0, 0, width - 40 * g.dp, 13, 0, false) + 18 * g.dp;
+        return h_full * sat(show.x);
+    }
+    bool advance(float dt) override {
+        s = fs;
+        if (s.state == flash::RUNNING && last != flash::RUNNING) {   // 新的一次：從頭開始，不要倒退動畫
+            line = bar = good = bad = Spring();
+            for (Spring &p : pop) p = Spring();
+        }
+        last = s.state;
+        bool on = s.state != flash::IDLE, m = false;
+        m |= spring_step(show, on ? 1 : 0, 13, 1, dt);
+        m |= spring_step(line, s.state == flash::DONE ? flash::STEPS - 1 : (float)s.step, 11, 1, dt);
+        m |= spring_step(bar, flash::overall(s), 9, 1, dt);
+        m |= spring_step(good, s.state == flash::DONE ? 1 : 0, 9, 1, dt);
+        m |= spring_step(bad, s.state == flash::FAILED ? 1 : 0, 9, 1, dt);
+        for (int i = 0; i < flash::STEPS; i++)
+            m |= spring_step(pop[i], s.state == flash::DONE || (s.state != flash::IDLE && i < s.step) ? 1 : 0, 18, .5f, dt);
+        if (s.state == flash::RUNNING) { clock += dt; m = true; }
+        return m;
+    }
+    void paint(Gfx &g) override {
+        float k = sat(show.x);
+        if (k < .01f) return;
+        float d = g.dp, l = r.left, t = r.top, rr = r.right, a = k * k;
+        g.fill_round(l, t, rr, r.bottom, 26 * d, g.pal.card);
+        g.dc->PushAxisAlignedClip(D2D1::RectF(l, t + g.oy, rr, r.bottom + g.oy), D2D1_ANTIALIAS_MODE_ALIASED);
+        uint32_t tone = mix_argb(mix_argb(g.pal.fill, GREEN, good.x), 0xFFFF453A, bad.x);
+        g.text(s.title, l + 20 * d, t + 28 * d, 16, alpha(g.pal.text, a), 600);
+        g.text(fmt(L"%d%%", (int)lroundf(sat(bar.x) * 100)), rr - 20 * d, t + 28 * d, 15, alpha(g.pal.sub, a), 400, RIGHT);
+        // 節點和連線
+        float cy = t + 68 * d, x0 = l + 34 * d, step = (rr - l - 68 * d) / (flash::STEPS - 1), R = 11 * d;
+        g.line(x0, cy, x0 + step * (flash::STEPS - 1), cy, 3 * d, alpha(g.pal.track, a));
+        if (line.x > .01f) g.line(x0, cy, x0 + step * clampf(line.x, 0, flash::STEPS - 1), cy, 3 * d, alpha(tone, a));
+        for (int i = 0; i < flash::STEPS; i++) {
+            float x = x0 + step * i, p = pop[i].x;
+            bool current = s.state != flash::DONE && i == s.step, failed = current && s.state == flash::FAILED;
+            g.fill_circle(x, cy, R, alpha(g.pal.card, a));
+            if (failed) {
+                g.fill_circle(x, cy, R, alpha(0xFFFF453A, a));
+                g.text(L"!", x, cy - .5f * d, 14, alpha(0xFFFFFFFF, a), 800, CENTER);
+            } else if (p > .01f) {                          // 完成：彈出實心圓，勾畫出來
+                g.fill_circle(x, cy, R * fmaxf(0, p), alpha(tone, a));
+                if (p > .4f) g.icon(IC_CHECK, x, cy, 15 * d * fminf(1.1f, p), alpha(0xFFFFFFFF, a * sat((p - .4f) / .4f)));
+            } else if (current) {                           // 進行中：一圈往外擴的光暈
+                float ph = fmodf(clock * 1.1f, 1);
+                g.fill_circle(x, cy, R + 7 * d * ph, alpha(tone, a * .32f * (1 - ph)));
+                g.fill_circle(x, cy, R, alpha(tone, a));
+                g.fill_circle(x, cy, R - 3 * d, alpha(g.pal.card, a));
+                g.fill_circle(x, cy, 3.5f * d, alpha(tone, a));
+            } else {
+                g.fill_circle(x, cy, R, alpha(g.pal.track, a));
+                g.fill_circle(x, cy, R - 3 * d, alpha(g.pal.card, a));
+            }
+            bool lit = current || p > .5f;
+            g.text(flash::STEP_NAMES[i], x, cy + 25 * d, 12, alpha(lit ? g.pal.text : g.pal.sub, a), lit ? 600 : 400, CENTER);
+        }
+        // 總進度條；擦除時沒有進度可報，空的那段有一道光來回跑
+        float bl = l + 20 * d, br = rr - 20 * d, by = t + 116 * d, bh = 6 * d;
+        g.fill_round(bl, by, br, by + bh, bh / 2, alpha(g.pal.track, a));
+        float fill = (br - bl) * sat(bar.x);
+        if (s.indeterminate && s.state == flash::RUNNING) {
+            float free = br - bl - fill, seg = fminf(free, 70 * d), u = .5f + .5f * sinf(clock * 3);
+            if (seg > bh) g.fill_round(bl + fill + (free - seg) * u, by, bl + fill + (free - seg) * u + seg, by + bh, bh / 2, alpha(tone, a * .35f));
+        }
+        if (fill > .5f) g.fill_round(bl, by, bl + fmaxf(fill, bh), by + bh, bh / 2, alpha(tone, a));
+        g.para(s.detail, l + 20 * d, t + 132 * d, rr - l - 40 * d, 13, alpha(s.state == flash::FAILED ? g.pal.danger : g.pal.sub, a));
+        g.dc->PopAxisAlignedClip();
+    }
+};
+
+// 說明：和設定頁一樣的摺疊列，一次開一個，箭頭轉 90°、內文跟著高度淡入
+struct Help : Widget {
+    struct Item { std::wstring title, body; Spring open, press; float body_h = 0; };
+    std::vector<Item> items;
+    int opened = -1, held = -1;
+    float rowh = 50;
+
+    float height(Gfx &g, float width) override {
+        rowh = 50 * g.dp;
+        float h = 0;
+        for (Item &it : items) {
+            it.body_h = g.para(it.body, 0, 0, width - 40 * g.dp, 14, 0, false) + 16 * g.dp;
+            h += rowh + it.body_h * sat(it.open.x);
+        }
+        return h;
+    }
+    bool advance(float dt) override {
+        bool m = false;
+        for (int i = 0; i < (int)items.size(); i++) {
+            m |= spring_step(items[i].open, i == opened ? 1 : 0, 14, 1, dt);
+            m |= spring_step(items[i].press, i == held ? 1 : 0, 30, 1, dt);
+        }
+        return m;
+    }
+    int at(float y) {
+        float t = r.top;
+        for (int i = 0; i < (int)items.size(); i++) {
+            if (y >= t && y < t + rowh) return i;
+            t += rowh + items[i].body_h * sat(items[i].open.x);
+        }
+        return -1;
+    }
+    bool down(float, float y, long) override { held = at(y); return held >= 0; }
+    void move(float, float y, long) override { if (held >= 0 && at(y) != held) held = -1; }
+    void up(float, float y, long) override {
+        if (held >= 0 && at(y) == held) opened = opened == held ? -1 : held;
+        held = -1;
+    }
+    void cancel() override { held = -1; }
+    void paint(Gfx &g) override {
+        float d = g.dp, l = r.left, rr = r.right, t = r.top, R = 26 * d;
+        g.fill_round(l, r.top, rr, r.bottom, R, g.pal.card);
+        int n = (int)items.size();
+        for (int i = 0; i < n; i++) {
+            Item &it = items[i];
+            float o = sat(it.open.x), cy = t + rowh / 2;
+            if (it.press.x > .01f) g.fill_round4(l, t, rr, t + rowh, i == 0 ? R : 0, i == n - 1 && o < .01f ? R : 0, alpha(g.pal.rowPress, it.press.x));
+            g.text(it.title, l + 20 * d, cy, 16, g.pal.text);
+            D2D1_MATRIX_3X2_F old;
+            g.dc->GetTransform(&old);
+            float ax = rr - 24 * d;
+            g.dc->SetTransform(D2D1::Matrix3x2F::Rotation(90 * o, D2D1::Point2F(ax, cy + g.oy)) * old);
+            g.icon(IC_CHEVRON, ax, cy, 16 * d, g.pal.ter);
+            g.dc->SetTransform(old);
+            float body = it.body_h * o;
+            if (body > .5f) {
+                g.dc->PushAxisAlignedClip(D2D1::RectF(l, t + rowh + g.oy, rr, t + rowh + body + g.oy), D2D1_ANTIALIAS_MODE_ALIASED);
+                g.para(it.body, l + 20 * d, t + rowh - 4 * d + 6 * d * (1 - o), rr - l - 40 * d, 14, alpha(g.pal.sub, o * o));
+                g.dc->PopAxisAlignedClip();
+            }
+            t += rowh + body;
+            if (i + 1 < n) g.line(l + 20 * d, t, rr, t, fmaxf(1, d / 3), g.pal.line);
+        }
+    }
+};
+
+static void build_flash()
+{
+    fboard_tabs = make_tabs({L"S3-B", L"S3-A"}, 0, [](int k) { fboard_b = k == 0; flash::reset(); });   // 換了選項：收起上一次的結果
+    fmode_tabs = make_tabs({L"自動", L"更新", L"全量"}, 0, [](int k) { fmode = k; flash::reset(); });
+    fslide = make_slide(L"滑動開始燒錄", L"正在燒錄", L"燒錄完成", false);
+    fslide->confirm = [](Slide *s) {
+        flash::Firmware fw;
+        std::wstring port, title, why;
+        bool rom = false;
+        if (!flash::firmware(fboard_b, &fw) || !flash_target(&port, &rom, &title, &why)) { s->unlock(); return; }
+        end_capture();
+        trace("燒錄 %s 到 %ls（方式 %d）", fw.id.c_str(), port.c_str(), fmode);
+        flash::start(hwnd, fw, fboard_b, fmode, port, rom);
+    };
+    fslide->stop = [] { flash::reset(); fslide->unlock(); };
+    fprogress = new FlashProgress();
+    Help *h = new Help();
+    h->items = {
+        {L"開始使用", L"用 USB 線把板子的 COM 口（CH343 那個）接到電腦，選好板子和方式，滑到最右邊。程式會自己讓板子進入下載模式，不用按按鍵。燒錄時控制頁的連線會暫停，燒完板子重新開機，程式自動連回去。"},
+        {L"S3-B 怎麼燒", L"接 S3-B 的 COM 口就行，接手機的那條 USB 線可以不拔，燒完手機會重新連上。\n如果 COM 口沒反應：按住 BOOT 鍵，把 S3-B 的 USB 口插到電腦再放開，板子會變成「下載模式的 USB 串口」，這裡會自動找到它。"},
+        {L"S3-A 怎麼燒", L"S3-A 只能接 COM 口燒錄。它的 USB 口是給鍵盤滑鼠用的，會往外供電，不要接到電腦或手機。\n兩塊板子都接著電腦時，在「串口」選 S3-A 的那一個。選錯了也不怕：程式會先讀板上的韌體，和選的板子不同就停下來，不會改動。"},
+        {L"第一次燒錄還是更新", L"「自動」會先比對板上的分區表和韌體名稱：板上已經是這套韌體，就只寫有變動的部分，鍵位、Wi-Fi 和設定都保留；第一次燒或分區不同，就整片寫入。\n「更新」一定保留設定，板上不是這套韌體時會改用全量。「全量」整片重寫，設定會清空，換板子用途或板子壞掉時用。"},
+        {L"固件從哪裡來", L"從 chenhaoyue.top 的固件庫下載，和網頁燒錄器是同一份。下載後核對大小和 SHA-256，存在 %LOCALAPPDATA%\\CHY-keymapper，同一版不會重複下載。寫入後會再讀回校驗，不一致會告訴你。"},
+        {L"燒不進去時", L"串口打不開：關掉 Arduino、串口監視器這類占著串口的程式，或拔掉重插。\n板子沒有進入下載模式：按住 BOOT、按一下 RST、放開 BOOT，再滑一次。\n找不到 COM 口：電腦要有 CH343 的驅動（Windows 10 以上通常會自己裝）。"},
+    };
+    fhelp = h;
+    pages[1] = {fboard_tabs, fport_tabs, fmode_tabs, fslide, fprogress, fhelp};
+    page_tabs = make_tabs({L"控制", L"燒錄"}, 0, [](int k) { go_page(k); });
+    bar_widgets = {page_tabs};
+}
+
+// 燒錄執行緒回報：完成時滑塊變勾，失敗時放開
+static void flash_event()
+{
+    fs = flash::state();
+    if (fs.state == fs_last) return;
+    if (fs.state == flash::DONE) fslide->success();
+    else if (fs.state == flash::FAILED || (fs.state == flash::IDLE && fslide->done())) fslide->unlock();
+    if (fs.state != flash::RUNNING && fs_last == flash::RUNNING) refresh_ports();
+    fs_last = fs.state;
+}
+
+static float paint_flash(bool draw)
+{
+    float pad = 16 * dp, l = pad, r = W - pad, y = 12 * dp;
+    fs = flash::state();
+    bool running = fs.state == flash::RUNNING;
+    flash::Firmware fw;
+    bool have_fw = flash::firmware(fboard_b, &fw), loading = flash::loading();
+    if (!have_fw && !loading && GetTickCount() - flist_tried > 15000) {   // 讀不到：15 秒後再試
+        flist_tried = GetTickCount();
+        flash::load_list(hwnd, true);
+        loading = true;
+    }
+    std::wstring port, why_title, why;
+    bool rom = false, have_port = flash_target(&port, &rom, &why_title, &why);
+    const wchar_t *board = fboard_b ? L"S3-B" : L"S3-A";
+
+    // ---------------- 狀態
+    std::wstring title, detail;
+    uint32_t tile = BLUE;
+    Icon ic = IC_BOLT;
+    if (running) { title = std::wstring(L"正在燒錄 ") + board; detail = L"不要拔線，也不要關掉程式。控制頁的連線暫停到燒完為止。"; }
+    else if (fs.state == flash::DONE) { title = fs.title; detail = fs.detail; tile = GREEN; ic = IC_CHECK; }
+    else if (fs.state == flash::FAILED) { title = fs.title; detail = fs.detail; tile = 0xFFFF453A; ic = IC_CLOSE; }
+    else if (!have_port) { title = why_title; detail = why; tile = ORANGE; ic = IC_PLUG; }
+    else if (rom) { title = L"板子在下載模式"; detail = port + L" · 可以直接燒錄"; }
+    else {
+        title = L"可以燒錄";
+        detail = (fboard_b && st.board && port == st.port ? L"S3-B 在 " : L"會用 ") + port;
+        detail += have_fw ? L" · " + fw.version : loading ? std::wstring(L" · 正在讀取固件庫") : std::wstring(L" · 讀不到固件庫");
+    }
+    float dh = g.para(detail, l + 72 * dp, 0, r - l - 92 * dp, 13, 0, false);
+    float card_t = y, card_b = y + fmaxf(92 * dp, 50 * dp + dh + 18 * dp);
+    if (draw) {
+        g.fill_round(l, card_t, r, card_b, 26 * dp, g.pal.card);
+        g.fill_round(l + 16 * dp, card_t + 16 * dp, l + 60 * dp, card_t + 60 * dp, 12 * dp, tile);
+        g.icon(ic, l + 38 * dp, card_t + 38 * dp, 26 * dp, 0xFFFFFFFF);
+        g.text(title, l + 72 * dp, card_t + 33 * dp, 19, g.pal.text, 700);
+        g.para(detail, l + 72 * dp, card_t + 50 * dp, r - l - 92 * dp, 13, fs.state == flash::FAILED ? g.pal.danger : g.pal.sub);
+    }
+    y = card_b;
+
+    // ---------------- 固件
+    if (draw) g.text(L"固件", l + 20 * dp, y + 30 * dp, 13, g.pal.sub);
+    y += 44 * dp;
+    float t = y, rowh = 52 * dp, m = 8 * dp;
+    float rows[4] = {t + rowh / 2, t + rowh * 1.5f, t + rowh * 2.5f, t + rowh * 3.5f};
+    Widget *tabs[3] = {fboard_tabs, fport_tabs, fmode_tabs};
+    float tab_row[3] = {rows[0], rows[2], rows[3]};
+    for (int i = 0; i < 3; i++) {
+        float tw = tabs[i]->width(g), th = tabs[i]->height(g, tw);
+        tabs[i]->r = D2D1::RectF(r - 16 * dp + m - tw, tab_row[i] - th / 2, r - 16 * dp + m, tab_row[i] + th / 2);
+        tabs[i]->enabled = !running;
+    }
+    if (draw) {
+        g.fill_round(l, t, r, t + rowh * 4, 26 * dp, g.pal.card);
+        row_icon(l, rows[0], IC_CHIP, BLUE);
+        g.text(L"板子", l + 58 * dp, rows[0], 16, g.pal.text);
+        fboard_tabs->paint(g);
+        separator(l, r, t + rowh);
+        row_icon(l, rows[1], IC_CLOUD, INDIGO);
+        std::wstring name = have_fw ? fw.name.substr(0, std::min(fw.name.find(L'（'), fw.name.find(L'('))) + L" · " + size_text(fw.size) : loading ? L"正在讀取固件庫…" : flash::list_error().empty() ? L"固件庫裡沒有這塊板子的固件" : flash::list_error();
+        g.text(L"版本", l + 58 * dp, rows[1] - 9 * dp, 16, g.pal.text);
+        g.text(name, l + 58 * dp, rows[1] + 11 * dp, 13, have_fw || loading ? g.pal.sub : g.pal.warn);
+        if (have_fw) g.text(fw.version, r - 16 * dp, rows[1], 15, g.pal.sub, 400, RIGHT);
+        separator(l, r, t + rowh * 2);
+        row_icon(l, rows[2], IC_LINK, GREEN);
+        if (fport_choice.empty()) {
+            g.text(L"串口", l + 58 * dp, rows[2] - 9 * dp, 16, g.pal.text);
+            g.text(have_port ? L"自動：" + port : L"自動：沒找到", l + 58 * dp, rows[2] + 11 * dp, 13, have_port ? g.pal.sub : g.pal.warn);
+        } else g.text(L"串口", l + 58 * dp, rows[2], 16, g.pal.text);
+        fport_tabs->paint(g);
+        separator(l, r, t + rowh * 3);
+        row_icon(l, rows[3], IC_LAYERS, ORANGE);
+        g.text(L"方式", l + 58 * dp, rows[3], 16, g.pal.text);
+        fmode_tabs->paint(g);
+    }
+    y = t + rowh * 4 + 8 * dp;
+    static const wchar_t *MODE_FOOT[3] = {
+        L"自動：板上已經是這套韌體時只更新程式，鍵位和設定保留；第一次燒就整片寫入。",
+        L"更新：只寫有變動的部分，鍵位和設定保留。板上不是這套韌體時會改用全量。",
+        L"全量：整片重寫，鍵位、Wi-Fi 和設定都會清空。"};
+    std::wstring foot = std::wstring(fboard_b ? L"S3-B 接 COM 口燒錄。" : L"S3-A 只能接 COM 口燒錄，不要把它的 USB 口接到電腦。") + MODE_FOOT[fmode];
+    y += g.para(foot, l + 20 * dp, y, r - l - 40 * dp, 13, fmode == flash::FULL ? g.pal.warn : g.pal.sub, draw);
+
+    // ---------------- 滑動開始
+    fslide->enabled = running || fslide->done() || (have_fw && have_port);
+    fslide->set_labels(!have_fw ? (loading ? L"正在讀取固件" : L"讀不到固件") : !have_port ? L"先接上板子"
+                       : fmode == flash::FULL ? L"滑動全量燒錄" : L"滑動開始燒錄",
+                       L"正在燒錄", L"燒錄完成");
+    y += 22 * dp;
+    y += place(fslide, l - 16 * dp, y - 14 * dp, r - l + 32 * dp) - 28 * dp;
+    if (draw) fslide->paint(g);
+    std::wstring hint = running ? L"燒錄中，完成後板子會自己重新開機。"
+                      : fslide->done() ? L"點一下勾回到平常。"
+                      : L"滑到最右邊開始。燒錄時會暫停控制頁的連線，燒完自動連回。";
+    y += 10 * dp;
+    y += g.para(hint, l + 20 * dp, y, r - l - 40 * dp, 13, g.pal.sub, draw) + 4 * dp;
+
+    // ---------------- 進度（燒錄時展開）
+    float gap = 12 * dp * sat(((FlashProgress *)fprogress)->show.x), ph = place(fprogress, l, y + gap, r - l);
+    if (draw) fprogress->paint(g);
+    y += ph + gap;
+
+    // ---------------- 說明
+    if (draw) g.text(L"說明", l + 20 * dp, y + 30 * dp, 13, g.pal.sub);
+    y += 44 * dp;
+    y += place(fhelp, l, y, r - l);
+    if (draw) fhelp->paint(g);
+    y += 8 * dp;
+    y += g.para(L"固件和網頁燒錄器同一份，來自 chenhaoyue.top。燒錄的記錄在 %TEMP%\\keymapper-pc.log。", l + 20 * dp, y, r - l - 40 * dp, 13, g.pal.sub, draw);
+    return y + 24 * dp;
+}
+
 // ================================================================ 一幀
 
 static DWORD last_frame;
@@ -594,10 +1037,17 @@ static bool advance()
     float dt = last_frame ? fminf((now - last_frame) / 1000.f, 1 / 24.f) : 1 / 60.f;
     if (dt <= 0) dt = 1 / 240.f;
     bool moving = false;
-    for (Widget *w : widgets) moving |= w->advance(dt);
-    float max_scroll = fmaxf(0, content_h - H);
-    scroll_target = clampf(scroll_target, 0, max_scroll);
-    moving |= spring_step(scroll, scroll_target, 22, 1, dt);
+    for (Widget *w : bar_widgets) moving |= w->advance(dt);
+    for (auto &list : pages) for (Widget *w : list) moving |= w->advance(dt);
+    for (CapButton &c : caps) {
+        moving |= spring_step(c.hover, c.hot || c.down ? 1 : 0, 28, 1, dt);
+        moving |= spring_step(c.press, c.hot && c.down ? 1 : 0, 34, 1, dt);
+    }
+    moving |= spring_step(page_pos, (float)page, 16, 1, dt);
+    for (int p = 0; p < 2; p++) {
+        scroll_targets[p] = clampf(scroll_targets[p], 0, fmaxf(0, content_hs[p] - (H - bar_h())));
+        moving |= spring_step(scrolls[p], scroll_targets[p], 22, 1, dt);
+    }
     last_frame = moving ? now : 0;
     return moving;
 }
@@ -609,11 +1059,22 @@ static bool render()
     g.dp = dp;
     g.pal = Palette::make(dark);
     g.begin(dc);
-    g.oy = -roundf(scroll.x);
     dc->SetTarget(scene_bmp);
     dc->BeginDraw();
     dc->Clear(D2D1::ColorF(((g.pal.bg >> 16) & 255) / 255.f, ((g.pal.bg >> 8) & 255) / 255.f, (g.pal.bg & 255) / 255.f));
-    content_h = paint_scene(true);
+    float bh = bar_h();
+    for (int p = 0; p < 2; p++) {                // 換頁時兩頁並排滑動；看不到的那頁不畫
+        float ox = page_ox(p);
+        if (fabsf(ox) >= W) continue;
+        g.ox = ox;
+        g.oy = bh - roundf(scrolls[p].x);
+        g.clip_top = bh;
+        dc->SetTransform(D2D1::Matrix3x2F::Translation(ox, 0));
+        content_hs[p] = p ? paint_flash(true) : paint_scene(true);
+    }
+    dc->SetTransform(D2D1::Matrix3x2F::Identity());
+    g.ox = g.oy = g.clip_top = 0;
+    paint_bar();
     dc->EndDraw();
     ctx->CopyResource(back_tex, scene_tex);
     draw_lenses();
@@ -646,32 +1107,30 @@ static void apply_theme()
     dark = system_dark();
     BOOL d = dark;
     DwmSetWindowAttribute(hwnd, 20, &d, sizeof d);   // DWMWA_USE_IMMERSIVE_DARK_MODE
-    uint32_t bg = Palette::make(dark).bg;
-    COLORREF cap = RGB((bg >> 16) & 255, (bg >> 8) & 255, bg & 255);
-    DwmSetWindowAttribute(hwnd, 35, &cap, sizeof cap);   // DWMWA_CAPTION_COLOR（Windows 11）
+    int corner = 2;                                    // DWMWA_WINDOW_CORNER_PREFERENCE = 圓角（Windows 11）
+    DwmSetWindowAttribute(hwnd, 33, &corner, sizeof corner);
 }
 
 static float client_width() { return 420 * dp; }
 
-// AdjustWindowRectExForDpi 要 Windows 10 1607 以上，執行時再找，舊系統用一般版本
-static void adjust_rect(RECT *r, UINT dpi)
-{
-    typedef BOOL(WINAPI * Fn)(RECT *, DWORD, BOOL, DWORD, UINT);
-    static Fn fn = (Fn)GetProcAddress(GetModuleHandleW(L"user32.dll"), "AdjustWindowRectExForDpi");
-    if (fn) fn(r, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi);
-    else AdjustWindowRectEx(r, WS_OVERLAPPEDWINDOW, FALSE, 0);
-}
-
 // ================================================================ 視窗訊息
 
-static float content_y(LPARAM l) { return GET_Y_LPARAM(l) + roundf(scroll.x); }
-static float content_x(LPARAM l) { return (float)GET_X_LPARAM(l); }
+static float content_y(LPARAM l) { return GET_Y_LPARAM(l) - bar_h() + roundf(scrolls[page].x); }
+static float content_x(LPARAM l) { return GET_X_LPARAM(l) - page_ox(page); }
+static float px(LPARAM l) { return active_bar ? (float)GET_X_LPARAM(l) : content_x(l); }
+static float py(LPARAM l) { return active_bar ? (float)GET_Y_LPARAM(l) : content_y(l); }
 
-static Widget *hit(float x, float y)
+static Widget *hit(const std::vector<Widget *> &list, float x, float y)
 {
-    for (Widget *w : widgets)
-        if (x >= w->r.left && x <= w->r.right && y >= w->r.top && y <= w->r.bottom) return w;
+    for (Widget *w : list)
+        if (w->enabled && x >= w->r.left && x <= w->r.right && y >= w->r.top && y <= w->r.bottom) return w;
     return nullptr;
+}
+
+static void hover_caps(int k)
+{
+    for (int i = 0; i < 2; i++)
+        if (caps[i].hot != (i == k)) { caps[i].hot = i == k; kick(); }
 }
 
 static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
@@ -693,14 +1152,43 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_ERASEBKGND:
         return 1;
+    case WM_NCCALCSIZE:                          // 整個視窗都是內容：不要 Windows 的標題列和邊框（陰影和圓角由 DWM 畫）
+        if (wp) {
+            if (IsZoomed(h)) {
+                NCCALCSIZE_PARAMS *p = (NCCALCSIZE_PARAMS *)lp;
+                int f = GetSystemMetrics(SM_CYFRAME) + GetSystemMetrics(SM_CXPADDEDBORDER);
+                InflateRect(&p->rgrc[0], -f, -f);
+            }
+            return 0;
+        }
+        break;
+    case WM_NCHITTEST: {                         // 標題列空白處可以拖；上下緣可以拉高度
+        POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        ScreenToClient(h, &p);
+        float e = 6 * dp;
+        if (!IsZoomed(h) && !io::capturing()) {
+            if (p.y < e) return HTTOP;
+            if (p.y >= H - e) return HTBOTTOM;
+        }
+        if (p.y < bar_h() && !io::capturing() && cap_at((float)p.x, (float)p.y) < 0 && !hit(bar_widgets, (float)p.x, (float)p.y)) return HTCAPTION;
+        return HTCLIENT;
+    }
+    case WM_NCACTIVATE:                          // 不讓 Windows 重畫非內容區；標題字跟著變淡
+        win_active = wp != FALSE;
+        kick();
+        return DefWindowProcW(h, msg, wp, -1);
     case WM_GETMINMAXINFO: {
         MINMAXINFO *m = (MINMAXINFO *)lp;
-        RECT r = {0, 0, (LONG)client_width(), (LONG)(360 * dp)};
-        adjust_rect(&r, (UINT)(dp * 96));
-        m->ptMinTrackSize.x = m->ptMaxTrackSize.x = r.right - r.left;
-        m->ptMinTrackSize.y = r.bottom - r.top;
+        m->ptMinTrackSize.x = m->ptMaxTrackSize.x = (LONG)client_width();
+        m->ptMinTrackSize.y = (LONG)(360 * dp);
         return 0;
     }
+    case WM_CLOSE:
+        if (flash::state().state == flash::RUNNING &&
+            MessageBoxW(h, L"正在燒錄。現在關掉，板子會停在寫了一半的狀態，要重新燒錄才能用。\n\n確定要關閉嗎？", L"CHY 鍵鼠映射",
+                        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES)
+            return 0;
+        break;
     case WM_DPICHANGED: {
         dp = HIWORD(wp) / 96.f;
         RECT *r = (RECT *)lp;
@@ -716,34 +1204,62 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         break;
     case WM_LBUTTONDOWN: {
         if (io::capturing()) return 0;
-        float x = content_x(lp), y = content_y(lp);
-        Widget *w = hit(x, y);
+        float x = (float)GET_X_LPARAM(lp), y = (float)GET_Y_LPARAM(lp);
+        int c = cap_at(x, y);
+        if (c >= 0) { caps[c].down = true; SetCapture(h); kick(); return 0; }
+        active_bar = y < bar_h();
+        x = px(lp);
+        y = py(lp);
+        Widget *w = hit(active_bar ? bar_widgets : pages[page], x, y);
         if (w && w->down(x, y, GetMessageTime())) { active = w; SetCapture(h); kick(); }
         return 0;
     }
     case WM_MOUSEMOVE:
-        if (active) { active->move(content_x(lp), content_y(lp), GetMessageTime()); kick(); }
+        if (!mouse_tracking) {
+            TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, h, 0};
+            mouse_tracking = TrackMouseEvent(&t);
+        }
+        hover_caps(io::capturing() ? -1 : cap_at((float)GET_X_LPARAM(lp), (float)GET_Y_LPARAM(lp)));
+        if (active) { active->move(px(lp), py(lp), GetMessageTime()); kick(); }
+        return 0;
+    case WM_MOUSELEAVE:
+        mouse_tracking = false;
+        hover_caps(-1);
         return 0;
     case WM_LBUTTONUP:
+        for (int i = 0; i < 2; i++) {
+            if (!caps[i].down) continue;
+            caps[i].down = false;
+            ReleaseCapture();
+            kick();
+            if (cap_at((float)GET_X_LPARAM(lp), (float)GET_Y_LPARAM(lp)) == i) {
+                hover_caps(-1);
+                if (i == 0) ShowWindow(h, SW_MINIMIZE);
+                else PostMessageW(h, WM_CLOSE, 0, 0);
+            }
+            return 0;
+        }
         if (active) {
             Widget *w = active;
             active = nullptr;
             ReleaseCapture();
-            w->up(content_x(lp), content_y(lp), GetMessageTime());
+            w->up(px(lp), py(lp), GetMessageTime());
             kick();
         }
         return 0;
     case WM_CAPTURECHANGED:
-        if (active) { active->cancel(); active = nullptr; kick(); }
+        for (CapButton &c : caps) c.down = false;
+        if (active) { active->cancel(); active = nullptr; }
+        kick();
         return 0;
     case WM_MOUSEWHEEL: {
         if (io::capturing()) return 0;
         POINT p = {GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         ScreenToClient(h, &p);
         float delta = GET_WHEEL_DELTA_WPARAM(wp) / (float)WHEEL_DELTA;
-        Widget *w = hit((float)p.x, p.y + roundf(scroll.x));
-        if (w == scale_slider) w->wheel(delta);
-        else scroll_target -= delta * 80 * dp;
+        Widget *w = p.y >= bar_h() ? hit(pages[page], p.x - page_ox(page), p.y - bar_h() + roundf(scrolls[page].x)) : nullptr;
+        if (w && w == scale_slider) w->wheel(delta);
+        else scroll_targets[page] -= delta * 80 * dp;
         kick();
         return 0;
     }
@@ -768,6 +1284,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         if (!io::capturing()) {
             ShowWindow(h, SW_RESTORE);
             SetForegroundWindow(h);
+            if (page != 0) go_page(0);
             slide->slide_to_end();
             kick();
         }
@@ -778,6 +1295,10 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     case WM_IO_STATUS:
         st = io::status();
+        kick();
+        return 0;
+    case WM_FLASH:
+        flash_event();
         kick();
         return 0;
     case WM_DEVICECHANGE:
@@ -835,11 +1356,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show)
     GetMonitorInfoW(mon, &mi);
     float work_h = (float)(mi.rcWork.bottom - mi.rcWork.top);
     RECT r = {0, 0, (LONG)client_width(), (LONG)fminf(812 * dp, work_h - 80 * dp)};
-    adjust_rect(&r, dpx);
     hwnd = CreateWindowExW(0, wc.lpszClassName, L"CHY 鍵鼠映射", WS_OVERLAPPEDWINDOW & ~WS_MAXIMIZEBOX, CW_USEDEFAULT, CW_USEDEFAULT,
                            r.right - r.left, r.bottom - r.top, nullptr, nullptr, inst, nullptr);
     trace("視窗 %p，縮放 %.2f", (void *)hwnd, dp);
     apply_theme();
+    MARGINS frame = {0, 0, 0, 1};                    // 留一條給 DWM：沒有標題列也有陰影
+    DwmExtendFrameIntoClientArea(hwnd, &frame);
+    SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     if (!init_gpu()) {
         trace("建立 Direct3D 失敗");
         MessageBoxW(hwnd, L"這台電腦無法建立 Direct3D 11 繪圖裝置，程式無法執行。", L"CHY 鍵鼠映射", MB_ICONERROR);
@@ -852,6 +1375,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show)
     trace("繪圖裝置就緒，著色器%s", vs && ps ? "可用" : "不可用");
     make_targets();
     build_widgets();
+    build_flash();
     trace("控件就緒");
     io::set_port(cfg_port);
     io::set_scale(cfg_scale);

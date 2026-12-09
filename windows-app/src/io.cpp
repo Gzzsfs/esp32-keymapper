@@ -34,7 +34,9 @@ std::vector<PortInfo> list_ports()
         SetupDiGetDeviceRegistryPropertyW(set, &dev, SPDRP_FRIENDLYNAME, nullptr, (BYTE *)desc, sizeof desc - 2, nullptr);
         SetupDiGetDeviceRegistryPropertyW(set, &dev, SPDRP_HARDWAREID, nullptr, (BYTE *)hw, sizeof hw - 4, nullptr);
         bool likely = wcsstr(hw, L"VID_1A86") || wcsstr(hw, L"VID_303A") || wcsstr(hw, L"vid_1a86") || wcsstr(hw, L"vid_303a");
-        out.push_back({name, desc, likely});
+        PortInfo p = {name, desc, likely};
+        p.rom = (wcsstr(hw, L"VID_303A") || wcsstr(hw, L"vid_303a")) && (wcsstr(hw, L"PID_1001") || wcsstr(hw, L"pid_1001"));
+        out.push_back(p);
     }
     SetupDiDestroyDeviceInfoList(set);
     std::sort(out.begin(), out.end(), [](const PortInfo &a, const PortInfo &b) { return _wtoi(a.name.c_str() + 3) < _wtoi(b.name.c_str() + 3); });
@@ -49,6 +51,8 @@ static HWND notify_wnd, input_wnd;
 static volatile bool running, capture_on, block_sys = true;
 static float scale = 1;
 static std::wstring want_port;              // 使用者選的串口，空 = 自動
+static volatile LONG want_mode = -1;        // 要送給板子的換模式指令，-1 = 沒有
+static volatile bool paused, pause_ack;   // 燒錄中：不碰串口；pause_ack = 連線執行緒已經放掉串口
 
 static uint8_t mods, buttons;
 static std::vector<uint8_t> pressed;        // 按下順序；送前 6 個
@@ -270,7 +274,7 @@ static void set_status(const BoardStatus &n)
 {
     EnterCriticalSection(&cs);
     bool diff = n.board != st.board || n.open != st.open || n.phone != st.phone || n.app != st.app || n.src != st.src ||
-                n.flags != st.flags || n.port != st.port;
+                n.flags != st.flags || n.port != st.port || n.ios != st.ios;
     st = n;
     LeaveCriticalSection(&cs);
     if (diff) PostMessageW(notify_wnd, WM_IO_STATUS, 0, 0);
@@ -303,6 +307,8 @@ static bool read_lines(HANDLE h, BoardStatus *s)
                 s->app = app;
                 s->src = src;
                 s->flags = flags;
+                const char *m = strstr(at, " ios=");
+                s->ios = m && (m[5] == '0' || m[5] == '1') ? m[5] - '0' : -1;
                 last_status = GetTickCount();
             }
             line_len = 0;
@@ -318,12 +324,13 @@ static bool read_lines(HANDLE h, BoardStatus *s)
 // 試一個串口：開起來等狀態行，最多 1.2 秒
 static bool probe(const std::wstring &name)
 {
+    if (paused) return false;
     HANDLE h = open_port(name);
     if (h == INVALID_HANDLE_VALUE) return false;
     BoardStatus s;
     line_len = 0;
     DWORD start = GetTickCount();
-    while (running && GetTickCount() - start < 1200) {
+    while (running && !paused && GetTickCount() - start < 1200) {
         if (!read_lines(h, &s)) break;
         if (s.board) {
             port = h;
@@ -381,9 +388,26 @@ static DWORD WINAPI link_thread(void *)
     double last_send = 0, last_rate = 0;
     std::wstring opened_for;
     while (running) {
+        if (paused) {                       // 燒錄：送一幀全部放開後關掉串口，等恢復
+            if (port != INVALID_HANDLE_VALUE) {
+                kmlink_state_t up = s;
+                memset(up.keys, 0, sizeof up.keys);
+                up.mods = up.buttons = 0;
+                up.seq++;
+                uint8_t frame[KMLINK_FRAME_LEN];
+                kmlink_encode(&up, frame);
+                DWORD w;
+                WriteFile(port, frame, sizeof frame, &w, nullptr);
+                disconnect();
+            }
+            pause_ack = true;
+            Sleep(30);
+            continue;
+        }
+        pause_ack = false;
         if (port == INVALID_HANDLE_VALUE) {
             connect();
-            if (port == INVALID_HANDLE_VALUE) { Sleep(1500); continue; }
+            if (port == INVALID_HANDLE_VALUE) { WaitForSingleObject(changed, 1500); continue; }
             EnterCriticalSection(&cs);
             opened_for = want_port;
             LeaveCriticalSection(&cs);
@@ -392,6 +416,14 @@ static DWORD WINAPI link_thread(void *)
         WaitForSingleObject(changed, 1);
         BoardStatus bs = get_status();
         if (!read_lines(port, &bs)) { disconnect(); continue; }
+        LONG mode = InterlockedExchange(&want_mode, -1);
+        if (mode >= 0) {                    // 文字指令夾在幀之間，板子的 kmlink 解析會跳過它；開頭的換行先結束任何半截的行
+            char cmd[24];
+            int len = snprintf(cmd, sizeof cmd, "\n#KMSET ios=%ld\n", mode);
+            DWORD w = 0;
+            if (!WriteFile(port, cmd, len, &w, nullptr) || w != (DWORD)len) { disconnect(); continue; }
+            trace("送出換模式指令 ios=%ld", mode);
+        }
         // 自動模式：3 秒沒有狀態行就重新找；換了串口設定也重新連
         EnterCriticalSection(&cs);
         bool switched = want_port != opened_for;
@@ -493,6 +525,21 @@ void io::set_port(const std::wstring &p)
     EnterCriticalSection(&cs);
     want_port = p;
     LeaveCriticalSection(&cs);
+    poke();
+}
+
+void io::pause(bool on)
+{
+    pause_ack = false;
+    paused = on;
+    poke();
+    if (!on) return;
+    for (int i = 0; i < 150 && !pause_ack; i++) Sleep(20);   // 最多等 3 秒（正在試串口時要等它放掉）   // 最多等 2 秒（probe 中的串口開著）
+}
+
+void io::request_mode(bool ios)
+{
+    InterlockedExchange(&want_mode, ios ? 1 : 0);
     poke();
 }
 

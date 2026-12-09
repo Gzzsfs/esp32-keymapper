@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-#define APP_VERSION L"1.0.0"
+#define APP_VERSION L"1.2.0"
 
 // 啟動和錯誤記錄，寫在 %TEMP%\keymapper-pc.log（main.cpp）
 void trace(const char *fmt, ...);
@@ -23,6 +23,7 @@ void trace(const char *fmt, ...);
 struct PortInfo {
     std::wstring name, desc;        // COM5、裝置名稱
     bool likely;                    // CH34x 或 Espressif 的 USB 串口，自動尋找時先試
+    bool rom = false;               // ESP32-S3 下載模式的 USB-Serial-JTAG（303A:1001）
 };
 std::vector<PortInfo> list_ports();
 
@@ -33,6 +34,7 @@ struct BoardStatus {
     bool app = false;               // 手機上的懸浮球在線
     int src = -1;                   // 板子目前用的輸入：0 = S3-A，1 = 電腦，-1 = 都沒有
     unsigned flags = 0;
+    int ios = -1;                   // 板子的輸出模式：0 Android、1 iPhone／iPad、-1 = 不知道（舊版韌體不回報）
     std::wstring port;
 };
 
@@ -43,6 +45,8 @@ void begin_capture();               // 開始把鍵鼠送給手機（UI 執行�
 void end_capture();                 // 結束：送出「全部放開」
 bool capturing();
 void set_port(const std::wstring &p);   // L"" = 自動
+void request_mode(bool ios);        // 要板子換輸出模式（板子存好後重新開機，約 2 秒）
+void pause(bool on);                // 燒錄時讓出串口：on = 關掉串口、不再自動連線（等到真的關掉才回來）
 void set_scale(float s);            // 滑鼠倍率
 void set_block_system(bool b);      // 接管時擋住 Win 鍵、Alt+Tab
 BoardStatus status();
@@ -51,6 +55,40 @@ void rates(int *mouse_hz, int *frames_per_s);
 
 #define WM_IO_STATUS (WM_APP + 1)   // 連線狀態變了
 #define WM_IO_STOP   (WM_APP + 2)   // 在接管中按了結束熱鍵
+#define WM_FLASH     (WM_APP + 3)   // 燒錄進度或固件清單變了
+
+// ================================================================ flash.cpp：燒錄
+
+namespace flash {
+enum { IDLE, RUNNING, DONE, FAILED };
+enum { AUTO, UPDATE, FULL };        // 自動判斷、只更新程式（保留鍵位）、全量（清空）
+const int STEPS = 6;
+extern const wchar_t *STEP_NAMES[STEPS];
+
+struct Firmware {
+    std::string id, path, sha256;
+    std::wstring name, version;
+    int size = 0, offset = 0;
+    bool board_b = false;
+};
+
+struct State {
+    int state = IDLE, step = 0;
+    float fraction = 0;
+    bool indeterminate = false;
+    std::wstring title, detail;
+};
+
+void load_list(HWND notify, bool force);    // 背景下載 manifest.json
+bool loading();
+std::wstring list_error();
+bool firmware(bool board_b, Firmware *out);
+// port = 要燒的 COM 口；rom_port = 那是已經在下載模式的 USB 口（303A:1001）
+void start(HWND notify, const Firmware &fw, bool target_b, int mode, const std::wstring &port, bool rom_port);
+State state();
+float overall(const State &s);              // 0–1，各步驟加權
+void reset();                               // 完成／失敗後回到平常
+}
 
 // ================================================================ gfx.cpp：彈簧、玻璃、文字、圖示
 
@@ -69,6 +107,7 @@ struct Lens {
     float cx = 0, cy = 0, hx = 0, hy = 0, radius = 0, bevel = 0, refract = 0, mag = 0, disp = 0, frost = 1;
     float rim = 0, inner = 0, topRefl = 0, caustic = 0, shadow = 0, shadowSoft = 0, shadowOff = 0;
     float stretchX = 1, stretchY = 1;
+    float clipTop = 0;              // 視窗座標：這條線以上不畫（標題列）
     uint32_t frostCenter = 0xFFFFFFFF, frostEdge = 0xFFE9EBEF;
 };
 // pressedLens：從平常的小膠囊（rw × rh）變成按住的大透鏡（lw × lh）
@@ -80,7 +119,8 @@ struct Palette {
     static Palette make(bool dark);
 };
 
-enum Icon { IC_KEYBOARD, IC_CHIP, IC_PHONE, IC_PC, IC_GEAR, IC_WAVE, IC_CURSOR, IC_SHIELD, IC_LINK, IC_COUNT };
+enum Icon { IC_KEYBOARD, IC_CHIP, IC_PHONE, IC_PC, IC_GEAR, IC_WAVE, IC_CURSOR, IC_SHIELD, IC_LINK,
+            IC_BOLT, IC_CLOUD, IC_LAYERS, IC_MINUS, IC_CLOSE, IC_CHEVRON, IC_CHECK, IC_PLUG, IC_COUNT };
 enum Align { LEFT, CENTER, RIGHT };
 
 struct Gfx {
@@ -94,6 +134,8 @@ struct Gfx {
     std::vector<Lens> lenses;                       // 這一幀要畫的玻璃，畫完底再一起畫
     std::vector<std::function<void()>> overs;       // 畫在玻璃上面的東西（圓鈕上的記號等）
     float oy = 0;                                   // 捲動：內容座標 → 視窗座標的位移
+    float ox = 0;                                   // 換頁時整頁的水平位移（D2D 用變換，玻璃加在 cx 上）
+    float clip_top = 0;                             // 這一頁的內容不畫到標題列上
 
     void init(ID2D1Factory1 *f, IDWriteFactory *w);
     void begin(ID2D1DeviceContext *c);              // 每一幀開始畫底時
@@ -108,8 +150,21 @@ struct Gfx {
     // 會換行的段落，回傳高度
     float para(const std::wstring &s, float x, float top, float width, float size, uint32_t c, bool draw = true);
     void icon(Icon id, float cx, float cy, float size, uint32_t c, float stroke = 1.7f);
-    void glass(const Lens &L) { Lens l = L; l.cy += oy; lenses.push_back(l); }
-    void over(std::function<void()> f) { overs.push_back(std::move(f)); }
+    void glass(const Lens &L) { Lens l = L; l.cx += ox; l.cy += oy; l.clipTop = clip_top; lenses.push_back(l); }
+    // 玻璃上面的東西：記下此刻的捲動、換頁位移和裁切，畫的時候還原
+    void over(std::function<void()> f) {
+        float o = oy, x = ox, c = clip_top;
+        overs.push_back([this, f, o, x, c]() {
+            float keep = oy;
+            oy = o;
+            dc->PushAxisAlignedClip(D2D1::RectF(-1e5f, c, 1e5f, 1e5f), D2D1_ANTIALIAS_MODE_ALIASED);
+            dc->SetTransform(D2D1::Matrix3x2F::Translation(x, 0));
+            f();
+            dc->SetTransform(D2D1::Matrix3x2F::Identity());
+            dc->PopAxisAlignedClip();
+            oy = keep;
+        });
+    }
     IDWriteTextFormat *format(float size, int weight);
     ID2D1PathGeometry *geometry();                  // 新的空路徑，呼叫者 Release
 };

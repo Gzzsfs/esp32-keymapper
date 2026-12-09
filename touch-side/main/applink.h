@@ -32,6 +32,17 @@ uint8_t app_on_flags(void);
 void app_cursor_enable(bool on);
 void app_cursor_rate(uint8_t fps);
 void app_cursor_state(uint8_t out[5]);
+void app_get_dummy(uint16_t *x, uint16_t *y);                                     // iOS 墊底手指位置（遊戲畫面比例 0..65535）
+bool app_set_dummy(uint16_t x, uint16_t y);
+bool app_set_ios(bool on);                                                         // 存輸出模式（0 Android、1 iOS），重新開機後生效
+void app_request_mode(bool ios);                                                   // Windows 程式或 APP 要求換模式：主迴圈存檔後重新開機（模式相同就不動）
+// USB 廠商控制請求（兩種模式都收，iOS 模式也能用）：bmRequestType 0x40、bRequest = USB_REQ_SET_MODE、wValue 0 = Android、1 = iOS。
+// Android APP 偵測到 iOS 模式的板子（PID 0x4015）就送這個，把板子切回 Android
+#define USB_REQ_SET_MODE 0x4D
+// 同樣的廠商請求，bRequest = USB_REQ_DOWNLOAD、wValue 0：板子重新開機進 ROM 下載模式，USB 口變成 USB-Serial-JTAG（303A:1001），
+// 手機 APP 直接用同一條線燒錄。燒完由 APP 用看門狗重新開機
+#define USB_REQ_DOWNLOAD 0x44
+void app_request_download(void);
 void app_diag(uint32_t out[6]);                                                    // 斷線、S3-A 重開機、懸浮窗心跳中斷次數、最長斷線 ms、CRC 錯誤、S3-A USB 傳輸錯誤
 void applink_start(void);
 void applink_key_event(uint8_t code, bool down);    // 可從其他任務呼叫

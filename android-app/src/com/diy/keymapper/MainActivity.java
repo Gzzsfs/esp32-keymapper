@@ -15,7 +15,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.*;
 
-/** 三個分頁：控制（連線和啟動）、遊戲（選鍵位）、設定。細項放在底部面板。 */
+/** 三個分頁：控制（連線和啟動，點遊戲名稱選鍵位）、燒錄（從伺服器更新板子的韌體）、設定。細項放在底部面板。 */
 public class MainActivity extends Activity implements UsbLink.Listener {
     private final Handler h = new Handler(Looper.getMainLooper());
     private UsbLink usb;
@@ -24,7 +24,8 @@ public class MainActivity extends Activity implements UsbLink.Listener {
     private FrameLayout root, stage;                     // stage = 玻璃底下的內容：背景和分頁
     private View dim, coverBack;              // 返回鍵浮在 stage 外面，才能折射底下捲動的內容
     private Ui.Pill pill;
-    private static final int TABS = 2;                  // 控制、設定；遊戲改成從控制頁點名稱打開
+    private static final int TABS = 3;                  // 控制、燒錄、設定；遊戲改成從控制頁點名稱打開
+    private static final int T_CONTROL = 0, T_FLASH = 1, T_SETTINGS = 2;
     private final ScrollView[] pages = new ScrollView[TABS];
     private final FrameLayout[] roots = new FrameLayout[TABS];   // 每個分頁一層，推入的頁面也放在這裡
     private final LinearLayout[] tabs = new LinearLayout[TABS];
@@ -48,13 +49,24 @@ public class MainActivity extends Activity implements UsbLink.Listener {
     private final View[] navBars = new View[TABS];        // 捲過大標題後浮現的小標題列
     private float stageCorner;
     private static final int BLUE = 0xFF0A84FF, ORANGE = 0xFFFF9F0A, GREEN = 0xFF30D158, INDIGO = 0xFF5E5CE6, GRAY = 0xFF8E8E93, PINK = 0xFFFF375F, PURPLE = 0xFFBF5AF2;
-    private static final String[] TITLES = {"", "設定"};   // 控制頁捲動時只出現半透明底，不放字
+    private static final String[] TITLES = {"", "燒錄", "設定"};   // 控制頁捲動時只出現半透明底，不放字
+    // 燒錄頁
+    private Flash flash;
+    private final Flash.Listener flashListener = this::updateFlash;
+    private View flashDot, flashCard;
+    private TextView flashState, flashHint, flashVersion, flashFoot, flashTitle, flashPct, flashDetail;
+    private FlashViews.Steps flashSteps;
+    private FlashViews.Bar flashBar;
+    private SlideToConfirm flashSlide;
+    private Spring flashShow;
+    private boolean flashShown;
 
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             usb.poll();
             if (keyWait != null && usb.connected()) usb.send(UsbLink.SET_EDIT, (byte) 1);   // 板子 3 秒沒收到會自己退出
             onStatus();
+            updateFlash();                               // 接上、拔掉板子時更新燒錄頁的狀態卡片
             h.postDelayed(this, 1000);
         }
     };
@@ -62,6 +74,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         usb = UsbLink.get(this);
+        flash = Flash.get(this);
         store = Store.get(this);
         ui = new Ui(this, Ui.night(this), true);          // iOS 設定 App 樣式：素色背景、分組清單，跟隨系統深淺色
         tab = b == null ? 0 : Math.max(0, Math.min(TABS - 1, b.getInt("tab")));
@@ -78,8 +91,8 @@ public class MainActivity extends Activity implements UsbLink.Listener {
     }
 
     @Override protected void onSaveInstanceState(Bundle b) { super.onSaveInstanceState(b); b.putInt("tab", tab); }
-    @Override protected void onResume() { super.onResume(); build(); usb.add(this); usb.connect(true); h.post(tick); }
-    @Override protected void onPause() { h.removeCallbacksAndMessages(null); usb.remove(this); waiting = false; super.onPause(); }
+    @Override protected void onResume() { super.onResume(); build(); usb.add(this); flash.add(flashListener); usb.connect(true); h.post(tick); }
+    @Override protected void onPause() { h.removeCallbacksAndMessages(null); usb.remove(this); flash.remove(flashListener); waiting = false; super.onPause(); }
     @Override public void onBackPressed() {
         if (sheet != null) closeSheet(0);
         else if (cover != null) closeSwitcher();
@@ -202,8 +215,8 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         pill = new Ui.Pill(3, ui.dark ? 0x2EFFFFFF : 0x1A000000, pad, 0);   // 平常的選取底色
         track.setBackground(pill);
         items = ui.line();
-        int[] icons = {R.drawable.ic_link, R.drawable.ic_tune};
-        String[] names = {"控制", "設定"};
+        int[] icons = {R.drawable.ic_link, R.drawable.ic_bolt, R.drawable.ic_tune};
+        String[] names = {"控制", "燒錄", "設定"};
         for (int i = 0; i < TABS; i++) {
             int k = i;
             tabs[i] = ui.iconButton(icons[i], names[i], ui.text, () -> show(k));   // 只給無障礙服務用，觸控由 tabFrame 處理
@@ -352,6 +365,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
 
     private void build() {
         buildControl();
+        buildFlash();
         buildSettings();
         if (cover != null) fillSwitcher();
         show(tab);
@@ -692,10 +706,182 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         if (keyWait != null && down && toggleAllowed(code)) keyWait.accept(code);
     }
 
+    // ------------------------------------------------------------ 燒錄
+
+    private void buildFlash() {
+        flash.loadList(false);
+        LinearLayout l = page(T_FLASH);
+        title(l, "燒錄", null);
+
+        // 狀態卡片：手機接著什麼
+        LinearLayout box = ui.column(), top = ui.line();
+        flashDot = new View(this);
+        flashDot.setBackground(ui.round(ui.sub, 999));
+        LinearLayout.LayoutParams dp = Ui.lp(ui.px(10), ui.px(10), 0);
+        dp.rightMargin = ui.px(10);
+        top.addView(flashDot, dp);
+        flashState = ui.text("", 20, ui.text, true);
+        top.addView(flashState, Ui.lp(0, -2, 1));
+        box.addView(top);
+        flashHint = ui.text("", 15, ui.sub, false);
+        flashHint.setPadding(ui.px(20), ui.px(3), 0, 0);
+        box.addView(flashHint);
+        FrameLayout hero = tile(box);
+        hero.setBackground(ui.round(ui.card, 26));
+        l.addView(hero, Ui.lp(-1, -2, 0));
+
+        // 固件
+        Ui.Group g = ui.group(l, "固件");
+        ui.choice(g, R.drawable.ic_chip, BLUE, "板子", new String[]{"S3-B", "S3-A"}, flash.targetB ? 0 : 1, k -> {
+            if (flash.state == Flash.RUNNING) { toast("燒錄中，不能換板子"); return; }
+            flash.targetB = k == 0;
+            if (flash.state != Flash.IDLE) flash.reset();
+            updateFlash();
+        });
+        LinearLayout ver = ui.row(g, R.drawable.ic_cloud, GREEN, "版本");
+        flashVersion = ui.text("", 15, ui.sub, false);
+        ver.addView(flashVersion);
+        ui.pressable(ver, () -> { if (flash.firmware(flash.targetB) == null) { flash.loadList(true); updateFlash(); } });
+        ui.choice(g, R.drawable.ic_keyboard, ORANGE, "方式", new String[]{"自動", "更新", "全量"}, flash.mode, k -> {
+            if (flash.state == Flash.RUNNING) return;
+            flash.mode = k;
+            updateFlash();
+        });
+        flashFoot = ui.footer(l, "");
+
+        // 滑動開始；完成後點勾收起進度
+        SlideToConfirm start = new SlideToConfirm(ui, "滑動開始燒錄", "正在燒錄", "燒錄完成", flash.state == Flash.DONE, this::startFlash, () -> flash.reset());
+        if (flash.state == Flash.RUNNING) start.busy();
+        flashSlide = start;
+        int m = ui.px(16);
+        LinearLayout.LayoutParams sp = Ui.lp(-1, -2, 0);
+        sp.setMargins(-m, ui.px(28) - ui.px(14), -m, -ui.px(14));
+        l.addView(start, sp);
+
+        // 進度卡片：開始燒錄時從下面浮上來
+        LinearLayout pc = ui.column(), head = ui.line();
+        flashTitle = ui.text("", 17, ui.text, true);
+        head.addView(flashTitle, Ui.lp(0, -2, 1));
+        flashPct = ui.text("", 15, ui.sub, false);
+        flashPct.setFontFeatureSettings("tnum");
+        head.addView(flashPct);
+        pc.addView(head);
+        flashSteps = new FlashViews.Steps(ui);
+        LinearLayout.LayoutParams stp = Ui.lp(-1, -2, 0);
+        stp.topMargin = ui.px(16);
+        pc.addView(flashSteps, stp);
+        flashBar = new FlashViews.Bar(ui);
+        LinearLayout.LayoutParams bp = Ui.lp(-1, -2, 0);
+        bp.topMargin = ui.px(16);
+        pc.addView(flashBar, bp);
+        flashDetail = ui.text("", 13, ui.sub, false);
+        flashDetail.setPadding(0, ui.px(10), 0, 0);
+        flashDetail.setLineSpacing(0, 1.25f);
+        pc.addView(flashDetail);
+        FrameLayout card = tile(pc);
+        card.setBackground(ui.round(ui.card, 26));
+        card.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        LinearLayout.LayoutParams cp = Ui.lp(-1, -2, 0);
+        cp.topMargin = ui.px(24);
+        l.addView(card, cp);
+        flashCard = card;
+        flashShown = flash.state != Flash.IDLE;
+        card.setVisibility(flashShown ? View.VISIBLE : View.GONE);
+        flashShow = new Spring(.42f, .78f, .002f, v -> {
+            card.setAlpha(Math.max(0, Math.min(1, v)));
+            card.setScaleX(.94f + .06f * v);
+            card.setScaleY(.94f + .06f * v);
+            card.setTranslationY((1 - v) * ui.px(24));
+        });
+        flashShow.snap(flashShown ? 1 : 0);
+
+        ui.header(l, "說明");
+        Accordion help = new Accordion(ui);
+        l.addView(help, Ui.lp(-1, -2, 0));
+        help(help, R.drawable.ic_book, PINK, "開始使用", "1. 上面選要燒的板子（S3-B 或 S3-A），方式保持「自動」。\n2. 接線：S3-B 照常接手機平常用的 USB 口；S3-A 接 COM 口。\n3. 狀態卡片顯示「已接上」後，滑動開始燒錄。第一次會跳出 USB 權限視窗，按「允許」。\n4. 等六個步驟都打勾（約半分鐘到一分半），板子會自己重新開機。燒錄時不要拔線、不要關掉 APP。\n\n燒完點滑塊右邊的勾收起進度。");
+        help(help, R.drawable.ic_chip, BLUE, "S3-B 怎麼燒", "手機接 S3-B 平常接手機的那個 USB 口就好，APP 會讓 S3-B 自己進入下載模式，不用按按鍵。\n\n板子上的韌體是 2026-12-09 以前的版本時還不支援這樣做：這一次改接 S3-B 的 COM 口燒，之後就能直接用 USB 口。");
+        help(help, R.drawable.ic_keyboard, ORANGE, "S3-A 怎麼燒", "手機接 S3-A 的 COM 口。不要接 S3-A 的 USB 口：那個口的焊盤短接過，會對外輸出 5V，接手機可能倒灌。\n\nAPP 會用 COM 口的自動下載電路讓板子進入下載模式；燒 A 時鍵盤滑鼠可以先拔掉。");
+        help(help, R.drawable.ic_flip, INDIGO, "第一次燒錄還是更新", "選「自動」時，APP 連上板子後先比對板上的分區表和程式名稱：和要燒的固件是同一套，就只寫有變動的部分（通常只有程式），鍵位、Wi-Fi 密碼、iPhone 模式都留著；板上沒有韌體或是別的韌體，就整片寫入。板上已經是同一個版本時什麼都不寫，直接重開。");
+        help(help, R.drawable.ic_cloud, GREEN, "固件從哪裡來", "和網頁燒錄器（chenhaoyue.top/flasher）用同一份固件，下載後會核對 SHA-256，對不上就不燒。下載過的固件留在手機上，下次不用再下載。");
+        help(help, R.drawable.ic_eye, GRAY, "燒不進去時", "換一條能傳資料的線（有些線只能充電），確認手機支援 OTG。COM 口燒不進去時按住板子的 BOOT 鍵、按一下 RST，放開 BOOT 再試。燒到一半斷掉板子不會壞，重新燒一次就好。");
+        updateFlash();
+    }
+
+    private void startFlash(SlideToConfirm s) {
+        Firmware fw = flash.firmware(flash.targetB);
+        if (fw == null) {
+            toast(flash.loading() ? "正在讀取伺服器上的固件，稍等一下" : "讀不到伺服器上的固件，請檢查網路");
+            flash.loadList(true);
+            h.postDelayed(s::unlock, 500);
+            return;
+        }
+        if (flash.attached() == Flash.NONE) {
+            toast(flash.targetB ? "手機還沒接上 S3-B" : "手機還沒接上 S3-A 的 COM 口");
+            h.postDelayed(s::unlock, 500);
+            return;
+        }
+        if (flash.mode == EspRom.FULL) {                // 全量會清掉鍵位：先問一次
+            new AlertDialog.Builder(this).setTitle("全量燒錄？").setMessage("整片重寫，板上的鍵位、Wi-Fi 密碼和 iPhone 模式設定都會清空。只想更新程式請選「自動」或「更新」。")
+                    .setNegativeButton("取消", (d, w) -> s.unlock()).setOnCancelListener(d -> s.unlock())
+                    .setPositiveButton("全量燒錄", (d, w) -> flash.start(fw, flash.targetB, EspRom.FULL)).show();
+            return;
+        }
+        flash.start(fw, flash.targetB, flash.mode);
+    }
+
+    private void updateFlash() {
+        if (flashCard == null) return;
+        Flash f = flash;
+        boolean b = f.targetB, running = f.state == Flash.RUNNING;
+        int a = f.attached();
+        String st, hint;
+        int dot;
+        if (running) { st = "燒錄中"; hint = "請不要拔線，也不要關掉 APP"; dot = ui.accent; }
+        else if (a == Flash.ROM) { st = "板子在下載模式"; hint = "可以直接燒錄"; dot = ui.good; }
+        else if (a == Flash.BOARD_B || a == Flash.BOARD_B_IOS) {
+            st = "已接上 S3-B";
+            hint = (a == Flash.BOARD_B ? "Android 模式" : "iPhone 模式") + (b ? " · 用這條線就能燒" : " · 要燒 S3-A 時改接 S3-A 的 COM 口");
+            dot = b ? ui.good : ui.warn;
+        } else if (a == Flash.SERIAL) { st = "已接上 USB 串口"; hint = "開發板的 COM 口 · 燒錄時會自動進入下載模式"; dot = ui.good; }
+        else { st = "還沒接上板子"; hint = b ? "手機接 S3-B 的 USB 口或 COM 口" : "手機接 S3-A 的 COM 口"; dot = ui.sub; }
+        if (!st.contentEquals(flashState.getText())) flashState.setText(st);
+        if (!hint.contentEquals(flashHint.getText())) flashHint.setText(hint);
+        ((android.graphics.drawable.GradientDrawable) flashDot.getBackground()).setColor(dot);
+
+        Firmware fw = f.firmware(b);
+        flashVersion.setText(fw != null ? fw.version : f.loading() ? "讀取中…" : f.listError != null ? "讀不到，點一下重試" : "伺服器上沒有");
+        flashVersion.setTextColor(fw == null && !f.loading() && f.listError != null ? ui.warn : ui.sub);
+        String[] how = {"自動：連上後先檢查板子。已經有這套韌體就只更新程式、保留鍵位；空板或原本是別的韌體就全量寫入。",
+                "更新：只寫有變動的部分，鍵位和設定保留。板上不是這套韌體時會改成全量。",
+                "全量：整片重寫，等於網頁燒錄器的完整燒錄，鍵位和設定會清空。"};
+        flashFoot.setText((b ? "S3-B 觸控輸出端，Android／iPhone 通用，單板、雙板都用這一個。"
+                : "S3-A 鍵鼠輸入端（雙板方案），手機要接 S3-A 的 COM 口。") + "\n" + how[Math.max(0, Math.min(2, flash.mode))]);
+
+        boolean show = f.state != Flash.IDLE;
+        if (show != flashShown) {
+            flashShown = show;
+            if (show) { flashCard.setVisibility(View.VISIBLE); flashShow.then(null).to(1); }
+            else { View c = flashCard; flashShow.then(() -> c.setVisibility(View.GONE)).to(0); }
+        }
+        flashTitle.setText(f.title);
+        flashTitle.setTextColor(f.state == Flash.FAILED ? ui.danger : ui.text);
+        flashPct.setText(running ? Math.round(f.overall() * 100) + "%" : f.state == Flash.DONE ? "100%" : "");
+        flashSteps.set(f.state, f.step, f.fraction);
+        flashBar.set(f.overall(), f.indeterminate, f.state);
+        if (!f.detail.contentEquals(flashDetail.getText())) flashDetail.setText(f.detail);
+        flashDetail.setTextColor(f.state == Flash.FAILED ? ui.danger : ui.sub);
+        if (flashSlide.busyNow()) {
+            if (f.state == Flash.DONE) { flashSlide.success(); Ui.tick(flashSlide); }
+            else if (f.state == Flash.FAILED) flashSlide.unlock();
+        }
+        if (running) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
     // ------------------------------------------------------------ 設定
 
     private void buildSettings() {
-        LinearLayout l = page(1);
+        LinearLayout l = page(T_SETTINGS);
         title(l, "設定", null);
         int[] bubble = {28, 36, 48};
         Ui.Group g = ui.group(l, "懸浮球");

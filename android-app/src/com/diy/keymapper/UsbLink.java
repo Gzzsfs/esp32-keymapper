@@ -16,6 +16,8 @@ import java.util.concurrent.TimeoutException;
 /** 與 S3-B 的 USB 通道，協議見 touch-side/main/applink.h。回呼都在主執行緒。 */
 final class UsbLink {
     static final int VID = 0x303A, PID = 0x4010;
+    /** S3-B 在 iPhone 模式時的 PID（沒有給 APP 的通道）。APP 看到它就送廠商請求把板子切回 Android，板子會重新開機。 */
+    static final int PID_IOS = 0x4015, REQ_SET_MODE = 0x4D, REQ_DOWNLOAD = 0x44;
     static final int SET_PROFILE = 1, GET_PROFILE = 2, SET_EDIT = 3, PING = 4, SET_ROTATION = 5, CURSOR_ENABLE = 6, CURSOR_RATE = 7;
     private static final String PERMISSION = "com.diy.keymapper.USB_PERMISSION";
 
@@ -34,7 +36,8 @@ final class UsbLink {
     private final java.util.concurrent.CopyOnWriteArrayList<Listener> listeners = new java.util.concurrent.CopyOnWriteArrayList<>();
     private volatile Session session;
     private boolean asking;
-    private long lastReply;
+    private long lastReply, lastSwitch;
+    private boolean switchFailed;                        // 這次插著的 iPhone 模式板子不支援切換（舊版韌體），拔掉前不再試
     int flags;
     private int rev = -1, lastWriter;                    // S3-B 的鍵位版本（每寫入一次加一）、最後是誰寫的：1 APP、2 網頁
     private byte[] board, pending;                       // S3-B 上的鍵位（null = 還不知道）、正在寫入的鍵位
@@ -63,6 +66,7 @@ final class UsbLink {
                     asking = false;
                     if (i.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) connect(false);
                 } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(i.getAction())) {
+                    if (findIos() == null) switchFailed = false;
                     if (find() == null) close();
                 } else connect(false);
             }
@@ -81,16 +85,60 @@ final class UsbLink {
 
     boolean present() { return find() != null; }
 
+    private UsbDevice findIos() {
+        for (UsbDevice d : usb.getDeviceList().values()) if (d.getVendorId() == VID && d.getProductId() == PID_IOS) return d;
+        return null;
+    }
+
+    /** 板子在 iPhone 模式：要權限（askPermission 時），有權限就送「切回 Android」。同一次插入 8 秒內只送一次。 */
+    private void switchToAndroid(UsbDevice d, boolean askPermission) {
+        if (Flash.get(ctx).state == Flash.RUNNING) return;   // 正在燒錄這塊板，別讓它重開
+        if (!usb.hasPermission(d)) {
+            if (askPermission) ask(d);
+            return;
+        }
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (switchFailed || now - lastSwitch < 8000) return;
+        lastSwitch = now;
+        UsbDeviceConnection c = usb.openDevice(d);
+        if (c == null) return;
+        int r = c.controlTransfer(UsbConstants.USB_DIR_OUT | UsbConstants.USB_TYPE_VENDOR, REQ_SET_MODE, 0, 0, null, 0, 1000);
+        c.close();
+        switchFailed = r < 0;
+        String msg = r >= 0 ? "S3-B 原本是 iPhone 模式，已自動切回 Android 模式，板子重新開機中…"
+                            : "S3-B 是 iPhone 模式，但韌體太舊不能自動切換：請在板子的網頁「手機系統」選 Android，或更新 S3-B 韌體";
+        main.post(() -> android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_LONG).show());
+    }
+
+    /** 讓 S3-B 重開進 ROM 下載模式（APP 燒錄用）。1 = 板子收到了，-1 = 板子拒絕（舊韌體），0 = 打不開。 */
+    int requestDownload(UsbDevice d) {
+        Session s = session;
+        boolean own = s == null || s.closed;
+        UsbDeviceConnection c = own ? usb.openDevice(d) : s.conn;
+        if (c == null) return 0;
+        int r = c.controlTransfer(UsbConstants.USB_DIR_OUT | UsbConstants.USB_TYPE_VENDOR, REQ_DOWNLOAD, 0, 0, null, 0, 1000);
+        if (own) c.close();
+        return r >= 0 ? 1 : -1;
+    }
+
+    private void ask(UsbDevice d) {
+        if (asking) return;
+        asking = true;
+        Intent i = new Intent(PERMISSION).setPackage(ctx.getPackageName());
+        int fl = android.os.Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0;
+        usb.requestPermission(d, PendingIntent.getBroadcast(ctx, 0, i, fl));
+    }
+
     void connect(boolean askPermission) {
         if (session != null) return;
         UsbDevice d = find();
-        if (d == null) return;
+        if (d == null) {
+            UsbDevice ios = findIos();
+            if (ios != null) switchToAndroid(ios, askPermission);
+            return;
+        }
         if (!usb.hasPermission(d)) {
-            if (!askPermission || asking) return;
-            asking = true;
-            Intent i = new Intent(PERMISSION).setPackage(ctx.getPackageName());
-            int fl = android.os.Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0;
-            usb.requestPermission(d, PendingIntent.getBroadcast(ctx, 0, i, fl));
+            if (askPermission) ask(d);
             return;
         }
         Session s = new Session();
@@ -105,6 +153,7 @@ final class UsbLink {
         if (s.conn == null || s.in == null || s.out == null) return;
         if (!s.conn.claimInterface(s.itf, true)) { s.conn.close(); return; }
         session = s;
+        try { Flash.rememberB(ctx, d.getSerialNumber()); } catch (SecurityException ignored) { }   // 燒錄時認得出這塊是 S3-B
         new Thread(() -> readLoop(s), "usb-read").start();
         send(PING);
         send(GET_PROFILE);
