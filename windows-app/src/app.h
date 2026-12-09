@@ -49,12 +49,13 @@ void request_mode(bool ios);        // 要板子換輸出模式（板子存好�
 void pause(bool on);                // 燒錄時讓出串口：on = 關掉串口、不再自動連線（等到真的關掉才回來）
 void set_scale(float s);            // 滑鼠倍率
 void set_block_system(bool b);      // 接管時擋住 Win 鍵、Alt+Tab
+void set_stop_key(unsigned mods, unsigned vk);   // 結束接管的組合鍵：mods 是 MOD_CONTROL／MOD_ALT／MOD_SHIFT／MOD_WIN，vk 是 VK_*
 BoardStatus status();
 void rates(int *mouse_hz, int *frames_per_s);
 }
 
 #define WM_IO_STATUS (WM_APP + 1)   // 連線狀態變了
-#define WM_IO_STOP   (WM_APP + 2)   // 在接管中按了結束熱鍵
+#define WM_IO_STOP   (WM_APP + 2)   // 在接管中按了結束接管的組合鍵
 #define WM_FLASH     (WM_APP + 3)   // 燒錄進度或固件清單變了
 
 // ================================================================ flash.cpp：燒錄

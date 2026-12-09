@@ -48,8 +48,26 @@ static uint8_t transfer_errors;              // 診斷：USB 傳輸錯誤次數�
 
 // ---------------------------------------------------------------- HID 報告
 
+// 診斷（2026-12-09 iOS 測試：按住兩鍵時手指一起放開又按下）：鍵盤原始報告有變化、或 USB 傳輸出錯時，
+// 從 COM 口印一行。內容只有按鍵碼。查完把 KBD_TRACE 改成 0。
+#define KBD_TRACE 1
+#if KBD_TRACE
+static uint8_t trace_last[MAX_IFACES][8];
+static uint32_t trace_same[MAX_IFACES];
+#endif
+
 static void on_keyboard(iface_t *f, const uint8_t *d, size_t len)
 {
+#if KBD_TRACE
+    const int fi = f - ifaces;
+    if (len >= 8 && memcmp(trace_last[fi], d, 8)) {
+        ESP_LOGI(TAG, "RAW 介面%d len=%u 重複%" PRIu32 " | %02X %02X | %02X %02X %02X %02X %02X %02X", fi, (unsigned)len,
+                 trace_same[fi], d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]);
+        memcpy(trace_last[fi], d, 8);
+        trace_same[fi] = 0;
+    } else if (len >= 8) trace_same[fi]++;
+    else ESP_LOGI(TAG, "RAW 介面%d 太短 len=%u", fi, (unsigned)len);
+#endif
     if (len < 8) return;
     portENTER_CRITICAL(&lock);
     f->mods = d[0];
@@ -93,6 +111,10 @@ static void interface_cb(hid_host_device_handle_t h, const hid_host_interface_ev
     }
     case HID_HOST_INTERFACE_EVENT_TRANSFER_ERROR: {
         // 先當成全部放開（避免卡鍵）；鍵盤設了 SET_IDLE 會定時重送目前狀態，按著的鍵約 100 ms 內自己回來
+#if KBD_TRACE
+        ESP_LOGW(TAG, "ERR 介面%d 傳輸錯誤，先全部放開", (int)(f - ifaces));
+        memset(trace_last[f - ifaces], 0, 8);
+#endif
         release_keys(f);
         portENTER_CRITICAL(&lock);
         transfer_errors++;

@@ -320,6 +320,7 @@ static const wchar_t *REG_KEY = L"Software\\CHY\\KeymapperPC";
 static std::wstring cfg_port;
 static float cfg_scale = 1;
 static bool cfg_block = true;
+static unsigned cfg_stop_mods = MOD_CONTROL | MOD_ALT, cfg_stop_vk = VK_F12;   // 結束（和開始）接管的組合鍵
 
 static void load_settings()
 {
@@ -331,6 +332,11 @@ static void load_settings()
     if (!RegQueryValueExW(k, L"Scale", nullptr, nullptr, (BYTE *)&v, &vs_)) cfg_scale = clampf(v / 1000.f, .25f, 4);
     vs_ = sizeof v;
     if (!RegQueryValueExW(k, L"BlockSystem", nullptr, nullptr, (BYTE *)&v, &vs_)) cfg_block = v != 0;
+    vs_ = sizeof v;
+    if (!RegQueryValueExW(k, L"StopKey", nullptr, nullptr, (BYTE *)&v, &vs_) && (v & 0xFF)) {   // 高 16 位 MOD_*，低 8 位 VK
+        cfg_stop_mods = (v >> 16) & (MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_WIN);
+        cfg_stop_vk = v & 0xFF;
+    }
     RegCloseKey(k);
 }
 
@@ -343,6 +349,8 @@ static void save_settings()
     RegSetValueExW(k, L"Scale", 0, REG_DWORD, (const BYTE *)&v, sizeof v);
     v = cfg_block;
     RegSetValueExW(k, L"BlockSystem", 0, REG_DWORD, (const BYTE *)&v, sizeof v);
+    v = cfg_stop_mods << 16 | cfg_stop_vk;
+    RegSetValueExW(k, L"StopKey", 0, REG_DWORD, (const BYTE *)&v, sizeof v);
     RegCloseKey(k);
 }
 
@@ -428,9 +436,74 @@ static void refresh_ports()
     });
 }
 
+// 組合鍵的每一顆鍵（畫鍵帽用）和整串文字（提示用）
+static std::wstring vk_name(unsigned vk)
+{
+    if (vk >= VK_F1 && vk <= VK_F24) return fmt(L"F%u", vk - VK_F1 + 1);
+    if ((vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z')) return std::wstring(1, (wchar_t)vk);
+    UINT sc = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC_EX);
+    LONG lp = (LONG)((sc & 0xFF) << 16);
+    if ((sc & 0xFF00) == 0xE000) lp |= 1 << 24;          // 方向鍵、Insert、Delete 等擴充鍵
+    wchar_t buf[64] = {};
+    if (sc && GetKeyNameTextW(lp, buf, 63) > 0) return buf;
+    return fmt(L"鍵 %u", vk);
+}
+
+static std::vector<std::wstring> stop_key_caps()
+{
+    std::vector<std::wstring> v;
+    if (cfg_stop_mods & MOD_CONTROL) v.push_back(L"Ctrl");
+    if (cfg_stop_mods & MOD_ALT) v.push_back(L"Alt");
+    if (cfg_stop_mods & MOD_SHIFT) v.push_back(L"Shift");
+    if (cfg_stop_mods & MOD_WIN) v.push_back(L"Win");
+    v.push_back(vk_name(cfg_stop_vk));
+    return v;
+}
+
+static std::wstring stop_key_text()
+{
+    std::wstring t;
+    for (auto &c : stop_key_caps()) t += (t.empty() ? L"" : L"+") + c;
+    return t;
+}
+
+static bool hotkey_ok = true;                   // 全域熱鍵註冊成功（失敗 = 被別的程式占用）
+static bool key_recording;                      // 正在等使用者按新的組合鍵
+static DWORD key_recorded_at;                   // 剛錄完：接下來放開 Alt 時別讓 Windows 打開系統選單
+
+static void register_hotkey()
+{
+    UnregisterHotKey(hwnd, 1);
+    hotkey_ok = RegisterHotKey(hwnd, 1, cfg_stop_mods | MOD_NOREPEAT, cfg_stop_vk);
+    io::set_stop_key(cfg_stop_mods, cfg_stop_vk);
+    if (!hotkey_ok) trace("註冊熱鍵失敗（mods=%u vk=%u），可能被別的程式占用", cfg_stop_mods, cfg_stop_vk);
+}
+
+static void record_key(bool on)
+{
+    key_recording = on;
+    if (on) UnregisterHotKey(hwnd, 1);           // 錄製時現在的組合鍵也要能按得到
+    else register_hotkey();
+}
+
+// 「結束接管」那一列：點一下開始錄新的組合鍵
+struct KeyRow : Widget {
+    bool pressed = false;
+    float height(Gfx &, float) override { return 0; }
+    void paint(Gfx &) override {}
+    bool down(float, float, long) override { pressed = true; return true; }
+    void up(float x, float y, long) override {
+        if (pressed && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) record_key(!key_recording);
+        pressed = false;
+    }
+    void cancel() override { pressed = false; }
+};
+static KeyRow *key_row;
+
 static void begin_capture()
 {
     if (io::capturing()) return;
+    if (key_recording) record_key(false);
     SetForegroundWindow(hwnd);
     GetCursorPos(&saved_cursor);
     RECT rc;
@@ -465,6 +538,7 @@ static void build_widgets()
     refresh_ports();
     scale_slider = make_slider(100, scale_step(cfg_scale), [](int k) { cfg_scale = step_scale(k); io::set_scale(cfg_scale); }, [] { save_settings(); });
     block_switch = make_switch(cfg_block, [](bool v) { cfg_block = v; io::set_block_system(v); save_settings(); });
+    key_row = new KeyRow;
     mode_tabs = make_tabs(MODE_NAMES, 0, [](int k) {
         if (!st.board || st.ios < 0) return;
         if (k == (mode_pending >= 0 ? mode_pending : st.ios)) return;
@@ -473,7 +547,7 @@ static void build_widgets()
         mode_failed = false;
         io::request_mode(k == 1);               // 計時器 1 每 0.5 秒重畫，逾時會在畫面上恢復
     });
-    pages[0] = {slide, port_tabs, mode_tabs, scale_slider, block_switch};
+    pages[0] = {slide, port_tabs, mode_tabs, scale_slider, block_switch, key_row};
 }
 
 // 卡片：圓角 26，裡面的列之間畫分隔線（從文字開始）
@@ -570,8 +644,8 @@ static float paint_scene(bool draw)
     y += 14 * dp;
     y += place(slide, l - 16 * dp, y - 14 * dp, r - l + 32 * dp) - 28 * dp;
     if (draw) slide->paint(g);
-    std::wstring hint = capturing ? L"鍵盤滑鼠現在只送到手機。按 Ctrl+Alt+F12 結束接管。"
-                                  : L"滑到最右邊開始接管，也可以按 Ctrl+Alt+F12。接管時游標會藏起來，鍵盤滑鼠只送到手機。";
+    std::wstring hint = capturing ? L"鍵盤滑鼠現在只送到手機。按 " + stop_key_text() + L" 結束接管，滑鼠游標就會回來。"
+                                  : L"滑到最右邊開始接管，也可以按 " + stop_key_text() + L"。接管時游標會藏起來，鍵盤滑鼠只送到手機。";
     y += 10 * dp;
     y += g.para(hint, l + 20 * dp, y, r - l - 40 * dp, 13, g.pal.sub, draw) + 4 * dp;
 
@@ -640,12 +714,20 @@ static float paint_scene(bool draw)
         g.text(L"Win 鍵、Alt+Tab 不會切走遊戲", l + 58 * dp, sw_c + 11 * dp, 13, g.pal.sub);
         block_switch->paint(g);
         separator(l, r, row_a + rowh);
-        row_icon(l, key_c, IC_KEYBOARD, GRAY);
-        g.text(L"結束接管", l + 58 * dp, key_c, 16, g.pal.text);
-        float x = keycap(L"F12", r - 16 * dp, key_c);
-        x = keycap(L"Alt", x - 6 * dp, key_c);
-        keycap(L"Ctrl", x - 6 * dp, key_c);
+        row_icon(l, key_c, IC_KEYBOARD, key_recording ? BLUE : GRAY);
+        std::wstring sub = key_recording ? L"按下新的組合鍵，Esc 取消"
+                         : !hotkey_ok ? L"被別的程式占用，接管前要用滑動開始"
+                         : L"點一下更改，也用來開始接管";
+        g.text(L"結束接管", l + 58 * dp, key_c - 9 * dp, 16, g.pal.text);
+        g.text(sub, l + 58 * dp, key_c + 11 * dp, 13, !key_recording && !hotkey_ok ? g.pal.warn : g.pal.sub);
+        if (key_recording) g.text(L"等待按鍵…", r - 16 * dp, key_c, 15, BLUE, 600, RIGHT);
+        else {
+            auto caps_ = stop_key_caps();
+            float x = r - 16 * dp + 6 * dp;
+            for (int i = (int)caps_.size() - 1; i >= 0; i--) x = keycap(caps_[i], x - 6 * dp, key_c);
+        }
     }
+    key_row->r = D2D1::RectF(l, row_a + rowh, r, bottom);
     y = bottom + 8 * dp;
     std::wstring note = L"滑鼠倍率是電腦送出去的位移再乘上這個數。視角靈敏度建議在手機 APP 調，這裡維持 1.00。鍵位一樣在手機 APP 或板子的網頁上設定。版本 " APP_VERSION;
     if (!vs || !ps) note += L"\n\n這台電腦編譯不了玻璃著色器，改用簡化的畫法。錯誤記錄在 %TEMP%\\keymapper-pc.log。";
@@ -1263,8 +1345,35 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         kick();
         return 0;
     }
+    case WM_KEYDOWN:
+    case WM_SYSKEYDOWN:
+        if (!key_recording) break;
+        if (wp == VK_SHIFT || wp == VK_CONTROL || wp == VK_MENU || wp == VK_LWIN || wp == VK_RWIN ||
+            wp == VK_CAPITAL || wp == VK_NUMLOCK || wp == VK_SCROLL) return 0;   // 修飾鍵：等主鍵
+        {
+            unsigned mods = (GetKeyState(VK_CONTROL) < 0 ? MOD_CONTROL : 0) | (GetKeyState(VK_MENU) < 0 ? MOD_ALT : 0) |
+                            (GetKeyState(VK_SHIFT) < 0 ? MOD_SHIFT : 0) | (GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0 ? MOD_WIN : 0);
+            if (wp == VK_ESCAPE && !mods) { record_key(false); kick(); return 0; }   // 取消，保留原本的
+            if (wp <= 0xFF) {
+                cfg_stop_mods = mods;
+                cfg_stop_vk = (unsigned)wp;
+                save_settings();
+                trace("結束接管改成 mods=%u vk=%u", mods, (unsigned)wp);
+            }
+            key_recorded_at = GetTickCount();
+            record_key(false);
+            kick();
+        }
+        return 0;
+    case WM_SYSKEYUP:                            // 錄製中或剛錄完放開 Alt：別打開系統選單
+        if (key_recording || GetTickCount() - key_recorded_at < 1500) return 0;
+        break;
     case WM_ACTIVATE:
-        if (LOWORD(wp) == WA_INACTIVE) { end_capture(); kick(); }   // 切到別的視窗：結束接管
+        if (LOWORD(wp) == WA_INACTIVE) {         // 切到別的視窗：結束接管、取消錄製
+            end_capture();
+            if (key_recording) record_key(false);
+            kick();
+        }
         return 0;
     case WM_TIMER:
         if (wp == 1) kick();                     // 每 0.5 秒更新回報率
@@ -1280,7 +1389,7 @@ static LRESULT CALLBACK proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
             }
         }
         return 0;
-    case WM_HOTKEY:                              // 沒在接管時按 Ctrl+Alt+F12：自己滑到底
+    case WM_HOTKEY:                              // 沒在接管時按結束接管的組合鍵：自己滑到底
         if (!io::capturing()) {
             ShowWindow(h, SW_RESTORE);
             SetForegroundWindow(h);
@@ -1381,7 +1490,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show)
     io::set_scale(cfg_scale);
     io::set_block_system(cfg_block);
     io::start(hwnd);
-    RegisterHotKey(hwnd, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_F12);
+    register_hotkey();
     SetTimer(hwnd, 1, 500, nullptr);
     ShowWindow(hwnd, show);
     trace("視窗已顯示");

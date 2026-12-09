@@ -138,6 +138,42 @@ static void key(uint8_t code, bool down)
 }
 
 static HHOOK kb_hook;
+static volatile unsigned stop_mods = MOD_CONTROL | MOD_ALT, stop_vk = VK_F12;   // 結束接管的組合鍵（MOD_*、VK_*）
+// 接管時按著的修飾鍵，鉤子自己記。被鉤子吃掉的按鍵不會更新 GetAsyncKeyState，所以不能靠它判斷 Ctrl、Alt
+static bool held_l[4], held_r[4];           // 0 Ctrl、1 Alt、2 Shift、3 Win
+
+static int mod_index(DWORD vk, bool *right)
+{
+    switch (vk) {
+    case VK_LCONTROL: *right = false; return 0;
+    case VK_RCONTROL: *right = true;  return 0;
+    case VK_LMENU:    *right = false; return 1;
+    case VK_RMENU:    *right = true;  return 1;
+    case VK_LSHIFT:   *right = false; return 2;
+    case VK_RSHIFT:   *right = true;  return 2;
+    case VK_LWIN:     *right = false; return 3;
+    case VK_RWIN:     *right = true;  return 3;
+    }
+    return -1;
+}
+
+static unsigned held_mods()
+{
+    static const unsigned BIT[4] = {MOD_CONTROL, MOD_ALT, MOD_SHIFT, MOD_WIN};
+    unsigned m = 0;
+    for (int i = 0; i < 4; i++) if (held_l[i] || held_r[i]) m |= BIT[i];
+    return m;
+}
+
+// 開始接管時（鉤子掛上前）讀一次實際按著的修飾鍵，之後由鉤子自己更新
+static void sync_held()
+{
+    static const int L[4] = {VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN}, R[4] = {VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN};
+    for (int i = 0; i < 4; i++) {
+        held_l[i] = GetAsyncKeyState(L[i]) & 0x8000;
+        held_r[i] = GetAsyncKeyState(R[i]) & 0x8000;
+    }
+}
 
 static LRESULT CALLBACK kb_proc(int code, WPARAM w, LPARAM l)
 {
@@ -145,8 +181,12 @@ static LRESULT CALLBACK kb_proc(int code, WPARAM w, LPARAM l)
     const KBDLLHOOKSTRUCT *k = (const KBDLLHOOKSTRUCT *)l;
     if (k->flags & LLKHF_INJECTED) return CallNextHookEx(kb_hook, code, w, l);   // 別的程式模擬的按鍵不管
     bool down = w == WM_KEYDOWN || w == WM_SYSKEYDOWN;
-    // 結束熱鍵 Ctrl+Alt+F12：不送給手機
-    if (k->vkCode == VK_F12 && (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_MENU) & 0x8000)) {
+    bool right;
+    int mi = mod_index(k->vkCode, &right);
+    if (mi >= 0) (right ? held_r : held_l)[mi] = down;
+    // 結束接管的組合鍵：不送給手機（要的修飾鍵都按著就算，多按了別的修飾鍵也行）
+    unsigned sm = stop_mods;
+    if (k->vkCode == stop_vk && (held_mods() & sm) == sm) {
         if (down) PostMessageW(notify_wnd, WM_IO_STOP, 0, 0);
         return 1;
     }
@@ -506,6 +546,7 @@ void io::begin_capture()
 {
     if (capture_on) return;
     clear_input();
+    sync_held();
     capture_on = true;
     SendMessageW(input_wnd, WM_HOOK, 1, 0);
 }
@@ -545,5 +586,6 @@ void io::request_mode(bool ios)
 
 void io::set_scale(float s) { EnterCriticalSection(&cs); scale = s; LeaveCriticalSection(&cs); }
 void io::set_block_system(bool b) { block_sys = b; }
+void io::set_stop_key(unsigned mods, unsigned vk) { stop_mods = mods; stop_vk = vk; }
 BoardStatus io::status() { return get_status(); }
 void io::rates(int *m, int *f) { *m = hz_mouse; *f = hz_frames; }
