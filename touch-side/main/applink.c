@@ -36,6 +36,8 @@ static void send_frame(uint8_t cmd, const uint8_t *data, uint16_t len)
     tud_vendor_write_flush();
 }
 
+static TickType_t edit_heard;                   // 最後一次收到「保持編輯」
+
 static void handle(uint8_t cmd, const uint8_t *d, uint16_t len)
 {
     static uint8_t buf[PROFILE_MAX_LEN];
@@ -56,6 +58,7 @@ static void handle(uint8_t cmd, const uint8_t *d, uint16_t len)
         break;
     case APP_SET_EDIT:
         if (len == 1) app_on_edit(EDIT_APP, d[0]);
+        if (len == 1 && d[0]) edit_heard = xTaskGetTickCount();
         break;
     case APP_PING: {
         uint8_t r[4] = {APP_PROTOCOL_VERSION, app_on_flags()};
@@ -73,7 +76,7 @@ static void app_task(void *arg)
 {
     static uint8_t rx[5 + PROFILE_MAX_LEN];
     uint16_t n = 0;
-    TickType_t last_rx = 0, last_cmd = 0, sampled = 0, sent = 0;
+    TickType_t last_rx = 0, sampled = 0, sent = 0;
     uint8_t prev[5] = {0};
     while (true) {
         uint8_t ev[2];
@@ -92,7 +95,9 @@ static void app_task(void *arg)
                 sent = now;
             }
         }
-        if (now - last_cmd > pdMS_TO_TICKS(3000)) app_on_edit(EDIT_APP, false);   // APP 關掉或當掉時恢復遊戲
+        // APP 編輯中每 0.5 秒送一次「保持編輯」，3 秒沒收到就恢復遊戲（APP 關掉、當掉，或 2.6.2 以前收起動畫時漏送結束）。
+        // 只看這個心跳，不看其他指令：APP 平常一直在送旋轉、游標心跳，看全部指令的話永遠不會逾時
+        if (now - edit_heard > pdMS_TO_TICKS(3000)) app_on_edit(EDIT_APP, false);
         if (n && now - last_rx > pdMS_TO_TICKS(200)) n = 0;                  // 丟棄不完整的幀
 
         uint8_t b;
@@ -105,7 +110,6 @@ static void app_task(void *arg)
             uint16_t len = rx[3] | rx[4] << 8;
             if (len > PROFILE_MAX_LEN) { n = 0; continue; }
             if (n < 5 + len) continue;
-            last_cmd = now;
             handle(rx[2], rx + 5, len);
             n = 0;
         }

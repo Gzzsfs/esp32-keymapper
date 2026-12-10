@@ -110,9 +110,10 @@ public class OverlayService extends Service implements UsbLink.Listener {
         @Override public void run() {
             usb.poll();
             sendRotation();
-            usb.send(UsbLink.CURSOR_ENABLE, (byte) (editor == null ? 1 : 0));
+            usb.send(UsbLink.CURSOR_ENABLE, (byte) (editor == null || closing != null ? 1 : 0));
             usb.send(UsbLink.CURSOR_RATE, (byte) store.cursorFps);
-            if (editor != null) usb.send(UsbLink.SET_EDIT, (byte) 1);
+            // 收起動畫期間 editor 還在，但已經送過「結束編輯」，不能再續命，否則 S3-B 會一直停在編輯模式不映射
+            if (editor != null && closing == null) usb.send(UsbLink.SET_EDIT, (byte) 1);
             h.postDelayed(this, 500);                    // S3-B 3 秒沒收到心跳會先藏起游標，間隔短一點才不會因為偶爾延遲就消失
         }
     };

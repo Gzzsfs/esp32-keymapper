@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-#define APP_VERSION L"1.2.0"
+#define APP_VERSION L"1.2.1"
 
 // 啟動和錯誤記錄，寫在 %TEMP%\keymapper-pc.log（main.cpp）
 void trace(const char *fmt, ...);
