@@ -198,6 +198,40 @@ int main(void)
         assert(fabsf(total - 2000 * speed * dir) < 30 && lifts > 1 && !M.touch[1].down && !M.touch[2].down);
         if (mode == 1) assert(worst <= 2);
     }
+    // 接力時新指同步移動（iOS）：模擬兩種遊戲——跟最早按下的手指、改跟最新按下的手指——各收到多少轉動
+    P.look_mode = LOOK_RELAY;
+    for (int follow = 0; follow <= 1; follow++) for (int speed = 2; speed <= 12; speed += 10) {
+        reset();
+        M.relay_min = 20; M.relay_short = 30; M.relay_long = 45; M.relay_follow = follow;
+        touch_t prev[3] = {0};
+        uint32_t pressed[3] = {0};
+        int track_old = 0, now_i = 0;
+        float got_old = 0, got_new = 0, worst_new = 0;
+        int stall_new = 0;
+        for (int i = 0; i < 3000; i++, now_i++) {
+            if (i < 2000) S.x += speed;
+            step(1);
+            for (int k = 1; k <= 2; k++) if (M.touch[k].down && !prev[k].down) pressed[k] = now_i;
+            // 跟最早的：一直跟同一指，它抬起才換另一指
+            if (!track_old || !M.touch[track_old].down) track_old = M.touch[1].down && (!M.touch[2].down || pressed[1] <= pressed[2]) ? 1 : M.touch[2].down ? 2 : 0;
+            if (track_old && prev[track_old].down) got_old += (M.touch[track_old].x - prev[track_old].x) * P.screen_w;
+            // 跟最新的：兩指都按著時跟後按下的那指
+            int nw = M.touch[1].down && M.touch[2].down ? (pressed[1] > pressed[2] ? 1 : 2) : M.touch[1].down ? 1 : M.touch[2].down ? 2 : 0;
+            float d = nw && prev[nw].down ? (M.touch[nw].x - prev[nw].x) * P.screen_w : 0;
+            got_new += d;
+            if (i > 50 && i < 1999) { stall_new = fabsf(d) < .01f ? stall_new + 1 : 0; if (stall_new > worst_new) worst_new = stall_new; }
+            for (int k = 1; k <= 2; k++) {
+                if (M.touch[k].down) assert(M.touch[k].x >= .449f && M.touch[k].x <= .801f);
+                prev[k] = M.touch[k];
+            }
+        }
+        printf("接力%s 速度%d：應轉 %d，跟最早的手指 %.0f，跟最新的手指 %.0f（最長停 %.0f ms）\n",
+               follow ? "（新指同步）" : "（新指等待）", speed, 2000 * speed, got_old, got_new, worst_new);
+        assert(fabsf(got_old - 2000 * speed) < 30);
+        if (follow) { assert(got_new > 2000 * speed * .97f); assert(worst_new <= 8); }   // 停頓不超過 120 Hz 的一幀
+        assert(!M.touch[1].down && !M.touch[2].down);
+    }
+    M.relay_follow = false; P.look_mode = 0;
     // 小區域快速橫移，量測停頓、單步跳幅及停手後的總位移
     P.look_w = F(.10);
     for (int mode = 0; mode < 3; mode++) {

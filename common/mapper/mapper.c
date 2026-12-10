@@ -43,6 +43,7 @@ void mapper_init(mapper_t *m)
     m->game_mode = true;
     m->slot_limit = MAPPER_SLOTS;
     m->relay_min = RELAY_MIN_MS;
+    m->catchup_window = CATCHUP_STEPS;
     m->relay_short = RELAY_SHORT_MS;
     m->relay_long = RELAY_MS;
     mapper_release(m);
@@ -268,7 +269,7 @@ static void step_look(mapper_t *m, const profile_t *p, int32_t dx, int32_t dy, u
         m->look_py = t->y * p->screen_h;
         m->relay = false;
         m->relay_ms = now;
-        m->catchup_steps = CATCHUP_STEPS; // 新指已按下，可在舊指抬起時繼續移動
+        m->catchup_steps = m->catchup_window; // 新指已按下，可在舊指抬起時繼續移動
     }
     if (!t->down) {
         if (m->carry_x == 0 && m->carry_y == 0) { m->look_rejoin = false; return; }
@@ -276,7 +277,7 @@ static void step_look(mapper_t *m, const profile_t *p, int32_t dx, int32_t dy, u
         m->look_py = y0 + h / 2;
         if (m->look_rejoin) look_start(m, x0, y0, w, h, &m->look_px, &m->look_py);
         m->look_rejoin = false;
-        m->catchup_steps = CATCHUP_STEPS;
+        m->catchup_steps = m->catchup_window;
         m->look_press_ms = now;
         t->down = true;                                   // 先按下，停一下才移動
     } else if (now - m->look_press_ms < (steady ? STEADY_MS : LOOK_SETTLE_MS)) {
@@ -298,6 +299,14 @@ static void step_look(mapper_t *m, const profile_t *p, int32_t dx, int32_t dy, u
         // 超出區域的部分留到換手後再走；限制上限，避免極端靈敏度下停不下來
         m->carry_x = clampf(pending_x + (nx - cx), -w, w);
         m->carry_y = clampf(pending_y + (ny - cy), -h, h);
+        if (m->relay && m->relay_follow && now - m->relay_ms >= LOOK_SETTLE_MS) {   // 新指同步移動
+            touch_t *o = &m->touch[m->look_slot == 1 ? 2 : 1];
+            // 第一次跟動補上新指按住不動那幾 ms 舊指走過的距離（遊戲若改跟新指，這段才不會丟）
+            float ax = m->relay_moving ? m->look_px : m->relay_ax, ay = m->relay_moving ? m->look_py : m->relay_ay;
+            m->relay_moving = true;
+            o->x = clampf((o->x * p->screen_w + cx - ax) / p->screen_w, x0 / p->screen_w, (x0 + w) / p->screen_w);
+            o->y = clampf((o->y * p->screen_h + cy - ay) / p->screen_h, y0 / p->screen_h, (y0 + h) / p->screen_h);
+        }
         m->look_px = cx;
         m->look_py = cy;
         if (!relay_mode) {
@@ -318,6 +327,9 @@ static void step_look(mapper_t *m, const profile_t *p, int32_t dx, int32_t dy, u
                 m->relay = true;
                 m->relay_ms = now;
                 m->relay_hold = random_ms(m, m->relay_short, m->relay_long);
+                m->relay_moving = false;
+                m->relay_ax = cx;
+                m->relay_ay = cy;
             }
         }
     }

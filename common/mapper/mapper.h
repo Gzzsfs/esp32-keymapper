@@ -30,6 +30,13 @@ typedef struct {
     // 雙指接力的交接時間（毫秒）：新指按下後至少等 relay_min 才放開舊指，平常重疊 relay_short..relay_long（隨機）。
     // 預設照 Android 調；iOS 的觸控經縮放轉換，新指的按下晚一點才到遊戲，要重疊久一點
     uint8_t relay_min, relay_short, relay_long;
+    // 接力重疊期間新指也跟著動（按下停 LOOK_SETTLE_MS 後和舊指同步位移）：遊戲若改跟最新按下的手指，
+    // 重疊期間轉動也不會停。2026-12-10 iOS 實測接力本身沒有空檔，但新指要原地停 38–46 ms，推測是黏手的原因
+    bool relay_follow;
+    // 視角手指按下（起步、換手）後，累積的位移分幾步補完（每步約 1 ms）。預設 12；iOS 用 3（2026-12-10 實測起步較跟手）
+    uint8_t catchup_window;
+    bool relay_moving;                     // relay_follow：新指已經開始跟動
+    float relay_ax, relay_ay;              // relay_follow：接力開始時舊指的位置（新指第一次跟動時補上舊指這段走過的距離）
     // 游標用手機系統的指標（iOS：AssistiveTouch 的圓形指標）：游標期間不出觸點，
     // 鼠標位移和左鍵改放進 mouse_dx/dy、mouse_buttons，由呼叫端當普通滑鼠送出
     bool cursor_system;

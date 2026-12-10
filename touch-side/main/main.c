@@ -2,6 +2,7 @@
 // 接線：B GPIO18(RX) <- A GPIO17(TX)，B GPIO17(TX) -> A GPIO18(RX)，GND 相連
 // COM 口（2 Mbps）也接受同樣的 kmlink 幀：Windows 版從這裡送鍵鼠，不用 S3-A。S3-A 在線時優先。
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -174,6 +175,35 @@ static void apply_mode_request(void)
     esp_restart();
 }
 
+// 觸控測試（2026-12-10，查 iOS 視角黏手）：電腦從 COM 口送「#KMTEST 間隔ms」，板子忽略鍵鼠，
+// 用一根手指在手機直放座標從 (0.2, 0.5) 畫到 (0.8, 0.5)，同一段距離分別用 1000、300、100、50、25 ms 走完，
+// 每筆先按住 150 ms、走完停 300 ms 再抬起、間隔 500 ms。位置每「間隔ms」才更新一次（模擬不同的回報率）。
+// 手機上用 ios-latency 的 TouchProbe 看每筆實際收到的距離、移動時間和取樣頻率。
+static const uint16_t TEST_MOVE_MS[] = {1000, 300, 100, 50, 25};
+static volatile uint32_t test_start;
+static volatile uint8_t test_step;          // 0 = 沒在測
+
+static bool test_touch(uint32_t t, touch_t *f)
+{
+    for (int i = 0; i < (int)(sizeof TEST_MOVE_MS / sizeof TEST_MOVE_MS[0]); i++) {
+        uint32_t d = TEST_MOVE_MS[i], len = 150 + d + 300 + 500;
+        if (t >= len) { t -= len; continue; }
+        f->y = .5f;
+        f->down = t < 150 + d + 300;
+        if (t < 150) f->x = .2f;
+        else if (t < 150 + d) { uint32_t k = t - 150; k -= k % test_step; f->x = .2f + .6f * k / d; }
+        else f->x = .8f;
+        return true;
+    }
+    return false;
+}
+
+// 視角接力測試：「#KMLOOK 速度」= 1.5 秒內每 ms 往右多送「速度」點滑鼠位移（照鍵位的靈敏度、視角區域、接力規則），
+// 手機上看接力時有沒有「沒有手指在動」的空檔。要接著 S3-A（鍵鼠在線）才會跑映射。
+static volatile uint32_t look_test_start;
+static volatile uint8_t look_test_v;
+static uint16_t look_test_acc;
+
 // COM 口（電腦）送來的文字指令，夾在 kmlink 幀之間：「#KMSET ios=0」或「#KMSET ios=1」，換行結尾。
 // kmlink 幀裡剛好出現整行指令的機率可以忽略；其他 byte 一律丟掉
 typedef struct { char buf[24]; uint8_t len; } cmd_rx_t;
@@ -186,6 +216,13 @@ static void cmd_feed(cmd_rx_t *c, uint8_t b)
         c->buf[c->len] = 0;
         if (!strcmp(c->buf, "#KMSET ios=0")) app_request_mode(false);
         else if (!strcmp(c->buf, "#KMSET ios=1")) app_request_mode(true);
+        else if (!strncmp(c->buf, "#KMTEST ", 8)) {
+            int step = atoi(c->buf + 8);
+            if (step >= 1 && step <= 50) { test_start = now_ms(); test_step = step; printf("#KMTEST 開始，每 %d ms 更新一次\n", step); }
+        } else if (!strncmp(c->buf, "#KMLOOK ", 8)) {
+            int v = atoi(c->buf + 8);
+            if (v >= 1 && v <= 100) { look_test_start = now_ms(); look_test_v = v; printf("#KMLOOK 開始，每 ms %d 點\n", v); }
+        }
         c->len = 0;
         return;
     }
@@ -375,6 +412,9 @@ static void report_keys(const kmlink_state_t *in, int32_t wheel)
     }
 }
 
+// iOS 只移動時最短 8 ms 送一次（約 125 次/秒，貼近 120 Hz 畫面；按下、抬起照樣立刻送）。
+// 2026-12-10 實測：每 ms 都送時 iPhone 每幀收到 4 或 5 筆、轉動忽快忽慢；8 ms 搭配 3 步補位手感最接近 Android
+#define IOS_TOUCH_MS 8
 #ifndef TOUCH_MS_DEFAULT
 #define TOUCH_MS_DEFAULT 0                  // 鍵位沒指定回報率時的最短間隔；2026-12-05 測過 4（250 次/秒），對卡頓沒有幫助
 #endif
@@ -403,6 +443,11 @@ static void map_task(void *arg)
         prev = now;
         kmlink_state_t in;
         bool up = get_input(&in, now);
+        if (look_test_v) {
+            if (now - look_test_start < 1500) look_test_acc += look_test_v;
+            else { look_test_v = 0; printf("#KMLOOK 結束\n"); }
+        }
+        in.x += look_test_acc;                   // 測試結束後維持同一個偏移，不會多出位移
 
         xSemaphoreTake(lock, portMAX_DELAY);
         if (edit_src & EDIT_WEB && (int32_t)(now - web_edit_ms) > 3000) set_edit(edit_src & ~EDIT_WEB);   // 網頁關掉了
@@ -455,7 +500,13 @@ static void map_task(void *arg)
         uint8_t mb = pointer ? mapper.mouse_buttons : 0;
         int32_t mdx = pointer ? mapper.mouse_dx : 0, mdy = pointer ? mapper.mouse_dy : 0;
         mapper.mouse_dx = mapper.mouse_dy = mapper.mouse_wheel = 0;
-        uint8_t min_ms = profile.touch_ms ? profile.touch_ms : TOUCH_MS_DEFAULT;
+        uint8_t min_ms = usb_ios() ? IOS_TOUCH_MS : profile.touch_ms ? profile.touch_ms : TOUCH_MS_DEFAULT;
+        if (test_step) {                         // 觸控測試：只留一根腳本手指
+            touch_t f;
+            for (int i = 0; i < MAPPER_SLOTS; i++) panel[i].down = false;
+            if (test_touch(now - test_start, &f)) { panel[0] = f; min_ms = 0; }
+            else { test_step = 0; printf("#KMTEST 結束\n"); }
+        }
         xSemaphoreGive(lock);
         usb_send_touch(panel, now, min_ms);
         if (usb_ios()) usb_send_mouse(mb, mdx, mdy, 0);
@@ -483,6 +534,10 @@ void app_main(void)
         mapper.relay_min = 20;
         mapper.relay_short = 30;
         mapper.relay_long = 45;
+        // 重疊期間新指也跟著動：2026-12-10 TouchProbe 實測 iOS 的接力本身沒有空檔，但新指原地停 38–46 ms；
+        // 遊戲若改跟最新按下的手指，這段轉動就丟了（模擬快甩只剩 52%），同步後 97%
+        mapper.relay_follow = true;
+        mapper.catchup_window = 3;          // 起步、換手累積的位移 3 步補完（原本 12 步，iOS 起步慢半拍）
         mapper.cursor_system = true;        // 遊戲游標用 AssistiveTouch 的系統指標（iPhone 上沒有 APP 畫游標）
     }
     usb_init(ios);
@@ -517,7 +572,7 @@ void app_main(void)
         loop_gap = 0;
         // 有觸控時每秒一行，用來分辨卡頓出在哪一段：鍵鼠輸入 -> 映射 -> USB -> 手機
         if (n != last) ESP_LOGI(TAG, "觸控 %lu 次/秒（限 %u ms），最長間隔 %lu ms，USB 忙 %lu，新按下 %lu｜鍵鼠幀最長間隔 %lu ms，CRC 錯 %lu｜映射迴圈最長 %lu ms",
-                                (unsigned long)(n - last), profile.touch_ms ? profile.touch_ms : TOUCH_MS_DEFAULT, (unsigned long)gap, (unsigned long)busy, (unsigned long)downs,
+                                (unsigned long)(n - last), usb_ios() ? IOS_TOUCH_MS : profile.touch_ms ? profile.touch_ms : TOUCH_MS_DEFAULT, (unsigned long)gap, (unsigned long)busy, (unsigned long)downs,
                                 (unsigned long)in_gap, (unsigned long)sources[0].rx.crc_errors, (unsigned long)lg);
         last = n;
     }
