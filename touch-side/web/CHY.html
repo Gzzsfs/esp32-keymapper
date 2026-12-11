@@ -900,8 +900,9 @@ function panel() {
   if (sel === JOY) {
     ['上', '左', '下', '右'].forEach((s, i) => keyField(box, s, p.joyCodes[i], c => p.joyCodes[i] = c));
     toggle(box, 'Shift 奔跑', p.sprintOn, v => { p.sprintOn = v; commit(); panel(); });
-    note(box, '先把綠圈對準遊戲輪盤，再上下拖動奔跑鈕對準遊戲的奔跑圖示。按住 Shift 和前進鍵奔跑。');
+    note(box, '先把綠圈對準遊戲輪盤，再上下拖動奔跑鈕對準遊戲的奔跑圖示。' + (p.sprintToggle ? '按一下 Shift 開始奔跑（前進時），再按一下或停下來就取消。' : '按住 Shift 和前進鍵奔跑。'));
     if (p.sprintOn) {
+      segments(box, '奔跑方式', ['按住 Shift', '按一下切換'], p.sprintToggle ? 1 : 0, k => { p.sprintToggle = k === 1; commit(); panel(); });
       slider(box, '奔跑時斜向角度', v => Math.round(v) + '°', p.sprintAngle, 0, 80, false, v => p.sprintAngle = Math.round(v));
       note(box, '奔跑中按左或右鍵，手指繞輪盤中心往側邊轉這個角度。斜跑時停下來，就調小一點。');
     }
@@ -925,7 +926,9 @@ function panel() {
     box.append(el('button', { className: 'btn wide', textContent: '放回正上方', on: { click: () => { dummy.x = .5; dummy.y = .01; saveDummy(); draw(); } } }));
   } else if (sel === CURSOR) {
     note(box, (p.cursorHold ? `按住「${P.keyName(p.toggleCode)}」顯示遊戲游標，放開就隱藏。` : `按「${P.keyName(p.toggleCode)}」顯示遊戲游標，再按一次隱藏。`)
-      + '游標每次都從這個十字出現，拖動十字可以改位置。網頁版看不到箭頭，要裝 APP 才會顯示。按鍵和呼出方式在 APP 的「設定」更改，所有遊戲共用。', true);
+      + '游標每次都從這個十字出現，拖動十字可以改位置。網頁版看不到箭頭，要裝 APP 才會顯示。呼出的按鍵在 APP 的「設定」更改。', true);
+    segments(box, '呼出方式', ['按一下切換', '按住顯示'], p.cursorHold ? 1 : 0, k => { p.cursorHold = k === 1; commit(); panel(); });
+    note(box, '有裝 APP 時，APP「設定」裡的呼出方式會蓋過這裡（APP 的設定所有遊戲共用）。');
     note(box, 'iPhone 模式改用系統的圓形指標（要打開 AssistiveTouch）：從指標原本的位置出現，不看這個十字。');
     box.append(el('button', { className: 'btn wide', textContent: '放回畫面中心', on: { click: () => { p.cursorX = p.cursorY = .5; commit(); } } }));
   } else {
@@ -933,8 +936,10 @@ function panel() {
     const key = keyField(box, '按鍵', n.code, c => n.code = c);
     segments(box, '觸發方式', ['按住', '切換', '滑動', '多功能', '背包'], n.type - 1, k => { n.type = k + 1; commit(); panel(); });
     note(box, n.type === P.MENU ? '短按：點一下這個位置。長按：手指按住不放，用鼠標拖向要選的東西（像武器輪盤），放開按鍵就選取。'
-      : n.type === P.BAG ? '第一次按：點「開」打開背包。再按一次：點「關」關閉背包。之後輪流。把「開」對準遊戲的背包按鈕，拖動「關」對準背包畫面裡的關閉按鈕。'
+      : n.type === P.BAG ? (n.bagHold ? '按住按鍵：點「開」打開背包，同時叫出遊戲游標。放開按鍵：點「關」關閉背包，游標一起收起。' : '按一下：點「開」打開背包，同時叫出遊戲游標。再按一下：點「關」關閉背包，游標一起收起。')
+        + '把「開」對準遊戲的背包按鈕，拖動「關」對準背包畫面裡的關閉按鈕。'
       : '按住：跟著按鍵按下和放開。切換：按一下按住，再按一下放開。滑動：從按鍵滑到藍色圓點。多功能：短按點擊，長按用鼠標選擇。');
+    if (n.type === P.BAG) segments(box, '打開方式', ['按一下切換', '按住打開'], n.bagHold ? 1 : 0, k => { n.bagHold = k === 1; commit(); panel(); });
     if (n.type === P.HOLD && n.code !== 0xF5 && n.code !== 0xF6) {
       segments(box, '按下後', ['按住', '點後按住', '連點', '放開才點'], n.mode, k => { n.mode = k; commit(); panel(); });
       note(box, MODE_NOTES[n.mode]);

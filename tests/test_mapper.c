@@ -149,6 +149,18 @@ int main(void)
     reset(); S.mods = 2; S.keys[0] = 0x1A; step(1); assert(M.joy_px == 0 && M.joy_py == 0); step(130); assert(joy_at(0, -2.8f));   // 一開始就奔跑
     S.keys[0] = 0x16; step(250); assert(joy_at(0, 1)); S.keys[0] = 0x04; step(120); assert(joy_at(-1, 0));                     // 後退、橫移不奔跑
     P.sprint_percent = 800; S.keys[0] = 0x1A; step(400); assert(M.touch[0].y >= 0 && M.touch[0].y < .02f);                    // 不出螢幕
+    // 切換奔跑：按一下 Shift 鎖定（放開仍奔跑），再按一下取消；停下來自動取消
+    P.sprint_percent = 280; P.sprint_toggle = true; S.mods = 0; S.keys[0] = 0; reset();
+    S.keys[0] = 0x1A; step(200); assert(joy_at(0, -1));
+    S.mods = 2; step(1); S.mods = 0; step(500); assert(joy_at(0, -2.8f));       // 按一下就一直跑
+    S.mods = 2; step(1); S.mods = 0; step(300); assert(joy_at(0, -1));          // 再按一下取消
+    S.mods = 2; step(1); S.mods = 0; step(500); assert(joy_at(0, -2.8f));
+    S.keys[0] = 0; step(150); assert(!downs());                                  // 停下來
+    S.keys[0] = 0x1A; step(300); assert(joy_at(0, -1));                          // 再走：不再奔跑
+    S.mods = 2; step(300); assert(joy_at(0, -2.8f));                             // 按住 Shift 等於按一下
+    S.mods = 0; step(300); assert(joy_at(0, -2.8f));
+    S.mods = 0x20; step(1); S.mods = 0; step(300); assert(joy_at(0, -1));       // 右 Shift 也能取消
+    S.keys[0] = 0; step(150); P.sprint_toggle = false;
     P.sprint_percent = 0; S.mods = 0; S.keys[0] = 0;
 
     // 每次按下可有不同落點，同一次長按或轉向不重抽。
@@ -364,6 +376,30 @@ int main(void)
         assert(M.bag_open >> bi & 1);
         mapper_release(&M); S.keys[0] = 0x2B; step(1); assert(AT(M.touch[2], .7f, .2f));   // 斷線後仍記得要關閉
         S.keys[0] = 0; step(30);
+        // 打開背包同時叫出游標（從設定的位置出現），關閉時一起收起
+        reset(); M.cursor_enabled = true;
+        S.keys[0] = 0x2B; step(1); assert(AT(M.touch[2], .3f, .3f)); step(5); assert(M.cursor_active && near(M.cursor_x, .5f) && near(M.cursor_y, .5f));
+        S.keys[0] = 0; step(30);
+        S.x += 240; step(1); assert(near(M.cursor_x, .6f));
+        S.keys[0] = 0x2B; step(1); assert(AT(M.touch[2], .7f, .2f)); step(5); assert(!M.cursor_active && !M.cursor_on);
+        S.keys[0] = 0; step(30);
+        S.keys[1] = 0x35; step(1); S.keys[1] = 0; step(5); assert(M.cursor_active);   // 單獨呼出游標不影響背包
+        S.keys[0] = 0x2B; step(1); assert(AT(M.touch[2], .3f, .3f)); step(5); assert(M.cursor_active);
+        S.keys[0] = 0; step(30);
+        S.keys[0] = 0x2B; step(1); step(5); assert(!M.cursor_active); S.keys[0] = 0; step(30);
+        // 按住模式：按住打開背包並叫出游標，放開就關閉、游標收起
+        P.nodes[bi].flags = NF_BAG_HOLD; reset(); M.cursor_enabled = true;
+        for (int round = 0; round < 3; round++) {
+            S.keys[0] = 0x2B; step(1); assert(downs() == 1 && AT(M.touch[2], .3f, .3f)); step(5); assert(M.cursor_active);
+            step(300); assert(M.cursor_active && (M.bag_open >> bi & 1) && !M.touch[2].down);   // 按住期間不再點
+            S.keys[0] = 0; step(1); assert(AT(M.touch[2], .7f, .2f) && M.touch[2].down); step(5); assert(!M.cursor_active);
+            step(30); assert(!downs() && !(M.bag_open >> bi & 1));
+        }
+        S.keys[0] = 0x2B; step(3); S.keys[0] = 0; step(1);                   // 很快放開：等「開」點完才點「關」
+        assert(AT(M.touch[2], .3f, .3f));
+        step(30); assert(!(M.bag_open >> bi & 1)); step(30); assert(!downs());
+        P.nodes[bi].flags = 0;
+        M.cursor_enabled = false;
         #undef AT
         P = keep;
     }

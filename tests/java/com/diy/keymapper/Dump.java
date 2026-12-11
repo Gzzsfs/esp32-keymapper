@@ -92,11 +92,14 @@ public class Dump {
         Profile g = new Profile(); g.copyFrom(p3);
         check(!g.hasBag() && g.toBytes()[42] == 0);
         g.cursorHold = true;
-        Profile.Node bag = new Profile.Node(Profile.BAG, 0x2B, .3f, .25f); bag.x2 = .75f; bag.y2 = .1f; g.nodes.add(bag);
-        check(g.hasBag() && g.toBytes()[42] == 1 && g.toBytes()[2] == 3);
+        g.sprintToggle = true; check(g.toBytes()[42] == 3);
+        Profile t2 = new Profile(); t2.copyFrom(p); t2.sprintToggle = true;
+        check(t2.toBytes()[2] == 2 && t2.toBytes()[42] == 2 && Profile.fromBytes(t2.toBytes()).sprintToggle);   // 切換奔跑不需要版本 3
+        Profile.Node bag = new Profile.Node(Profile.BAG, 0x2B, .3f, .25f); bag.x2 = .75f; bag.y2 = .1f; bag.bagHold = true; g.nodes.add(bag);
+        check(g.hasBag() && g.toBytes()[42] == 3 && g.toBytes()[2] == 3);
         java.nio.file.Files.write(java.nio.file.Paths.get(a[4]), g.toBytes());
         Profile rg = Profile.fromBytes(g.toBytes());
-        check(rg.cursorHold && rg.nodes.get(7).type == Profile.BAG && java.util.Arrays.equals(rg.toBytes(), g.toBytes()));
+        check(rg.cursorHold && rg.sprintToggle && rg.nodes.get(7).type == Profile.BAG && rg.nodes.get(7).bagHold && rg.nodes.get(7).mode == Profile.MODE_HOLD && java.util.Arrays.equals(rg.toBytes(), g.toBytes()));
         byte[] b5 = g.toBytes().clone(); b5[52 + 7 * 18] = 6; check(Profile.fromBytes(b5) == null);   // 沒有第 6 種
         check(g.uses(0x2B).contains("按鍵（背包）") && g.uses(0x35).contains("按住顯示游標"));
     }

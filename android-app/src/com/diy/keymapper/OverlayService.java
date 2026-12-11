@@ -704,10 +704,13 @@ public class OverlayService extends Service implements UsbLink.Listener {
             ui.segments(panel, "觸發方式", new String[]{"按住", "切換", "滑動", "多功能", "背包"}, n.type - 1,
                     k -> { n.type = k + 1; canvas.invalidate(); commit(); h.post(() -> { if (canvas != null && canvas.selected == n) showPanel(n); }); });
             ui.note(panel, n.type == Profile.MENU ? "短按：點一下這個位置。長按：手指按住不放，用鼠標拖向要選的東西（像武器輪盤），放開按鍵就選取。"
-                    : n.type == Profile.BAG ? "第一次按：點「開」打開背包。再按一次：點「關」關閉背包。之後輪流。把「開」對準遊戲的背包按鈕，「關」對準背包畫面裡的關閉按鈕。"
+                    : n.type == Profile.BAG ? (n.bagHold ? "按住按鍵：點「開」打開背包，同時叫出遊戲游標。放開按鍵：點「關」關閉背包，游標一起收起。" : "按一下：點「開」打開背包，同時叫出遊戲游標。再按一下：點「關」關閉背包，游標一起收起。")
+                      + "把「開」對準遊戲的背包按鈕，「關」對準背包畫面裡的關閉按鈕。"
                     : "按住：跟著按鍵按下和放開。切換：按一下按住，再按一下放開。滑動：從按鍵滑到藍色圓點。多功能：短按點擊，長按用鼠標選擇。", ui.sub);
             Runnable again = () -> h.post(() -> { if (canvas != null && canvas.selected == n) showPanel(n); });
             boolean wheel = n.code == 0xF5 || n.code == 0xF6;
+            if (n.type == Profile.BAG)
+                ui.segments(panel, "打開方式", new String[]{"按一下切換", "按住打開"}, n.bagHold ? 1 : 0, k -> { n.bagHold = k == 1; commit(); again.run(); });
             if (n.type == Profile.HOLD && !wheel) {
                 ui.segments(panel, "按下後", new String[]{"按住", "點後按住", "連點", "放開才點"}, n.mode,
                         k -> { n.mode = k; commit(); again.run(); });
@@ -735,9 +738,11 @@ public class OverlayService extends Service implements UsbLink.Listener {
         } else if (item == EditorView.JOYSTICK) {
             String[] names = {"上", "左", "下", "右"};
             for (int i = 0; i < 4; i++) { int k = i; keyField(names[i], p.joyCodes[i], c -> p.joyCodes[k] = c); }
-            ui.toggle(panel, "Shift 奔跑", "先把綠圈對準遊戲輪盤，再上下拖動奔跑鈕對準遊戲的奔跑圖示。按住 Shift 和前進鍵奔跑。", p.sprintOn,
+            ui.toggle(panel, "Shift 奔跑", "先把綠圈對準遊戲輪盤，再上下拖動奔跑鈕對準遊戲的奔跑圖示。" + (p.sprintToggle ? "按一下 Shift 開始奔跑（前進時），再按一下或停下來就取消。" : "按住 Shift 和前進鍵奔跑。"), p.sprintOn,
                     v -> { p.sprintOn = v; canvas.invalidate(); commit(); h.post(() -> { if (canvas != null) showPanel(EditorView.JOYSTICK); }); });
             if (p.sprintOn) {
+                ui.segments(panel, "奔跑方式", new String[]{"按住 Shift", "按一下切換"}, p.sprintToggle ? 1 : 0,
+                        k -> { p.sprintToggle = k == 1; commit(); h.post(() -> { if (canvas != null) showPanel(EditorView.JOYSTICK); }); });
                 ui.slider(panel, "奔跑時斜向角度", "%.0f°", p.sprintAngle, 0, 80, false, v -> p.sprintAngle = Math.round(v), this::commit);
                 ui.note(panel, "奔跑中按左或右鍵，手指繞輪盤中心往側邊轉這個角度。斜跑時停下來，就調小一點。", ui.sub);
             }

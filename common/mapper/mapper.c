@@ -57,6 +57,7 @@ void mapper_release(mapper_t *m)
     memset(m->node, 0, sizeof m->node);
     for (int i = 0; i < PROFILE_MAX_NODES; i++) m->node[i].slot = -1;
     m->cursor_active = m->cursor_on = m->suppress_left = m->cursor_gap = m->left_prev = m->menu_active = false;
+    m->sprint_latched = m->shift_prev = false;
     reset_look(m);
     m->joy_px = m->joy_py = 0;
 }
@@ -171,6 +172,13 @@ static void step_joystick(mapper_t *m, const profile_t *p, const kmlink_state_t 
     touch_t *t = &m->touch[0];
     float r = frac(p->joy_r) * p->screen_h;
     bool idle = tx == 0 && ty == 0, returning = t->down && m->joy_tx == 0 && m->joy_ty == 0;
+    bool shift = (in->mods & 0x22) != 0;                 // 左右 Shift
+    if (p->sprint_toggle) {                              // 切換奔跑：按一下 Shift 鎖定，再按一下取消；放開所有方向鍵停下來也取消
+        if (shift && !m->shift_prev) m->sprint_latched = !m->sprint_latched;
+        if (idle && t->down && !returning) m->sprint_latched = false;
+    }
+    m->shift_prev = shift;
+    bool sprint = p->sprint_toggle ? m->sprint_latched : shift;
     if (!t->down && !idle) joy_center(m, p);                // 按住期間不再換位置，否則輪盤會漂移
     if (idle) {
         // 在輪盤內直接抬起；在奔跑鈕附近抬起可能鎖定自動奔跑，所以先拉回中心
@@ -182,7 +190,7 @@ static void step_joystick(mapper_t *m, const profile_t *p, const kmlink_state_t 
             m->joy_px = m->joy_py = 0;
             return;
         }
-    } else if (p->sprint_percent && ty < 0 && (in->mods & 0x22) && r > 0) {
+    } else if (p->sprint_percent && ty < 0 && sprint && r > 0) {
         // 左右 Shift + 前進：同一根手指拖到輪盤正上方的奔跑鈕。同時按左右鍵時，觸點保持奔跑距離、
         // 繞輪盤中心往側邊轉 sprint_angle 度，遊戲依觸點相對輪盤中心的方向斜跑
         float reach = fmaxf(1, fminf(p->sprint_percent / 100.f, m->joy_cy * p->screen_h / r));
@@ -380,8 +388,12 @@ static bool press_node(mapper_t *m, const profile_t *p, int i, uint32_t now)
     float x = frac(n->x), y = frac(n->y), dx, dy;
     if (n->type == NODE_BAG) {                          // 背包：打開、關閉輪流點兩個位置
         uint64_t bit = (uint64_t)1 << i;
-        if (m->bag_open & bit) { x = frac(n->x2); y = frac(n->y2); }
+        bool closing = m->bag_open & bit;
+        if (closing) { x = frac(n->x2); y = frac(n->y2); }
         m->bag_open ^= bit;
+        // 打開背包同時叫出遊戲游標（從設定的位置出現），關閉時一起收起；下一步 mapper_step 生效
+        m->cursor_on = !closing;
+        if (!closing) m->cursor_fresh = true;
     }
     float x2 = n->type == NODE_SWIPE ? frac(n->x2) : x;
     float y2 = n->type == NODE_SWIPE ? frac(n->y2) : y;
@@ -503,6 +515,13 @@ static void step_nodes(mapper_t *m, const profile_t *p, const kmlink_state_t *in
             }
 
             if (flagged) { step_flagged(m, p, i, down, now); continue; }
+            if (n->type == NODE_BAG && (n->flags & NF_BAG_HOLD)) {
+                // 按住模式：背包開著與否跟著按鍵走，不一致就點一下（按下點「開」、放開點「關」）。
+                // 上一下還沒點完（手指還按著）就等下一圈，手指用完也下一圈再試
+                if (down != ((m->bag_open >> i) & 1) && *slot < 0) press_node(m, p, i, now);
+                m->node[i].pressed = down;
+                continue;
+            }
             // 手指用完時不記成已按下，下一圈再試，空出來就補按（否則要放開重按才有反應）
             if (down && !m->node[i].pressed && *slot < 0 && !press_node(m, p, i, now)) continue;
             m->node[i].pressed = down;

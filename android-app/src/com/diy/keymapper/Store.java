@@ -84,7 +84,7 @@ final class Store {
         o.put("joyOn", p.joyOn).put("joyX", p.joyX).put("joyY", p.joyY).put("joyR", p.joyR);
         JSONArray jc = new JSONArray();
         for (int c : p.joyCodes) jc.put(c);
-        o.put("joyCodes", jc).put("sprintOn", p.sprintOn).put("sprintReach", p.sprintReach).put("sprintAngle", p.sprintAngle);
+        o.put("joyCodes", jc).put("sprintOn", p.sprintOn).put("sprintReach", p.sprintReach).put("sprintAngle", p.sprintAngle).put("sprintToggle", p.sprintToggle);
         o.put("joyRangeOn", p.joyRangeOn).put("joyRangeX", p.joyRangeX).put("joyRangeY", p.joyRangeY).put("joyRangeW", p.joyRangeW).put("joyRangeH", p.joyRangeH);
         o.put("cursorX", p.cursorX).put("cursorY", p.cursorY);
         o.put("lookOn", p.lookOn).put("lookX", p.lookX).put("lookY", p.lookY).put("lookW", p.lookW).put("lookH", p.lookH);
@@ -93,7 +93,7 @@ final class Store {
         for (Profile.Node n : p.nodes)
             ns.put(new JSONObject().put("type", n.type).put("code", n.code).put("x", n.x).put("y", n.y).put("x2", n.x2).put("y2", n.y2)
                     .put("size", n.size).put("menuR", n.menuR).put("menuSens", n.menuSens)
-                    .put("mode", n.mode).put("holdMs", n.holdMs).put("repeatMs", n.repeatMs).put("radius", n.radius));
+                    .put("mode", n.mode).put("holdMs", n.holdMs).put("repeatMs", n.repeatMs).put("radius", n.radius).put("bagHold", n.bagHold));
         return o.put("nodes", ns);
     }
 
@@ -106,7 +106,8 @@ final class Store {
         for (int i = 0; i < 4; i++) p.joyCodes[i] = o.getJSONArray("joyCodes").getInt(i);
         p.sprintOn = o.optBoolean("sprintOn", false);    // 舊存檔沒有這兩項
         p.sprintReach = Math.max(1.1f, Math.min(8f, (float) o.optDouble("sprintReach", 2.8)));
-        p.sprintAngle = Math.max(0, Math.min(80, o.optInt("sprintAngle", 45)));   // 以下是 APP 2.0 新增，舊存檔用預設值
+        p.sprintAngle = Math.max(0, Math.min(80, o.optInt("sprintAngle", 45)));
+        p.sprintToggle = o.optBoolean("sprintToggle", false);    // APP 2.6.5 新增   // 以下是 APP 2.0 新增，舊存檔用預設值
         p.cursorX = (float) o.optDouble("cursorX", .5); p.cursorY = (float) o.optDouble("cursorY", .5);
         p.joyRangeOn = o.optBoolean("joyRangeOn", false);                // 以下是 APP 2.2 新增
         p.joyRangeX = (float) o.optDouble("joyRangeX", p.joyRangeX); p.joyRangeY = (float) o.optDouble("joyRangeY", p.joyRangeY);
@@ -126,6 +127,7 @@ final class Store {
             n.holdMs = Math.max(0, Math.min(5000, j.optInt("holdMs", 0)));
             n.repeatMs = Math.max(Profile.REPEAT_MIN, Math.min(5000, j.optInt("repeatMs", 100)));
             n.radius = Math.max(1, Math.min(255, j.optInt("radius", Profile.RADIUS)));
+            n.bagHold = j.optBoolean("bagHold", false);           // APP 2.6.5 新增
             p.nodes.add(n);
         }
         return p;

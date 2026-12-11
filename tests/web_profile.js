@@ -67,11 +67,11 @@ assert(r3.joyRangeOn && r3.nodes[0].mode === P.MODE_REPEAT && r3.nodes[0].repeat
 {
   const g = JSON.parse(JSON.stringify(v));
   assert.strictEqual(P.toBytes(g)[42], 0);
-  g.cursorHold = true;
-  const bag = P.node(P.BAG, 0x2B, .3, .25); bag.x2 = .75; bag.y2 = .1; g.nodes.push(bag);
+  g.cursorHold = true; g.sprintToggle = true;
+  const bag = P.node(P.BAG, 0x2B, .3, .25); bag.x2 = .75; bag.y2 = .1; bag.bagHold = true; g.nodes.push(bag);
   assert.deepStrictEqual(Array.from(P.toBytes(g)), Array.from(p5), '背包鍵：網頁和 APP 寫出的鍵位不同');
   const r = P.fromBytes(p5);
-  assert(r.cursorHold && r.nodes[7].type === P.BAG);
+  assert(r.cursorHold && r.sprintToggle && r.nodes[7].type === P.BAG && r.nodes[7].bagHold && r.nodes[7].mode === P.MODE_HOLD);
   assert.deepStrictEqual(Array.from(P.toBytes(r)), Array.from(p5));
   assert(P.uses(r, 0x2B).includes('按鍵（背包）') && P.uses(r, 0x35).includes('按住顯示游標'));
   const b = p5.slice(); b[52 + 7 * 18] = 6; assert.strictEqual(P.fromBytes(b), null);

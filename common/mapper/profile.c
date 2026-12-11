@@ -6,7 +6,8 @@ static uint16_t u16(const uint8_t *p) { return p[0] | (p[1] << 8); }
 // [14]joy_x [16]joy_y [18]joy_r [20]look_x [22]look_y [24]look_w [26]look_h [28]sens_x [30]sens_y
 // [32]look_mode（未知值當 0） [33]非 0 = 關閉奔跑（APP 1.4 寫過） [34..35]奔跑距離百分比，0 = 不用
 // 版本 2 加上 [36]游標 x [38]游標 y [40]斜跑角度（度，0..80） [41]觸控回報間隔（毫秒，0 = 不限；舊版寫 0） [42..43]保留
-//   [42] bit0 = 游標按住才顯示（2026-12-11 起；舊韌體當保留位忽略，照舊按一下切換），其他位元寫 0
+//   [42] bit0 = 游標按住才顯示（2026-12-11 起；舊韌體當保留位忽略，照舊按一下切換）
+//        bit1 = 按一下 Shift 切換奔跑（2026-12-11 起；舊韌體忽略，照舊按住 Shift），其他位元寫 0
 // 版本 3 加上 [43]步驟數（預留給步驟序列，目前必須為 0）
 //   [44]輪盤隨機框 x [46]y [48]w（0 = 不隨機） [50]h
 // 之後每個節點：版本 1、2 為 10 byte：type code x y x2 y2（背包鍵 NODE_BAG：x y = 打開的位置，x2 y2 = 關閉的位置）
@@ -30,7 +31,7 @@ bool profile_parse(const uint8_t *d, size_t len, profile_t *out)
     }
 
     *out = (profile_t){
-        .rotation = d[3], .toggle_code = d[4], .node_count = n, .cursor_hold = ver >= 2 && (d[42] & 1),
+        .rotation = d[3], .toggle_code = d[4], .node_count = n, .cursor_hold = ver >= 2 && (d[42] & 1), .sprint_toggle = ver >= 2 && (d[42] & 2),
         .screen_w = u16(&d[6]), .screen_h = u16(&d[8]),
         .joy_up = d[10], .joy_left = d[11], .joy_down = d[12], .joy_right = d[13],
         .joy_x = u16(&d[14]), .joy_y = u16(&d[16]), .joy_r = u16(&d[18]),

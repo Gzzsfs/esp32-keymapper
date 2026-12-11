@@ -41,6 +41,7 @@ enum {
     NF_REPEAT      = 4,     // 按住期間連點，間隔 repeat_ms
     NF_HOLD_FIRST  = 8,     // 按住 hold_ms 之後才開始動作，提早放開就什麼都不做
     NF_MASK        = 15,
+    NF_BAG_HOLD    = 1,     // 只對背包鍵：按住打開背包、放開關閉（不設 = 按一下切換）。和 NF_TAP_PRESS 同一位，依節點類型解讀
 };
 
 // 視角手指到達區域邊緣時怎麼換手
@@ -72,6 +73,7 @@ typedef struct {
     uint8_t look_mode;             // LOOK_*
     uint16_t cursor_x, cursor_y;   // 游標每次出現的位置
     uint8_t sprint_angle;          // 奔跑時按左右鍵，觸點繞輪盤中心偏轉的角度（度）
+    bool sprint_toggle;            // 奔跑方式：false = 按住 Shift 奔跑，true = 按一下 Shift 切換（停下來自動取消）
     uint8_t touch_ms;              // 觸控回報最短間隔（毫秒），0 = 每毫秒；手指按下或抬起一律立刻送
     uint8_t node_count;
     profile_node_t nodes[PROFILE_MAX_NODES];

@@ -21,12 +21,14 @@ final class Profile {
         int holdMs = 0;                                           // 按住多久才生效，0 = 立刻；「放開才點」不用
         int repeatMs = 100;                                       // 連點間隔
         int radius = RADIUS;                                      // 落點隨機半徑（遊戲畫面像素）
+        boolean bagHold;                                          // 只對背包：true = 按住打開、放開關閉；false = 按一下切換
 
         Node() {}
         Node(int type, int code, float x, float y) { this.type = type; this.code = code; this.x = x; this.y = y; x2 = Math.min(1, x + .1f); y2 = y; }
 
-        /** 寫入板子的觸發旗標，只有按住類型才有 */
+        /** 寫入板子的觸發旗標，只有按住類型和背包才有 */
         int flags() {
+            if (type == BAG) return bagHold ? 1 : 0;              // NF_BAG_HOLD
             if (type != HOLD) return 0;
             int f = mode == MODE_TAP_PRESS ? 1 : mode == MODE_REPEAT ? 4 : mode == MODE_TAP_RELEASE ? 2 : 0;
             return holdMs > 0 && mode != MODE_TAP_RELEASE ? f | 8 : f;
@@ -35,7 +37,7 @@ final class Profile {
         Node copy() {
             Node k = new Node(type, code, x, y);
             k.x2 = x2; k.y2 = y2; k.size = size; k.menuR = menuR; k.menuSens = menuSens;
-            k.mode = mode; k.holdMs = holdMs; k.repeatMs = repeatMs; k.radius = radius;
+            k.mode = mode; k.holdMs = holdMs; k.repeatMs = repeatMs; k.radius = radius; k.bagHold = bagHold;
             return k;
         }
     }
@@ -51,6 +53,7 @@ final class Profile {
     float joyX = .17f, joyY = .72f, joyR = .14f;                  // 半徑相對螢幕高度
     boolean sprintOn = false;                                     // 輪盤正上方的奔跑鈕，Shift + 前進觸發
     float sprintReach = 2.8f;                                     // 鈕心到輪盤中心的距離，相對輪盤半徑
+    boolean sprintToggle;                                         // 奔跑方式：false = 按住 Shift，true = 按一下 Shift 切換（停下來取消）
     boolean joyRangeOn = false;                                   // 浮動輪盤：每次按下時輪盤中心在框內隨機
     float joyRangeX = .04f, joyRangeY = .38f, joyRangeW = .3f, joyRangeH = .58f;
     float lookX = .48f, lookY = .12f, lookW = .34f, lookH = .62f;
@@ -86,7 +89,7 @@ final class Profile {
         name = o.name; rotation = o.rotation; screenW = o.screenW; screenH = o.screenH; toggleCode = o.toggleCode; cursorHold = o.cursorHold;
         joyOn = o.joyOn; lookOn = o.lookOn; joyCodes = o.joyCodes.clone();
         joyRangeOn = o.joyRangeOn; joyRangeX = o.joyRangeX; joyRangeY = o.joyRangeY; joyRangeW = o.joyRangeW; joyRangeH = o.joyRangeH;
-        joyX = o.joyX; joyY = o.joyY; joyR = o.joyR; sprintOn = o.sprintOn; sprintReach = o.sprintReach; sprintAngle = o.sprintAngle;
+        joyX = o.joyX; joyY = o.joyY; joyR = o.joyR; sprintOn = o.sprintOn; sprintReach = o.sprintReach; sprintToggle = o.sprintToggle; sprintAngle = o.sprintAngle;
         cursorX = o.cursorX; cursorY = o.cursorY;
         lookX = o.lookX; lookY = o.lookY; lookW = o.lookW; lookH = o.lookH;
         sensX = o.sensX; sensY = o.sensY; lookMode = o.lookMode; touchMs = o.touchMs;
@@ -150,7 +153,7 @@ final class Profile {
         u16(o, lookMode); u16(o, sprintOn ? Math.round(sprintReach * 100) : 0);
         frac(o, cursorX); frac(o, cursorY);
         o.write(Math.max(0, Math.min(80, sprintAngle))); o.write(Math.max(0, Math.min(20, touchMs)));
-        o.write(cursorHold ? 1 : 0); o.write(0);                  // [42] bit0 游標按住才顯示（舊韌體忽略）
+        o.write((cursorHold ? 1 : 0) | (sprintToggle ? 2 : 0)); o.write(0);   // [42] bit0 游標按住才顯示、bit1 切換奔跑（舊韌體忽略）
         if (v3) {
             boolean range = rangeUsed();
             frac(o, range ? joyRangeX : 0); frac(o, range ? joyRangeY : 0); frac(o, range ? joyRangeW : 0); frac(o, range ? joyRangeH : 0);
@@ -194,7 +197,7 @@ final class Profile {
         int reach = u16(b, 34);
         p.sprintOn = b[33] == 0 && reach >= 110 && reach <= 800;
         if (p.sprintOn) p.sprintReach = reach / 100f;
-        if (v2) { p.cursorX = f(b, 36); p.cursorY = f(b, 38); p.sprintAngle = Math.min(80, b[40] & 255); p.touchMs = (b[41] & 255) <= 20 ? b[41] : 0; p.cursorHold = (b[42] & 1) != 0; }
+        if (v2) { p.cursorX = f(b, 36); p.cursorY = f(b, 38); p.sprintAngle = Math.min(80, b[40] & 255); p.touchMs = (b[41] & 255) <= 20 ? b[41] : 0; p.cursorHold = (b[42] & 1) != 0; p.sprintToggle = (b[42] & 2) != 0; }
         if (v3 && u16(b, 48) > 0 && u16(b, 50) > 0) {
             p.joyRangeOn = true;
             p.joyRangeX = f(b, 44); p.joyRangeY = f(b, 46); p.joyRangeW = f(b, 48); p.joyRangeH = f(b, 50);
@@ -208,6 +211,7 @@ final class Profile {
             if (v3) {
                 if (b[o + 17] != 0) return null;
                 int fl = b[o + 10] & 15;
+                if (k.type == BAG) { k.bagHold = (fl & 1) != 0; fl = 0; }
                 k.mode = (fl & 2) != 0 ? MODE_TAP_RELEASE : (fl & 4) != 0 ? MODE_REPEAT : (fl & 1) != 0 ? MODE_TAP_PRESS : MODE_HOLD;
                 if ((fl & 8) != 0) k.holdMs = u16(b, o + 12);
                 if ((fl & 4) != 0) k.repeatMs = u16(b, o + 14);

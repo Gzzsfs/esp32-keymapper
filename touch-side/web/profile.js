@@ -44,7 +44,7 @@
   // ------------------------------------------------------------ 鍵位
   function node(type, code, x, y) {
     return { type, code, x, y, x2: Math.min(1, F(F(x) + F(.1))), y2: y, size: SIZE, menuR: .2, menuSens: 1,
-             mode: MODE_HOLD, holdMs: 0, repeatMs: 100, radius: RADIUS };
+             mode: MODE_HOLD, holdMs: 0, repeatMs: 100, radius: RADIUS, bagHold: false };
   }
 
   function blank() {
@@ -52,7 +52,7 @@
       rotation: 1, screenW: 2400, screenH: 1080,
       toggleCode: 0x35, cursorHold: false, cursorX: .5, cursorY: .5, sprintAngle: 45, touchMs: 0,
       joyOn: true, lookOn: true, joyCodes: [0x1A, 0x04, 0x16, 0x07],
-      joyX: .17, joyY: .72, joyR: .14, sprintOn: false, sprintReach: 2.8,
+      joyX: .17, joyY: .72, joyR: .14, sprintOn: false, sprintReach: 2.8, sprintToggle: false,
       joyRangeOn: false, joyRangeX: .04, joyRangeY: .38, joyRangeW: .3, joyRangeH: .58,
       lookX: .48, lookY: .12, lookW: .34, lookH: .62, sensX: 1, sensY: 1, lookMode: 0,
       nodes: [],
@@ -88,8 +88,9 @@
 
   // Java 的 Math.round：.5 往正無窮
 
-  // 寫入板子的觸發旗標，只有按住類型才有
+  // 寫入板子的觸發旗標，只有按住類型和背包才有
   function flags(k) {
+    if (k.type === BAG) return k.bagHold ? 1 : 0;   // NF_BAG_HOLD
     if (k.type !== HOLD) return 0;
     const f = k.mode === MODE_TAP_PRESS ? 1 : k.mode === MODE_REPEAT ? 4 : k.mode === MODE_TAP_RELEASE ? 2 : 0;
     return k.holdMs > 0 && k.mode !== MODE_TAP_RELEASE ? f | 8 : f;
@@ -116,7 +117,7 @@
     u16(p.lookMode); u16(p.sprintOn ? round(F(F(p.sprintReach) * 100)) : 0);
     frac(p.cursorX); frac(p.cursorY);
     u8(Math.max(0, Math.min(80, p.sprintAngle))); u8(Math.max(0, Math.min(20, p.touchMs || 0)));
-    u8(p.cursorHold ? 1 : 0); u8(0);                  // [42] bit0 游標按住才顯示（舊韌體忽略）
+    u8((p.cursorHold ? 1 : 0) | (p.sprintToggle ? 2 : 0)); u8(0);   // [42] bit0 游標按住才顯示、bit1 切換奔跑（舊韌體忽略）
     if (v3) {
       const r = rangeUsed(p);
       frac(r ? p.joyRangeX : 0); frac(r ? p.joyRangeY : 0); frac(r ? p.joyRangeW : 0); frac(r ? p.joyRangeH : 0);
@@ -158,7 +159,7 @@
     const reach = u16(34);
     p.sprintOn = !b[33] && reach >= 110 && reach <= 800;
     if (p.sprintOn) p.sprintReach = reach / 100;
-    if (v2) { p.cursorX = f(36); p.cursorY = f(38); p.sprintAngle = Math.min(80, b[40]); p.touchMs = b[41] <= 20 ? b[41] : 0; p.cursorHold = !!(b[42] & 1); }
+    if (v2) { p.cursorX = f(36); p.cursorY = f(38); p.sprintAngle = Math.min(80, b[40]); p.touchMs = b[41] <= 20 ? b[41] : 0; p.cursorHold = !!(b[42] & 1); p.sprintToggle = !!(b[42] & 2); }
     if (v3 && u16(48) && u16(50)) {
       p.joyRangeOn = true; p.joyRangeX = f(44); p.joyRangeY = f(46); p.joyRangeW = f(48); p.joyRangeH = f(50);
     }
@@ -169,7 +170,8 @@
       else { k.x2 = f(o + 6); k.y2 = f(o + 8); }
       if (v3) {
         if (b[o + 17]) return null;
-        const fl = b[o + 10] & 15;
+        let fl = b[o + 10] & 15;
+        if (k.type === BAG) { k.bagHold = !!(fl & 1); fl = 0; }
         k.mode = fl & 2 ? MODE_TAP_RELEASE : fl & 4 ? MODE_REPEAT : fl & 1 ? MODE_TAP_PRESS : MODE_HOLD;
         if (fl & 8) k.holdMs = u16(o + 12);
         if (fl & 4) k.repeatMs = u16(o + 14);

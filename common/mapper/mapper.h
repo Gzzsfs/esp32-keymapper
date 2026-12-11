@@ -25,6 +25,7 @@ typedef struct {
     bool has_base, toggle_prev;
     // 背包鍵目前是不是打開的（每個節點一位）。mapper_release 不清：鍵鼠短暫斷線後下一下仍是關閉；換鍵位時呼叫端清零
     uint64_t bag_open;
+    bool sprint_latched, shift_prev;   // 切換奔跑：按一下 Shift 鎖定奔跑，再按一下或停下來取消
     uint8_t session;
     uint16_t base_x, base_y, base_wheel;
     uint32_t offset_seed;
