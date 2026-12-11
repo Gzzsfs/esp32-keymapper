@@ -29,6 +29,7 @@ enum {
     NODE_SWIPE = 3,     // 按下時從 (x,y) 滑到 (x2,y2)
     NODE_MENU = 4,      // 多功能：短按 = 點擊；長按後鼠標在 (x,y) 為中心的圓內拖動手指，放開選取（像 GTA 武器輪盤）
                         // x2 = 圓的半徑（相對螢幕高度），y2 = 鼠標靈敏度（256 = 1 像素／計數）
+    NODE_BAG = 5,       // 背包：第一次按下點 (x,y) 打開，再按一下點 (x2,y2) 關閉，輪流（2026-12-11 起；舊韌體不認，整份鍵位會被拒絕）
 };
 
 #define PROFILE_TOUCH_MS_MAX 20
@@ -59,7 +60,8 @@ typedef struct {
 
 typedef struct {
     uint8_t rotation;              // Android Surface.ROTATION_*：0/1/2/3
-    uint8_t toggle_code;           // 按一下顯示遊戲游標，再按一下隱藏
+    uint8_t toggle_code;           // 按一下顯示遊戲游標，再按一下隱藏（cursor_hold 時改成按住顯示、放開隱藏）
+    bool cursor_hold;              // 呼出游標的方式：false = 按一下切換，true = 按住顯示、放開隱藏
     uint16_t screen_w, screen_h;   // 遊戲方向的像素尺寸，用來保持比例
     uint8_t joy_up, joy_left, joy_down, joy_right;   // 全為 0 = 不用搖桿
     uint16_t joy_x, joy_y, joy_r;  // joy_r：相對螢幕高度

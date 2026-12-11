@@ -574,7 +574,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         GlassView add = new GlassView(ui, null, -1, ui.glassTop).clear();
         add.addView(ui.icon(R.drawable.ic_plus, ui.text), new FrameLayout.LayoutParams(ui.px(24), ui.px(24), Gravity.CENTER));
         add.setContentDescription("新增遊戲");
-        add.setOnClickListener(v -> ask("新增遊戲", "", n -> { Profile g = Profile.defaults(n); g.toggleCode = store.toggleCode; store.profiles.add(g); pick(store.profiles.size() - 1); }));
+        add.setOnClickListener(v -> ask("新增遊戲", "", n -> { Profile g = Profile.defaults(n); g.toggleCode = store.toggleCode; g.cursorHold = store.cursorHold; store.profiles.add(g); pick(store.profiles.size() - 1); }));
         GlassView.springy(add);
         title(l, "選擇遊戲", add);
         coverList = ui.column();
@@ -747,6 +747,16 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         buildSettings();
         onStatus();
         toast("按「" + Keys.name(code) + "」顯示／隱藏遊戲游標");
+    }
+
+    private void setCursorHold(boolean hold) {
+        if (hold == store.cursorHold) return;
+        boolean synced = usb.onBoard(store.current());
+        store.setCursorHold(hold);
+        if (synced) send();
+        buildSettings();
+        onStatus();
+        toast(hold ? "按住「" + Keys.name(store.toggleCode) + "」顯示遊戲游標，放開隱藏" : "按一下「" + Keys.name(store.toggleCode) + "」顯示遊戲游標，再按一下隱藏");
     }
 
     @Override public void onKey(int code, boolean down) {
@@ -942,7 +952,9 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         String key = Keys.name(store.toggleCode);
         LinearLayout pick = ui.link(g, R.drawable.ic_keyboard, INDIGO, "呼出游標的按鍵", ui.keycap(key), this::pickToggle);
         pick.setContentDescription("呼出游標的按鍵：" + key);
-        ui.footer(l, "按一下顯示遊戲游標，再按一次隱藏，所有遊戲共用。鍵盤沒有 ` 鍵時改成別的鍵。螢幕不支援的幀率會自動降到螢幕的最高刷新率。");
+        ui.choice(g, R.drawable.ic_tune, ORANGE, "呼出方式", new String[]{"按一下切換", "按住顯示"}, store.cursorHold ? 1 : 0, k -> setCursorHold(k == 1));
+        ui.footer(l, (store.cursorHold ? "按住這個鍵顯示遊戲游標，放開就隱藏" : "按一下顯示遊戲游標，再按一次隱藏")
+                + "，所有遊戲共用。鍵盤沒有 ` 鍵時改成別的鍵。螢幕不支援的幀率會自動降到螢幕的最高刷新率。");
         java.util.List<String> clash = new java.util.ArrayList<>();
         for (Profile p : store.profiles) if (p.uses(store.toggleCode).size() > 1) clash.add(p.name);
         if (!clash.isEmpty()) ui.footer(l, "⚠ 這個鍵在「" + String.join("」「", clash) + "」也綁了別的功能，按下時會一起觸發。").setTextColor(ui.warn);
@@ -1146,7 +1158,12 @@ public class MainActivity extends Activity implements UsbLink.Listener {
     @Override public void onProfileResult(int r) {
         if (!waiting) return;
         waiting = false;
-        if (r != 1) toast(r == 2 ? "已套用，但 S3-B 存檔失敗，斷電後會丟失" : "S3-B 拒絕了這份鍵位");
+        if (r != 1) toast(r == 2 ? "已套用，但 S3-B 存檔失敗，斷電後會丟失" : rejected());
+    }
+
+    /** S3-B 拒絕鍵位：有背包鍵時多半是固件太舊 */
+    private String rejected() {
+        return store.current().hasBag() ? "S3-B 固件太舊，不認得背包鍵：請到「燒錄」更新 B 的固件" : "S3-B 拒絕了這份鍵位";
     }
 
     @Override public void onStatus() {

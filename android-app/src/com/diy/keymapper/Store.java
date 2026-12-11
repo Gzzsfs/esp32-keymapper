@@ -20,6 +20,7 @@ final class Store {
     boolean opaque;                                      // 降低透明度：玻璃改成不透明
     float bubbleAlpha, bubbleX, bubbleY;                 // 位置是可用範圍的比例，轉屏後仍在畫面內
     int toggleCode;                                      // 顯示／隱藏遊戲游標的按鍵，所有遊戲共用（有些鍵盤沒有 `）
+    boolean cursorHold;                                  // 呼出游標的方式：false = 按一下切換，true = 按住顯示，所有遊戲共用
 
     static synchronized Store get(Context c) {
         if (instance == null) instance = new Store(c.getApplicationContext());
@@ -46,7 +47,8 @@ final class Store {
         bubbleY = prefs.getFloat("bubbleY", .15f);
         selected = Math.max(0, Math.min(prefs.getInt("selected", 0), profiles.size() - 1));
         toggleCode = prefs.getInt("toggle", current().toggleCode);   // 2.1 以前每個遊戲各存一個，沿用目前遊戲的
-        for (Profile p : profiles) p.toggleCode = toggleCode;
+        cursorHold = prefs.getBoolean("cursorHold", false);
+        for (Profile p : profiles) { p.toggleCode = toggleCode; p.cursorHold = cursorHold; }
     }
 
     Profile current() { return profiles.get(selected); }
@@ -61,11 +63,16 @@ final class Store {
         save();
     }
 
+    void setCursorHold(boolean hold) {
+        cursorHold = hold;
+        save();
+    }
+
     void save() {
         try {
             JSONArray a = new JSONArray();
-            for (Profile p : profiles) { p.toggleCode = toggleCode; a.put(toJson(p)); }   // 新增和複製的遊戲也跟著
-            prefs.edit().putString("list", a.toString()).putInt("selected", selected).putInt("toggle", toggleCode).apply();
+            for (Profile p : profiles) { p.toggleCode = toggleCode; p.cursorHold = cursorHold; a.put(toJson(p)); }   // 新增和複製的遊戲也跟著
+            prefs.edit().putString("list", a.toString()).putInt("selected", selected).putInt("toggle", toggleCode).putBoolean("cursorHold", cursorHold).apply();
         } catch (JSONException e) {
             throw new IllegalStateException(e);
         }
@@ -73,7 +80,7 @@ final class Store {
 
     static JSONObject toJson(Profile p) throws JSONException {
         JSONObject o = new JSONObject();
-        o.put("name", p.name).put("rotation", p.rotation).put("w", p.screenW).put("h", p.screenH).put("toggle", p.toggleCode);
+        o.put("name", p.name).put("rotation", p.rotation).put("w", p.screenW).put("h", p.screenH).put("toggle", p.toggleCode).put("cursorHold", p.cursorHold);
         o.put("joyOn", p.joyOn).put("joyX", p.joyX).put("joyY", p.joyY).put("joyR", p.joyR);
         JSONArray jc = new JSONArray();
         for (int c : p.joyCodes) jc.put(c);
@@ -94,6 +101,7 @@ final class Store {
         Profile p = new Profile();
         p.name = o.getString("name");
         p.rotation = o.getInt("rotation"); p.screenW = o.getInt("w"); p.screenH = o.getInt("h"); p.toggleCode = o.getInt("toggle");
+        p.cursorHold = o.optBoolean("cursorHold", false);
         p.joyOn = o.getBoolean("joyOn"); p.joyX = f(o, "joyX"); p.joyY = f(o, "joyY"); p.joyR = f(o, "joyR");
         for (int i = 0; i < 4; i++) p.joyCodes[i] = o.getJSONArray("joyCodes").getInt(i);
         p.sprintOn = o.optBoolean("sprintOn", false);    // 舊存檔沒有這兩項

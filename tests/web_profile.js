@@ -3,7 +3,7 @@
 'use strict';
 const fs = require('fs'), assert = require('assert');
 const P = require('../touch-side/web/profile.js');
-const [p1, p2, p3, p4] = process.argv.slice(2).map(f => new Uint8Array(fs.readFileSync(f)));
+const [p1, p2, p3, p4, p5] = process.argv.slice(2).map(f => new Uint8Array(fs.readFileSync(f)));
 
 // 和 Dump.java 的 p 相同的內容
 const p = P.defaults();
@@ -63,4 +63,17 @@ assert(r3.joyRangeOn && r3.nodes[0].mode === P.MODE_REPEAT && r3.nodes[0].repeat
 { const b = p3.slice(); b[43] = 1; assert.strictEqual(P.fromBytes(b), null); }
 { const old = P.fromBytes(p3); old.joyRangeX = .2; const web = P.fromBytes(p1); const got = P.adopt(old, P.toBytes(web));
   assert(!got.joyRangeOn && got.joyRangeX === .2, 'adopt 要保留關閉的隨機框'); }
+// 背包鍵與游標按住才顯示：和 Dump.java 的 g 相同
+{
+  const g = JSON.parse(JSON.stringify(v));
+  assert.strictEqual(P.toBytes(g)[42], 0);
+  g.cursorHold = true;
+  const bag = P.node(P.BAG, 0x2B, .3, .25); bag.x2 = .75; bag.y2 = .1; g.nodes.push(bag);
+  assert.deepStrictEqual(Array.from(P.toBytes(g)), Array.from(p5), '背包鍵：網頁和 APP 寫出的鍵位不同');
+  const r = P.fromBytes(p5);
+  assert(r.cursorHold && r.nodes[7].type === P.BAG);
+  assert.deepStrictEqual(Array.from(P.toBytes(r)), Array.from(p5));
+  assert(P.uses(r, 0x2B).includes('按鍵（背包）') && P.uses(r, 0x35).includes('按住顯示游標'));
+  const b = p5.slice(); b[52 + 7 * 18] = 6; assert.strictEqual(P.fromBytes(b), null);
+}
 console.log('網頁鍵位格式與 APP 一致');

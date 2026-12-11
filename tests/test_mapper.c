@@ -332,6 +332,42 @@ int main(void)
     assert(M.cursor_active && near(M.cursor_x, .2f) && near(M.cursor_y, .9f));   // 出現位置可調
     P.cursor_x = P.cursor_y = F(.5); P.look_mode = LOOK_SINGLE;
 
+    // 游標按住才顯示（cursor_hold）：按住出現、放開消失；每次按下都從設定的位置出現
+    reset(); P.cursor_hold = true; M.cursor_enabled = true;
+    S.keys[1] = 0x35; step(6); assert(M.cursor_active && near(M.cursor_x, .5f));
+    S.x += 240; step(1); assert(near(M.cursor_x, .6f));
+    S.buttons = 1; step(1); assert(M.touch[1].down && near(M.touch[1].x, .6f));   // 按住期間能點
+    S.buttons = 0; step(30);
+    S.keys[1] = 0; step(6); assert(!M.cursor_active && !M.cursor_on && !downs());
+    S.keys[1] = 0x35; step(6); assert(M.cursor_active && near(M.cursor_x, .5f));  // 再按住：回到設定的位置
+    S.keys[1] = 0; step(1); M.cursor_enabled = false; S.keys[1] = 0x35; step(3); assert(!M.cursor_active);   // 沒有懸浮窗不顯示
+    M.cursor_enabled = true; step(3); assert(M.cursor_active);                    // 懸浮窗回來時還按著就顯示
+    S.keys[1] = 0; step(3); assert(!M.cursor_active);
+    P.cursor_hold = false;
+
+    // 背包鍵：第一下點「打開」的位置，第二下點「關閉」的位置，輪流；按住按鍵也只點一下
+    {
+        profile_t B = P;
+        B.nodes[B.node_count++] = (profile_node_t){NODE_BAG, 0x2B, F(.3), F(.3), F(.7), F(.2), 0, 0, 0, 0};
+        const int bi = B.node_count - 1;
+        profile_t keep = P; P = B; reset();
+        #define AT(t, X, Y) (fabsf((t).x - (X)) < .006f && fabsf((t).y - (Y)) < .006f)
+        for (int round = 0; round < 3; round++) {
+            S.keys[0] = 0x2B; step(1); assert(downs() == 1 && AT(M.touch[2], .3f, .3f));   // 打開
+            step(200); assert(!downs());                                                     // 按住也只點一下
+            S.keys[0] = 0; step(5);
+            S.keys[0] = 0x2B; step(1); assert(downs() == 1 && AT(M.touch[2], .7f, .2f));   // 關閉
+            step(30); assert(!downs());
+            S.keys[0] = 0; step(5);
+        }
+        S.keys[0] = 0x2B; step(1); S.keys[0] = 0; step(30);                                 // 打開後鍵鼠斷線
+        assert(M.bag_open >> bi & 1);
+        mapper_release(&M); S.keys[0] = 0x2B; step(1); assert(AT(M.touch[2], .7f, .2f));   // 斷線後仍記得要關閉
+        S.keys[0] = 0; step(30);
+        #undef AT
+        P = keep;
+    }
+
     // iOS 系統指標：游標期間不出觸點，位移和左鍵交給呼叫端當滑鼠送
     reset(); M.cursor_system = true; M.cursor_enabled = true;
     S.keys[1] = 0x35; step(1); S.keys[1] = 0; step(6); assert(M.cursor_active);

@@ -71,11 +71,13 @@ final class EditorView extends View {
         }
         for (Profile.Node n : p.nodes) {
             float x = px(n.x), y = py(n.y), r = radius(n);
-            int color = n.type == Profile.SWIPE ? 0xFFAB47BC : n.type == Profile.TOGGLE ? 0xFFFFA726 : n.type == Profile.MENU ? 0xFF26C6DA : 0xFFEF5350;
+            int color = n.type == Profile.SWIPE ? 0xFFAB47BC : n.type == Profile.TOGGLE ? 0xFFFFA726 : n.type == Profile.MENU ? 0xFF26C6DA
+                    : n.type == Profile.BAG ? 0xFF8D6E63 : 0xFFEF5350;
             if (n.type == Profile.SWIPE) {
                 stroke(color); c.drawLine(x, y, px(n.x2), py(n.y2), paint);
                 grip(c, px(n.x2), py(n.y2));
             }
+            if (n.type == Profile.BAG) drawBagClose(c, n, x, y, color);
             if (n.type == Profile.MENU && (n == selected || p.nodes.size() < 12)) {   // 長按後手指能拖到的範圍
                 stroke(color & 0x99FFFFFF);
                 paint.setPathEffect(new android.graphics.DashPathEffect(new float[]{6 * dp, 5 * dp}, 0));
@@ -103,6 +105,24 @@ final class EditorView extends View {
         paint.setShadowLayer(3 * dp, 0, dp / 2, 0xB3000000);
         c.drawText("游標", cx, cy + k + 13 * dp, paint);
         paint.clearShadowLayer();
+    }
+
+    /** 背包鍵：虛線連到「關」的小圈（關閉背包時點的位置），「開」字標在按鍵圈下方 */
+    private void drawBagClose(Canvas c, Profile.Node n, float x, float y, int color) {
+        float cx = px(n.x2), cy = py(n.y2), r = 13 * dp;
+        stroke(color & 0xCCFFFFFF);
+        paint.setPathEffect(new android.graphics.DashPathEffect(new float[]{5 * dp, 4 * dp}, 0));
+        c.drawLine(x, y, cx, cy, paint);
+        paint.setPathEffect(null);
+        fill(color & 0xB3FFFFFF); c.drawCircle(cx, cy, r, paint);
+        stroke(Color.WHITE); c.drawCircle(cx, cy, r, paint);
+        float size = paint.getTextSize();
+        fill(Color.WHITE); paint.setTextSize(12 * dp);
+        c.drawText("關", cx, cy + 4.2f * dp, paint);
+        paint.setShadowLayer(3 * dp, 0, dp / 2, 0xB3000000);
+        c.drawText("開", x, y + radius(n) + 14 * dp, paint);
+        paint.clearShadowLayer();
+        paint.setTextSize(size);
     }
 
     /** 按鍵圓圈的半徑（像素），可在面板調整，對準遊戲裡的按鈕大小。 */
@@ -168,7 +188,7 @@ final class EditorView extends View {
         for (int i = p.nodes.size() - 1; i >= 0; i--) {
             Profile.Node n = p.nodes.get(i);
             if (near(x, y, px(n.x), py(n.y), Math.max(24, radius(n) / dp + 3))) { drag = n; return; }
-            if (n.type == Profile.SWIPE && near(x, y, px(n.x2), py(n.y2), 20)) { drag = n; handle = true; return; }
+            if ((n.type == Profile.SWIPE || n.type == Profile.BAG) && near(x, y, px(n.x2), py(n.y2), 20)) { drag = n; handle = true; return; }
         }
         if (near(x, y, px(p.cursorX), py(p.cursorY), 22)) { drag = CURSOR; return; }
         if (p.joyOn) {

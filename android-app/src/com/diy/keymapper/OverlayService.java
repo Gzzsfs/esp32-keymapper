@@ -290,6 +290,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
         tools.addView(ui.iconButton(R.drawable.ic_plus, "按鍵", ui.text, () -> addNode(Profile.HOLD)));
         tools.addView(ui.iconButton(R.drawable.ic_swipe, "滑動", ui.text, () -> addNode(Profile.SWIPE)));
         tools.addView(ui.iconButton(R.drawable.ic_game, "多功能", ui.text, () -> addNode(Profile.MENU)));
+        tools.addView(ui.iconButton(R.drawable.ic_bag, "背包", ui.text, () -> addNode(Profile.BAG)));
         tools.addView(ui.iconButton(R.drawable.ic_stick, "輪盤", ui.text, () -> { p.joyOn = true; select(EditorView.JOYSTICK); }));
         tools.addView(ui.iconButton(R.drawable.ic_eye, "視角", ui.text, () -> { p.lookOn = true; select(EditorView.LOOK); }));
         undo = ui.iconButton(R.drawable.ic_undo, "復原", ui.text, this::undo);
@@ -628,7 +629,8 @@ public class OverlayService extends Service implements UsbLink.Listener {
     @Override public void onProfileResult(int r) {
         if (!waitingResult) return;
         waitingResult = false;
-        toast(r == 1 ? "已寫入 S3-B" : r == 2 ? "已套用，但 S3-B 存檔失敗，斷電後會丟失" : "S3-B 拒絕了這份鍵位");
+        toast(r == 1 ? "已寫入 S3-B" : r == 2 ? "已套用，但 S3-B 存檔失敗，斷電後會丟失"
+                : store.current().hasBag() ? "S3-B 固件太舊，不認得背包鍵：請到 APP「燒錄」更新 B 的固件" : "S3-B 拒絕了這份鍵位");
     }
 
     private void addNode(int type) {
@@ -699,9 +701,10 @@ public class OverlayService extends Service implements UsbLink.Listener {
         if (item instanceof Profile.Node) {
             Profile.Node n = (Profile.Node) item;
             Button key = keyField("按鍵", n.code, c -> n.code = c);
-            ui.segments(panel, "觸發方式", new String[]{"按住", "切換", "滑動", "多功能"}, n.type - 1,
+            ui.segments(panel, "觸發方式", new String[]{"按住", "切換", "滑動", "多功能", "背包"}, n.type - 1,
                     k -> { n.type = k + 1; canvas.invalidate(); commit(); h.post(() -> { if (canvas != null && canvas.selected == n) showPanel(n); }); });
             ui.note(panel, n.type == Profile.MENU ? "短按：點一下這個位置。長按：手指按住不放，用鼠標拖向要選的東西（像武器輪盤），放開按鍵就選取。"
+                    : n.type == Profile.BAG ? "第一次按：點「開」打開背包。再按一次：點「關」關閉背包。之後輪流。把「開」對準遊戲的背包按鈕，「關」對準背包畫面裡的關閉按鈕。"
                     : "按住：跟著按鍵按下和放開。切換：按一下按住，再按一下放開。滑動：從按鍵滑到藍色圓點。多功能：短按點擊，長按用鼠標選擇。", ui.sub);
             Runnable again = () -> h.post(() -> { if (canvas != null && canvas.selected == n) showPanel(n); });
             boolean wheel = n.code == 0xF5 || n.code == 0xF6;
@@ -744,7 +747,8 @@ public class OverlayService extends Service implements UsbLink.Listener {
             if (p.joyRangeOn) ui.note(panel, "拖動虛線框移動，拖右下角的點改大小。框比輪盤小時，輪盤固定在框的中心。", ui.sub);
             remove("移除移動輪盤", () -> p.joyOn = false);
         } else if (item == EditorView.CURSOR) {
-            ui.note(panel, "按「" + Keys.name(p.toggleCode) + "」顯示遊戲游標，再按一次隱藏。游標每次都從這個十字出現，拖動十字可以改位置。按鍵在 APP 的「設定」更改。", ui.text);
+            ui.note(panel, (p.cursorHold ? "按住「" + Keys.name(p.toggleCode) + "」顯示遊戲游標，放開就隱藏。" : "按「" + Keys.name(p.toggleCode) + "」顯示遊戲游標，再按一次隱藏。")
+                    + "游標每次都從這個十字出現，拖動十字可以改位置。按鍵和呼出方式在 APP 的「設定」更改。", ui.text);
             Button center = ui.button("放回畫面中心", false, () -> { p.cursorX = p.cursorY = .5f; canvas.invalidate(); commit(); });
             LinearLayout.LayoutParams lp2 = Ui.lp(-1, -2, 0);
             lp2.topMargin = ui.px(10);

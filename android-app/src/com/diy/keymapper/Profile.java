@@ -6,7 +6,7 @@ import java.util.List;
 
 /** 一個遊戲的鍵位。座標都是遊戲畫面方向的比例 0..1。不依賴 Android，方便在電腦上測試。 */
 final class Profile {
-    static final int HOLD = 1, TOGGLE = 2, SWIPE = 3, MENU = 4, MAX_NODES = 40;
+    static final int HOLD = 1, TOGGLE = 2, SWIPE = 3, MENU = 4, BAG = 5, MAX_NODES = 40;   // BAG：背包，(x,y) 打開、(x2,y2) 關閉，輪流點
     static final float SIZE = .054f;                              // 按鍵圓圈預設半徑，相對螢幕短邊（約 21dp）
     /** 按住類按鍵按下後的動作；和韌體的 NF_* 旗標對應，見 common/mapper/profile.h */
     static final int MODE_HOLD = 0, MODE_TAP_PRESS = 1, MODE_REPEAT = 2, MODE_TAP_RELEASE = 3;
@@ -43,6 +43,7 @@ final class Profile {
     String name = "新遊戲";
     int rotation = 1, screenW = 2400, screenH = 1080;
     int toggleCode = 0x35;                                        // `：按一下顯示遊戲游標，再按一下隱藏
+    boolean cursorHold;                                           // 呼出游標：false = 按一下切換，true = 按住顯示、放開隱藏（和 toggleCode 一樣所有遊戲共用）
     float cursorX = .5f, cursorY = .5f;                           // 游標每次出現的位置
     int sprintAngle = 45;                                         // 奔跑時按左右鍵，往側邊轉幾度
     boolean joyOn = true, lookOn = true;
@@ -82,7 +83,7 @@ final class Profile {
 
     /** 就地換成另一份內容（復原用）。畫布和面板都拿著同一個物件。 */
     void copyFrom(Profile o) {
-        name = o.name; rotation = o.rotation; screenW = o.screenW; screenH = o.screenH; toggleCode = o.toggleCode;
+        name = o.name; rotation = o.rotation; screenW = o.screenW; screenH = o.screenH; toggleCode = o.toggleCode; cursorHold = o.cursorHold;
         joyOn = o.joyOn; lookOn = o.lookOn; joyCodes = o.joyCodes.clone();
         joyRangeOn = o.joyRangeOn; joyRangeX = o.joyRangeX; joyRangeY = o.joyRangeY; joyRangeW = o.joyRangeW; joyRangeH = o.joyRangeH;
         joyX = o.joyX; joyY = o.joyY; joyR = o.joyR; sprintOn = o.sprintOn; sprintReach = o.sprintReach; sprintAngle = o.sprintAngle;
@@ -99,10 +100,10 @@ final class Profile {
     List<String> uses(int code) {
         List<String> u = new ArrayList<>();
         if (code == 0) return u;
-        String[] dir = {"移動・上", "移動・左", "移動・下", "移動・右"}, type = {"", "按住", "切換", "滑動", "多功能"};
+        String[] dir = {"移動・上", "移動・左", "移動・下", "移動・右"}, type = {"", "按住", "切換", "滑動", "多功能", "背包"};
         if (joyOn) for (int i = 0; i < 4; i++) if (joyCodes[i] == code) u.add(dir[i]);
         if (joyOn && sprintOn && (code == 0xE1 || code == 0xE5)) u.add("Shift 奔跑");
-        if (toggleCode == code) u.add("顯示／隱藏游標");
+        if (toggleCode == code) u.add(cursorHold ? "按住顯示游標" : "顯示／隱藏游標");
         for (Node n : nodes) if (n.code == code) u.add("按鍵（" + type[n.type] + "）");
         return u;
     }
@@ -119,6 +120,12 @@ final class Profile {
     boolean rangeUsed() {
         return joyOn && joyRangeOn && (joyCodes[0] | joyCodes[1] | joyCodes[2] | joyCodes[3]) != 0
                 && Math.round(joyRangeW * 65535) > 0 && Math.round(joyRangeH * 65535) > 0;
+    }
+
+    /** 有背包鍵：2026-12-11 以前的 S3-B 固件不認得，整份鍵位會被拒絕 */
+    boolean hasBag() {
+        for (int i = 0; i < Math.min(nodes.size(), MAX_NODES); i++) if (nodes.get(i).type == BAG) return true;
+        return false;
     }
 
     /** 有沒有用到版本 3 的功能。沒用到就照舊寫版本 2，舊韌體也讀得懂，現有鍵位的內容不變。 */
@@ -142,7 +149,8 @@ final class Profile {
         u16(o, Math.round(sensX * 256)); u16(o, Math.round(sensY * 256));
         u16(o, lookMode); u16(o, sprintOn ? Math.round(sprintReach * 100) : 0);
         frac(o, cursorX); frac(o, cursorY);
-        o.write(Math.max(0, Math.min(80, sprintAngle))); o.write(Math.max(0, Math.min(20, touchMs))); u16(o, 0);
+        o.write(Math.max(0, Math.min(80, sprintAngle))); o.write(Math.max(0, Math.min(20, touchMs)));
+        o.write(cursorHold ? 1 : 0); o.write(0);                  // [42] bit0 游標按住才顯示（舊韌體忽略）
         if (v3) {
             boolean range = rangeUsed();
             frac(o, range ? joyRangeX : 0); frac(o, range ? joyRangeY : 0); frac(o, range ? joyRangeW : 0); frac(o, range ? joyRangeH : 0);
@@ -186,7 +194,7 @@ final class Profile {
         int reach = u16(b, 34);
         p.sprintOn = b[33] == 0 && reach >= 110 && reach <= 800;
         if (p.sprintOn) p.sprintReach = reach / 100f;
-        if (v2) { p.cursorX = f(b, 36); p.cursorY = f(b, 38); p.sprintAngle = Math.min(80, b[40] & 255); p.touchMs = (b[41] & 255) <= 20 ? b[41] : 0; }
+        if (v2) { p.cursorX = f(b, 36); p.cursorY = f(b, 38); p.sprintAngle = Math.min(80, b[40] & 255); p.touchMs = (b[41] & 255) <= 20 ? b[41] : 0; p.cursorHold = (b[42] & 1) != 0; }
         if (v3 && u16(b, 48) > 0 && u16(b, 50) > 0) {
             p.joyRangeOn = true;
             p.joyRangeX = f(b, 44); p.joyRangeY = f(b, 46); p.joyRangeW = f(b, 48); p.joyRangeH = f(b, 50);
@@ -194,7 +202,7 @@ final class Profile {
         for (int i = 0; i < count; i++) {
             int o = head + i * size;
             Node k = new Node(b[o] & 255, b[o + 1] & 255, f(b, o + 2), f(b, o + 4));
-            if (k.type < HOLD || k.type > (v2 ? MENU : SWIPE)) return null;
+            if (k.type < HOLD || k.type > (v2 ? BAG : SWIPE)) return null;
             if (k.type == MENU) { k.menuR = f(b, o + 6); k.menuSens = u16(b, o + 8) / 256f; }
             else { k.x2 = f(b, o + 6); k.y2 = f(b, o + 8); }
             if (v3) {
@@ -220,6 +228,7 @@ final class Profile {
         if (q == null) return false;
         q.name = name;
         q.toggleCode = toggleCode;                                // 所有遊戲共用，只在 APP 的設定裡改
+        q.cursorHold = cursorHold;
         if (!q.lookOn) { q.lookW = lookW; q.lookH = lookH; }
         if (!q.joyOn) q.joyCodes = joyCodes.clone();
         if (!q.sprintOn) q.sprintReach = sprintReach;

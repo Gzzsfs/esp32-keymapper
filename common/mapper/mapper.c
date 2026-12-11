@@ -378,6 +378,11 @@ static bool press_node(mapper_t *m, const profile_t *p, int i, uint32_t now)
     m->node[i].latched = true;
     m->node[i].mx = m->node[i].my = 0;
     float x = frac(n->x), y = frac(n->y), dx, dy;
+    if (n->type == NODE_BAG) {                          // 背包：打開、關閉輪流點兩個位置
+        uint64_t bit = (uint64_t)1 << i;
+        if (m->bag_open & bit) { x = frac(n->x2); y = frac(n->y2); }
+        m->bag_open ^= bit;
+    }
     float x2 = n->type == NODE_SWIPE ? frac(n->x2) : x;
     float y2 = n->type == NODE_SWIPE ? frac(n->y2) : y;
     contact_offset(m, p, n->radius ? n->radius : PROFILE_RADIUS_DEFAULT, &dx, &dy);
@@ -481,6 +486,8 @@ static void step_nodes(mapper_t *m, const profile_t *p, const kmlink_state_t *in
                     t->x = clampf(frac(n->x) + m->node[i].dx + m->node[i].mx / p->screen_w, 0, 1);
                     t->y = clampf(frac(n->y) + m->node[i].dy + m->node[i].my / p->screen_h, 0, 1);
                     release = !down && age >= MIN_TAP_MS;
+                } else if (n->type == NODE_BAG) {
+                    release = age >= MIN_TAP_MS;                      // 點一下就放，按住按鍵也不會一直按著
                 } else if (n->type == NODE_TOGGLE && !is_wheel) {
                     if (down && !m->node[i].pressed) m->node[i].latched = false;
                     release = !m->node[i].latched && age >= MIN_TAP_MS;
@@ -514,10 +521,15 @@ void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint
     int32_t wheel = (int16_t)(in->wheel - m->base_wheel);
     m->base_x = in->x; m->base_y = in->y; m->base_wheel = in->wheel;
 
-    // 切換鍵按一下顯示游標，再按一下隱藏；懸浮窗不在時不顯示。游標期間左鍵只控制游標觸點。
+    // 切換鍵按一下顯示游標，再按一下隱藏（cursor_hold：按住顯示、放開隱藏）；懸浮窗不在時不顯示。游標期間左鍵只控制游標觸點。
     // 懸浮窗心跳短暫中斷（cursor_enabled 暫時為 false）只先藏起來，恢復後在原位置重新出現；真的關掉由呼叫端清 cursor_on。
     bool toggle = mapper_code_down(in, p->toggle_code);
-    if (toggle && !m->toggle_prev && m->game_mode && m->cursor_enabled) m->cursor_fresh = m->cursor_on = !m->cursor_on;
+    if (p->cursor_hold) {
+        if (toggle != m->toggle_prev && m->game_mode) {
+            if (toggle) m->cursor_fresh = true;               // 每次按下都從設定的位置出現
+            m->cursor_on = toggle;
+        }
+    } else if (toggle && !m->toggle_prev && m->game_mode && m->cursor_enabled) m->cursor_fresh = m->cursor_on = !m->cursor_on;
     m->toggle_prev = toggle;
     if (!m->game_mode) m->cursor_on = false;
     kmlink_state_t filtered = *in;

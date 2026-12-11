@@ -50,5 +50,12 @@ int main(int c, char **v)
     b[48] = b[49] = 0; assert(profile_parse(b, n, &p) && !p.joy_range_w);           // 框寬 0 = 不隨機
     n = rd(v[4], b, sizeof b);
     assert(n == PROFILE_MAX_LEN && profile_parse(b, n, &p) && p.node_count == PROFILE_MAX_NODES && p.nodes[39].radius == 6);
+    // 背包鍵與游標按住才顯示
+    n = rd(v[5], b, sizeof b);
+    assert(profile_parse(b, n, &p) && p.cursor_hold && p.node_count == 8);
+    profile_node_t g = p.nodes[7];
+    assert(g.type == NODE_BAG && g.code == 0x2B && g.x == 19661 && g.y == 16384 && g.x2 == 49151 && g.y2 == 6554);
+    b[42] = 0; assert(profile_parse(b, n, &p) && !p.cursor_hold); b[42] = 1;
+    b[PROFILE_HEADER_LEN + 7 * PROFILE_NODE_LEN] = NODE_BAG + 1; assert(!profile_parse(b, n, &p));
     puts("APP 與 S3-B 鍵位格式一致");
 }

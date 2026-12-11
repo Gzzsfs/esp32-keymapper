@@ -64,6 +64,7 @@ static bool apply(const uint8_t *d, uint16_t len)
     memcpy(raw, d, len);
     raw_len = len;
     mapper_release(&mapper);
+    mapper.bag_open = 0;                    // 節點換了，背包狀態從「關閉」重新開始
     mapper.game_mode = true;
     xSemaphoreGive(lock);
     return true;

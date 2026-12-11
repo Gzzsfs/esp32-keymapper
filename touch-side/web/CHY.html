@@ -182,6 +182,9 @@ button.row:active, label.row:active { background: var(--press); transition: none
          opacity: 0; pointer-events: none; transform: translateX(-28px) scale(.94); transition: opacity .2s, transform .6s var(--spring); }
 #panel.right { left: auto; right: calc(env(safe-area-inset-right) + 12px); transform: translateX(28px) scale(.94); }
 #panel.show { opacity: 1; pointer-events: auto; transform: none; }
+/* 拖動按鍵時：面板淡出、玻璃停掉模糊。拖動每一幀都重畫截圖，面板底下的大範圍模糊跟著重算，手機上會很卡 */
+#ed.dragging #panel.show { opacity: 0; pointer-events: none; visibility: hidden; transition: opacity .12s, visibility 0s .12s; }
+#ed.dragging .gl { -webkit-backdrop-filter: none; backdrop-filter: none; }
 @media (orientation: portrait) {
   #panel, #panel.right { left: 8px; right: 8px; width: auto; top: auto; max-height: 58%; bottom: calc(env(safe-area-inset-bottom) + 8px); transform: translateY(48px) scale(.96); }
   #panel.show { transform: none; }
@@ -279,6 +282,7 @@ button.row:active, label.row:active { background: var(--press); transition: none
     <button data-add="1"><svg class="i" data-i="plus"></svg>按鍵</button>
     <button data-add="3"><svg class="i" data-i="swipe"></svg>滑動</button>
     <button data-add="4"><svg class="i" data-i="menu"></svg>多功能</button>
+    <button data-add="5"><svg class="i" data-i="bag"></svg>背包</button>
     <button id="joyBtn"><svg class="i" data-i="joy"></svg>輪盤</button>
     <button id="lookBtn"><svg class="i" data-i="eye"></svg>視角</button>
     <i class="sep"></i>
@@ -300,7 +304,7 @@ button.row:active, label.row:active { background: var(--press); transition: none
 <script>
 'use strict';
 const P = Profile, $ = s => document.querySelector(s), $$ = s => document.querySelectorAll(s);
-const COLORS = { 1: '#ef5350', 2: '#ffa726', 3: '#ab47bc', 4: '#26c6da' };
+const COLORS = { 1: '#ef5350', 2: '#ffa726', 3: '#ab47bc', 4: '#26c6da', 5: '#8d6e63' };
 const JOY = 'joy', LOOK = 'look', CURSOR = 'cursor', DUMMY = 'dummy';
 let iosMode = false, dummy = null;                    // iPhone 模式的墊底手指位置（S3-B 另外存，不在鍵位裡）
 
@@ -326,6 +330,7 @@ const ICONS = {
   close: 'M6.5,6.5l11,11M17.5,6.5l-11,11',
   plus: 'M12,5v14M5,12h14',
   swipe: 'M6,18l11,-11M9,6.5h8.5v8.5',
+  bag: 'M7,8h10a2,2 0 0 1 2,2v8a2,2 0 0 1 -2,2h-10a2,2 0 0 1 -2,-2v-8a2,2 0 0 1 2,-2zM9,8v-1.5a3,3 0 0 1 6,0v1.5M9,13.5h6',
   menu: 'M12,4a8,8 0 1 0 0,16a8,8 0 1 0 0,-16M12,10a2,2 0 1 0 0,4a2,2 0 1 0 0,-4',
   joy: 'M12,3.5a8.5,8.5 0 1 0 0,17a8.5,8.5 0 1 0 0,-17M12,8.5a3.5,3.5 0 1 0 0,7a3.5,3.5 0 1 0 0,-7',
   eye: 'M2.5,12s3.5,-6.5 9.5,-6.5s9.5,6.5 9.5,6.5s-3.5,6.5 -9.5,6.5s-9.5,-6.5 -9.5,-6.5zM12,9a3,3 0 1 0 0,6a3,3 0 1 0 0,-6',
@@ -599,6 +604,8 @@ function draw(all) {                                  // 編輯器開著畫編�
   $('#edEmpty').style.display = shot ? 'none' : '';
 }
 function paint() { ctx = cv.getContext('2d'); CW = vw; CH = vh; scene(); if (loupe) drawLoupe(); }
+let paintReq = 0;                                     // 拖動時一幀最多畫一次（觸控事件可能一幀來好幾個）
+function paintSoon() { if (!paintReq) paintReq = requestAnimationFrame(() => { paintReq = 0; paint(); }); }
 function scene() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.fillStyle = '#000'; ctx.fillRect(0, 0, CW, CH);
@@ -633,6 +640,15 @@ function scene() {
     if (n.type === P.SWIPE) {
       ctx.strokeStyle = color; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(X(n.x2), Y(n.y2)); ctx.stroke();
       grip(X(n.x2), Y(n.y2));
+    }
+    if (n.type === P.BAG) {                           // 背包：虛線連到「關」（關閉背包時點的位置）
+      const cx = X(n.x2), cy = Y(n.y2);
+      ctx.strokeStyle = color + 'cc'; ctx.lineWidth = 2; ctx.setLineDash([5, 4]);
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(cx, cy); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillStyle = color + 'b3'; ctx.beginPath(); ctx.arc(cx, cy, 13, 0, 7); ctx.fill();
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+      label('關', cx, cy, 12);
+      label('開', x, y + r + 12, 12);
     }
     if (n.type === P.MENU && (n === sel || p.nodes.length < 12)) {   // 長按後手指能拖到的範圍
       ctx.strokeStyle = color + '99'; ctx.lineWidth = 2; ctx.setLineDash([6, 5]);
@@ -694,7 +710,7 @@ function hideLoupe() { loupe = null; $('#loupe').classList.remove('on'); }
 // ------------------------------------------------------------ 拖動、縮放
 function pick(x, y) {
   const near = (ax, ay, r) => Math.hypot(x - ax, y - ay) <= r;
-  for (let i = p.nodes.length - 1; i >= 0; i--) { const n = p.nodes[i]; if (n.type === P.SWIPE && near(X(n.x2), Y(n.y2), 18)) return { item: n, part: 'end', ax: X(n.x2), ay: Y(n.y2) }; }
+  for (let i = p.nodes.length - 1; i >= 0; i--) { const n = p.nodes[i]; if ((n.type === P.SWIPE || n.type === P.BAG) && near(X(n.x2), Y(n.y2), 18)) return { item: n, part: 'end', ax: X(n.x2), ay: Y(n.y2) }; }
   if (p.lookOn && near(X(p.lookX + p.lookW), Y(p.lookY + p.lookH), 20)) return { item: LOOK, part: 'size', ax: X(p.lookX + p.lookW), ay: Y(p.lookY + p.lookH) };
   if (p.joyOn && near(X(p.joyX) + p.joyR * H, Y(p.joyY), 20)) return { item: JOY, part: 'size', ax: X(p.joyX) + p.joyR * H, ay: Y(p.joyY) };
   if (p.joyOn && p.sprintOn && near(X(p.joyX), Y(P.sprintY(p)), Math.max(18, sprintR()))) return { item: JOY, part: 'sprint', ax: X(p.joyX), ay: Y(P.sprintY(p)) };
@@ -732,7 +748,9 @@ function endItem() {
   if (!g || g.type !== 'item') return;
   if (g.moved && g.item === DUMMY) saveDummy();
   else if (g.moved) { commit(); if (g.item === sel) side(); }
+  ed.classList.remove('dragging');
   hideLoupe();
+  paintSoon();
 }
 function pinchInfo() { const [a, b] = [...pts.values()]; return { d: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; }
 cv.addEventListener('pointerdown', e => {
@@ -760,19 +778,20 @@ cv.addEventListener('pointermove', e => {
   if (g.type === 'pinch' && pts.size >= 2) {
     const m = pinchInfo(), z = clamp(g.z0 * m.d / Math.max(1, g.d0), 1, 5);
     zoom = z; panX = m.x - g.u * fitW * z; panY = m.y - g.v * fitH * z;
-    view(); paint();
+    view(); paintSoon();
   } else if (g.type === 'item') {
     if (!g.moved && Math.hypot(q.x - g.x, q.y - g.y) < 3) return;
     const dx = (q.x - g.x) / W, dy = (q.y - g.y) / H;
+    if (!g.moved) ed.classList.add('dragging');
     g.moved = true; g.ax += q.x - g.x; g.ay += q.y - g.y; g.x = q.x; g.y = q.y;
     moveItem(g.item, g.part, dx, dy);
     if (g.touch) loupe = { x: g.ax, y: g.ay, fx: q.x, fy: q.y };
-    paint();
+    paintSoon();
   } else if (g.type === 'pan') {
     if (!g.moved && Math.hypot(q.x - g.x, q.y - g.y) < 6) return;
     g.moved = true;
     panX += q.x - g.x; panY += q.y - g.y; g.x = q.x; g.y = q.y;
-    view(); paint();
+    view(); paintSoon();
   }
 });
 const pointerEnd = e => {
@@ -789,7 +808,7 @@ const pointerEnd = e => {
 };
 cv.addEventListener('pointerup', pointerEnd);
 cv.addEventListener('pointercancel', pointerEnd);
-cv.addEventListener('wheel', e => { e.preventDefault(); const q = local(e); zoomAt(zoom * Math.exp(-e.deltaY * .0025), q.x, q.y); paint(); }, { passive: false });
+cv.addEventListener('wheel', e => { e.preventDefault(); const q = local(e); zoomAt(zoom * Math.exp(-e.deltaY * .0025), q.x, q.y); paintSoon(); }, { passive: false });
 $('#zoomChip').onclick = () => animateZoom(1, vw / 2, vh / 2);
 async function saveDummy() {                          // 墊底位置直接存到 S3-B，不用按保存
   try {
@@ -905,14 +924,16 @@ function panel() {
     note(box, '拖到遊戲裡沒有按鈕、也不會轉視角的地方，例如截圖上空白的邊角。放在視角範圍裡，轉視角會變黏。拖完自動存到 S3-B，不用按保存。');
     box.append(el('button', { className: 'btn wide', textContent: '放回正上方', on: { click: () => { dummy.x = .5; dummy.y = .01; saveDummy(); draw(); } } }));
   } else if (sel === CURSOR) {
-    note(box, `按「${P.keyName(p.toggleCode)}」顯示遊戲游標，再按一次隱藏。游標每次都從這個十字出現，拖動十字可以改位置。網頁版看不到箭頭，要裝 APP 才會顯示。按鍵在 APP 的「設定」更改，所有遊戲共用。`, true);
+    note(box, (p.cursorHold ? `按住「${P.keyName(p.toggleCode)}」顯示遊戲游標，放開就隱藏。` : `按「${P.keyName(p.toggleCode)}」顯示遊戲游標，再按一次隱藏。`)
+      + '游標每次都從這個十字出現，拖動十字可以改位置。網頁版看不到箭頭，要裝 APP 才會顯示。按鍵和呼出方式在 APP 的「設定」更改，所有遊戲共用。', true);
     note(box, 'iPhone 模式改用系統的圓形指標（要打開 AssistiveTouch）：從指標原本的位置出現，不看這個十字。');
     box.append(el('button', { className: 'btn wide', textContent: '放回畫面中心', on: { click: () => { p.cursorX = p.cursorY = .5; commit(); } } }));
   } else {
     const n = sel, sh = Math.min(p.screenW, p.screenH);
     const key = keyField(box, '按鍵', n.code, c => n.code = c);
-    segments(box, '觸發方式', ['按住', '切換', '滑動', '多功能'], n.type - 1, k => { n.type = k + 1; commit(); panel(); });
+    segments(box, '觸發方式', ['按住', '切換', '滑動', '多功能', '背包'], n.type - 1, k => { n.type = k + 1; commit(); panel(); });
     note(box, n.type === P.MENU ? '短按：點一下這個位置。長按：手指按住不放，用鼠標拖向要選的東西（像武器輪盤），放開按鍵就選取。'
+      : n.type === P.BAG ? '第一次按：點「開」打開背包。再按一次：點「關」關閉背包。之後輪流。把「開」對準遊戲的背包按鈕，拖動「關」對準背包畫面裡的關閉按鈕。'
       : '按住：跟著按鍵按下和放開。切換：按一下按住，再按一下放開。滑動：從按鍵滑到藍色圓點。多功能：短按點擊，長按用鼠標選擇。');
     if (n.type === P.HOLD && n.code !== 0xF5 && n.code !== 0xF6) {
       segments(box, '按下後', ['按住', '點後按住', '連點', '放開才點'], n.mode, k => { n.mode = k; commit(); panel(); });

@@ -87,5 +87,17 @@ public class Dump {
         Profile other = new Profile(); other.copyFrom(p); other.toggleCode = 0x3A;
         phone.toggleCode = 0x2B;
         check(phone.adopt(other.toBytes()) && phone.toggleCode == 0x2B);
+        other.cursorHold = true; check(phone.adopt(other.toBytes()) && !phone.cursorHold);   // 呼出方式也一樣
+        // 背包鍵與游標按住才顯示（2026-12-11）：和 tests/web_profile.js 的 bag 相同
+        Profile g = new Profile(); g.copyFrom(p3);
+        check(!g.hasBag() && g.toBytes()[42] == 0);
+        g.cursorHold = true;
+        Profile.Node bag = new Profile.Node(Profile.BAG, 0x2B, .3f, .25f); bag.x2 = .75f; bag.y2 = .1f; g.nodes.add(bag);
+        check(g.hasBag() && g.toBytes()[42] == 1 && g.toBytes()[2] == 3);
+        java.nio.file.Files.write(java.nio.file.Paths.get(a[4]), g.toBytes());
+        Profile rg = Profile.fromBytes(g.toBytes());
+        check(rg.cursorHold && rg.nodes.get(7).type == Profile.BAG && java.util.Arrays.equals(rg.toBytes(), g.toBytes()));
+        byte[] b5 = g.toBytes().clone(); b5[52 + 7 * 18] = 6; check(Profile.fromBytes(b5) == null);   // 沒有第 6 種
+        check(g.uses(0x2B).contains("按鍵（背包）") && g.uses(0x35).contains("按住顯示游標"));
     }
 }
