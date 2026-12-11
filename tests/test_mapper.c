@@ -319,6 +319,11 @@ int main(void)
     S.keys[1] = 0; step(5); assert(M.cursor_active);                    // 放開切換鍵仍顯示
     S.x += 240; S.y -= 108; step(1);
     assert(near(M.cursor_x, .6f) && near(M.cursor_y, .4f));
+    P.cursor_sens = 512; S.x += 120; S.y += 54; step(1);              // 2 倍靈敏度：一半的位移走一樣遠
+    assert(near(M.cursor_x, .7f) && near(M.cursor_y, .5f));
+    P.cursor_sens = 128; S.x -= 480; S.y -= 216; step(1);             // 0.5 倍
+    assert(near(M.cursor_x, .6f) && near(M.cursor_y, .4f));
+    P.cursor_sens = 0;
     S.buttons = 1; step(1);
     assert(downs() == 2 && M.touch[1].down && near(M.touch[1].x, .6f) && near(M.touch[1].y, .4f));
     S.x += 5000; S.y -= 5000; step(30);

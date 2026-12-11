@@ -50,7 +50,7 @@
   function blank() {
     return {
       rotation: 1, screenW: 2400, screenH: 1080,
-      toggleCode: 0x35, cursorHold: false, cursorX: .5, cursorY: .5, sprintAngle: 45, touchMs: 0,
+      toggleCode: 0x35, cursorHold: false, cursorX: .5, cursorY: .5, cursorSens: 1, sprintAngle: 45, touchMs: 0,
       joyOn: true, lookOn: true, joyCodes: [0x1A, 0x04, 0x16, 0x07],
       joyX: .17, joyY: .72, joyR: .14, sprintOn: false, sprintReach: 2.8, sprintToggle: false,
       joyRangeOn: false, joyRangeX: .04, joyRangeY: .38, joyRangeW: .3, joyRangeH: .58,
@@ -66,6 +66,10 @@
     return p;
   }
 
+  // 游標靈敏度寫入板子的 6 位元：0 = 1 倍，其他 = 2^((v-32)/16) 倍。和 Profile.java、profile.c 相同
+  const cursorSensCode = s => { const v = Math.max(1, Math.min(63, round(F(32 + 16 * F(Math.log(s) / Math.log(2)))))); return v === 32 ? 0 : v; };
+  const cursorSensOf = v => v === 0 ? 1 : F(Math.pow(2, (v - 32) / 16));
+  const snapCursorSens = s => cursorSensOf(cursorSensCode(s));
   const sprintY = p => Math.max(0, p.joyY - p.joyR * p.sprintReach);
   // 剛打開輪盤隨機時：框沒有包住輪盤中心，就換成以輪盤為中心、輪盤四倍大的框（和 Profile.java 的 fitRange 相同）
   function fitRange(p) {
@@ -117,7 +121,7 @@
     u16(p.lookMode); u16(p.sprintOn ? round(F(F(p.sprintReach) * 100)) : 0);
     frac(p.cursorX); frac(p.cursorY);
     u8(Math.max(0, Math.min(80, p.sprintAngle))); u8(Math.max(0, Math.min(20, p.touchMs || 0)));
-    u8((p.cursorHold ? 1 : 0) | (p.sprintToggle ? 2 : 0)); u8(0);   // [42] bit0 游標按住才顯示、bit1 切換奔跑（舊韌體忽略）
+    u8((p.cursorHold ? 1 : 0) | (p.sprintToggle ? 2 : 0) | cursorSensCode(p.cursorSens) << 2); u8(0);   // [42] bit0 游標按住才顯示、bit1 切換奔跑、bit2..7 游標靈敏度（舊韌體忽略）
     if (v3) {
       const r = rangeUsed(p);
       frac(r ? p.joyRangeX : 0); frac(r ? p.joyRangeY : 0); frac(r ? p.joyRangeW : 0); frac(r ? p.joyRangeH : 0);
@@ -159,7 +163,7 @@
     const reach = u16(34);
     p.sprintOn = !b[33] && reach >= 110 && reach <= 800;
     if (p.sprintOn) p.sprintReach = reach / 100;
-    if (v2) { p.cursorX = f(36); p.cursorY = f(38); p.sprintAngle = Math.min(80, b[40]); p.touchMs = b[41] <= 20 ? b[41] : 0; p.cursorHold = !!(b[42] & 1); p.sprintToggle = !!(b[42] & 2); }
+    if (v2) { p.cursorX = f(36); p.cursorY = f(38); p.sprintAngle = Math.min(80, b[40]); p.touchMs = b[41] <= 20 ? b[41] : 0; p.cursorHold = !!(b[42] & 1); p.sprintToggle = !!(b[42] & 2); p.cursorSens = cursorSensOf(b[42] >> 2); }
     if (v3 && u16(48) && u16(50)) {
       p.joyRangeOn = true; p.joyRangeX = f(44); p.joyRangeY = f(46); p.joyRangeW = f(48); p.joyRangeH = f(50);
     }
@@ -203,6 +207,6 @@
     return q;
   }
 
-  const api = { adopt, HOLD, TOGGLE, SWIPE, MENU, BAG, MAX_NODES, MODE_HOLD, MODE_TAP_PRESS, MODE_REPEAT, MODE_TAP_RELEASE, RADIUS, REPEAT_MIN, SIZE, KEYS, GROUPS, CODES, keyName, node, blank, defaults, sprintY, fitRange, uses, toBytes, fromBytes };
+  const api = { adopt, HOLD, TOGGLE, SWIPE, MENU, BAG, MAX_NODES, MODE_HOLD, MODE_TAP_PRESS, MODE_REPEAT, MODE_TAP_RELEASE, RADIUS, REPEAT_MIN, SIZE, KEYS, GROUPS, CODES, keyName, node, blank, defaults, sprintY, snapCursorSens, fitRange, uses, toBytes, fromBytes };
   if (typeof module !== 'undefined') module.exports = api; else root.Profile = api;
 })(this);

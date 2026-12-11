@@ -63,6 +63,7 @@ typedef struct {
     uint8_t rotation;              // Android Surface.ROTATION_*：0/1/2/3
     uint8_t toggle_code;           // 按一下顯示遊戲游標，再按一下隱藏（cursor_hold 時改成按住顯示、放開隱藏）
     bool cursor_hold;              // 呼出游標的方式：false = 按一下切換，true = 按住顯示、放開隱藏
+    uint16_t cursor_sens;          // 遊戲游標靈敏度，256 = 鼠標 1 格走 1 個螢幕像素；0 也當 256
     uint16_t screen_w, screen_h;   // 遊戲方向的像素尺寸，用來保持比例
     uint8_t joy_up, joy_left, joy_down, joy_right;   // 全為 0 = 不用搖桿
     uint16_t joy_x, joy_y, joy_r;  // joy_r：相對螢幕高度

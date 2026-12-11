@@ -84,7 +84,7 @@ final class Store {
         o.put("joyOn", p.joyOn).put("joyX", p.joyX).put("joyY", p.joyY).put("joyR", p.joyR);
         JSONArray jc = new JSONArray();
         for (int c : p.joyCodes) jc.put(c);
-        o.put("joyCodes", jc).put("sprintOn", p.sprintOn).put("sprintReach", p.sprintReach).put("sprintAngle", p.sprintAngle).put("sprintToggle", p.sprintToggle);
+        o.put("joyCodes", jc).put("sprintOn", p.sprintOn).put("sprintReach", p.sprintReach).put("sprintAngle", p.sprintAngle).put("sprintToggle", p.sprintToggle).put("cursorSens", p.cursorSens);
         o.put("joyRangeOn", p.joyRangeOn).put("joyRangeX", p.joyRangeX).put("joyRangeY", p.joyRangeY).put("joyRangeW", p.joyRangeW).put("joyRangeH", p.joyRangeH);
         o.put("cursorX", p.cursorX).put("cursorY", p.cursorY);
         o.put("lookOn", p.lookOn).put("lookX", p.lookX).put("lookY", p.lookY).put("lookW", p.lookW).put("lookH", p.lookH);
@@ -107,7 +107,9 @@ final class Store {
         p.sprintOn = o.optBoolean("sprintOn", false);    // 舊存檔沒有這兩項
         p.sprintReach = Math.max(1.1f, Math.min(8f, (float) o.optDouble("sprintReach", 2.8)));
         p.sprintAngle = Math.max(0, Math.min(80, o.optInt("sprintAngle", 45)));
-        p.sprintToggle = o.optBoolean("sprintToggle", false);    // APP 2.6.5 新增   // 以下是 APP 2.0 新增，舊存檔用預設值
+        p.sprintToggle = o.optBoolean("sprintToggle", false);    // APP 2.6.5 新增
+        p.cursorSens = Profile.snapCursorSens((float) o.optDouble("cursorSens", 1));   // APP 2.6.6 新增
+        // 以下是 APP 2.0 新增，舊存檔用預設值
         p.cursorX = (float) o.optDouble("cursorX", .5); p.cursorY = (float) o.optDouble("cursorY", .5);
         p.joyRangeOn = o.optBoolean("joyRangeOn", false);                // 以下是 APP 2.2 新增
         p.joyRangeX = (float) o.optDouble("joyRangeX", p.joyRangeX); p.joyRangeY = (float) o.optDouble("joyRangeY", p.joyRangeY);

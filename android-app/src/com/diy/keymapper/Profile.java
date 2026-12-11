@@ -47,6 +47,15 @@ final class Profile {
     int toggleCode = 0x35;                                        // `：按一下顯示遊戲游標，再按一下隱藏
     boolean cursorHold;                                           // 呼出游標：false = 按一下切換，true = 按住顯示、放開隱藏（和 toggleCode 一樣所有遊戲共用）
     float cursorX = .5f, cursorY = .5f;                           // 游標每次出現的位置
+    float cursorSens = 1f;                                        // 遊戲游標靈敏度，只取 2^(k/16) 這些值（寫進 [42] bit2..7）
+
+    /** 游標靈敏度寫入板子的 6 位元：0 = 1 倍，其他 = 2^((v-32)/16) 倍。和 profile.js、profile.c 相同 */
+    static int cursorSensCode(float s) {
+        int v = Math.max(1, Math.min(63, Math.round(32 + 16 * (float) (Math.log(s) / Math.log(2)))));
+        return v == 32 ? 0 : v;
+    }
+    static float cursorSensOf(int v) { return v == 0 ? 1f : (float) Math.pow(2, (v - 32) / 16.0); }
+    static float snapCursorSens(float s) { return cursorSensOf(cursorSensCode(s)); }
     int sprintAngle = 45;                                         // 奔跑時按左右鍵，往側邊轉幾度
     boolean joyOn = true, lookOn = true;
     int[] joyCodes = {0x1A, 0x04, 0x16, 0x07};                    // 上左下右 = WASD
@@ -90,7 +99,7 @@ final class Profile {
         joyOn = o.joyOn; lookOn = o.lookOn; joyCodes = o.joyCodes.clone();
         joyRangeOn = o.joyRangeOn; joyRangeX = o.joyRangeX; joyRangeY = o.joyRangeY; joyRangeW = o.joyRangeW; joyRangeH = o.joyRangeH;
         joyX = o.joyX; joyY = o.joyY; joyR = o.joyR; sprintOn = o.sprintOn; sprintReach = o.sprintReach; sprintToggle = o.sprintToggle; sprintAngle = o.sprintAngle;
-        cursorX = o.cursorX; cursorY = o.cursorY;
+        cursorX = o.cursorX; cursorY = o.cursorY; cursorSens = o.cursorSens;
         lookX = o.lookX; lookY = o.lookY; lookW = o.lookW; lookH = o.lookH;
         sensX = o.sensX; sensY = o.sensY; lookMode = o.lookMode; touchMs = o.touchMs;
         List<Node> copy = new ArrayList<>();
@@ -153,7 +162,7 @@ final class Profile {
         u16(o, lookMode); u16(o, sprintOn ? Math.round(sprintReach * 100) : 0);
         frac(o, cursorX); frac(o, cursorY);
         o.write(Math.max(0, Math.min(80, sprintAngle))); o.write(Math.max(0, Math.min(20, touchMs)));
-        o.write((cursorHold ? 1 : 0) | (sprintToggle ? 2 : 0)); o.write(0);   // [42] bit0 游標按住才顯示、bit1 切換奔跑（舊韌體忽略）
+        o.write((cursorHold ? 1 : 0) | (sprintToggle ? 2 : 0) | cursorSensCode(cursorSens) << 2); o.write(0);   // [42] bit0 游標按住才顯示、bit1 切換奔跑、bit2..7 游標靈敏度（舊韌體忽略）
         if (v3) {
             boolean range = rangeUsed();
             frac(o, range ? joyRangeX : 0); frac(o, range ? joyRangeY : 0); frac(o, range ? joyRangeW : 0); frac(o, range ? joyRangeH : 0);
@@ -197,7 +206,7 @@ final class Profile {
         int reach = u16(b, 34);
         p.sprintOn = b[33] == 0 && reach >= 110 && reach <= 800;
         if (p.sprintOn) p.sprintReach = reach / 100f;
-        if (v2) { p.cursorX = f(b, 36); p.cursorY = f(b, 38); p.sprintAngle = Math.min(80, b[40] & 255); p.touchMs = (b[41] & 255) <= 20 ? b[41] : 0; p.cursorHold = (b[42] & 1) != 0; p.sprintToggle = (b[42] & 2) != 0; }
+        if (v2) { p.cursorX = f(b, 36); p.cursorY = f(b, 38); p.sprintAngle = Math.min(80, b[40] & 255); p.touchMs = (b[41] & 255) <= 20 ? b[41] : 0; p.cursorHold = (b[42] & 1) != 0; p.sprintToggle = (b[42] & 2) != 0; p.cursorSens = cursorSensOf((b[42] & 255) >> 2); }
         if (v3 && u16(b, 48) > 0 && u16(b, 50) > 0) {
             p.joyRangeOn = true;
             p.joyRangeX = f(b, 44); p.joyRangeY = f(b, 46); p.joyRangeW = f(b, 48); p.joyRangeH = f(b, 50);

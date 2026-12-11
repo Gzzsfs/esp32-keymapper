@@ -928,6 +928,8 @@ function panel() {
     note(box, (p.cursorHold ? `按住「${P.keyName(p.toggleCode)}」顯示遊戲游標，放開就隱藏。` : `按「${P.keyName(p.toggleCode)}」顯示遊戲游標，再按一次隱藏。`)
       + '游標每次都從這個十字出現，拖動十字可以改位置。網頁版看不到箭頭，要裝 APP 才會顯示。呼出的按鍵在 APP 的「設定」更改。', true);
     segments(box, '呼出方式', ['按一下切換', '按住顯示'], p.cursorHold ? 1 : 0, k => { p.cursorHold = k === 1; commit(); panel(); });
+    slider(box, '游標靈敏度', v => P.snapCursorSens(v).toFixed(2), p.cursorSens, .3, 3.5, true, v => p.cursorSens = P.snapCursorSens(v));
+    note(box, '1.00 = 滑鼠移動多少，游標就在手機畫面上走多少像素。每個遊戲分開設定。');
     note(box, '有裝 APP 時，APP「設定」裡的呼出方式會蓋過這裡（APP 的設定所有遊戲共用）。');
     note(box, 'iPhone 模式改用系統的圓形指標（要打開 AssistiveTouch）：從指標原本的位置出現，不看這個十字。');
     box.append(el('button', { className: 'btn wide', textContent: '放回畫面中心', on: { click: () => { p.cursorX = p.cursorY = .5; commit(); } } }));

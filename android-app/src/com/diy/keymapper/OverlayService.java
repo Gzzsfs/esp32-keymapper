@@ -754,6 +754,8 @@ public class OverlayService extends Service implements UsbLink.Listener {
         } else if (item == EditorView.CURSOR) {
             ui.note(panel, (p.cursorHold ? "按住「" + Keys.name(p.toggleCode) + "」顯示遊戲游標，放開就隱藏。" : "按「" + Keys.name(p.toggleCode) + "」顯示遊戲游標，再按一次隱藏。")
                     + "游標每次都從這個十字出現，拖動十字可以改位置。按鍵和呼出方式在 APP 的「設定」更改。", ui.text);
+            ui.slider(panel, "游標靈敏度", "%.2f", p.cursorSens, .3f, 3.5f, true, v -> p.cursorSens = Profile.snapCursorSens(v), this::commit);
+            ui.note(panel, "1.00 = 滑鼠移動多少，游標就在手機畫面上走多少像素。每個遊戲分開設定。iPhone 模式的系統指標不受這個影響，要在 iPhone「輔助觸控」裡調追蹤速度。", ui.sub);
             Button center = ui.button("放回畫面中心", false, () -> { p.cursorX = p.cursorY = .5f; canvas.invalidate(); commit(); });
             LinearLayout.LayoutParams lp2 = Ui.lp(-1, -2, 0);
             lp2.topMargin = ui.px(10);

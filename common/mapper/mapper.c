@@ -611,8 +611,9 @@ void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint
         m->mouse_dy = dy;
         m->mouse_buttons = !m->cursor_gap && left && !m->suppress_left ? 1 : 0;
     } else if (m->cursor_active) {
-        m->cursor_x = clampf(m->cursor_x + dx / (float)p->screen_w, 0, 1);
-        m->cursor_y = clampf(m->cursor_y + dy / (float)p->screen_h, 0, 1);
+        float cs = p->cursor_sens ? p->cursor_sens / 256.f : 1;    // 游標靈敏度
+        m->cursor_x = clampf(m->cursor_x + dx * cs / p->screen_w, 0, 1);
+        m->cursor_y = clampf(m->cursor_y + dy * cs / p->screen_h, 0, 1);
         touch_t *t = &m->touch[1];
         if (!m->cursor_gap && left && !m->suppress_left) {
             if (!t->down) {
