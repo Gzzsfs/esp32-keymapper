@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.diy.keymapper"
-    android:versionCode="29" android:versionName="2.6.6">
+    android:versionCode="33" android:versionName="2.7.3">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33" />
     <uses-feature android:name="android.hardware.usb.host" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -19,6 +20,8 @@
             </intent-filter>
             <meta-data android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" android:resource="@xml/usb_devices" />
         </activity>
+        <activity android:name=".HandActivity" android:exported="false" android:screenOrientation="sensorLandscape"
+            android:theme="@style/Hand" android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
         <service android:name=".OverlayService" android:exported="false" />
     </application>
 </manifest>

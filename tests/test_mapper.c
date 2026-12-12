@@ -116,6 +116,127 @@ int main(void)
     S.keys[0] = 0x1A; step(40); assert(M.touch[0].down); S.keys[0] = 0; step(1); assert(!M.touch[0].down);
     S.keys[0] = 0x16; step(1); assert(M.touch[0].down && M.joy_px == 0 && M.joy_py == 0);
 
+    // 按住時改向：沿圓弧轉過去（手指一直在輪盤邊上，不切過輪盤裡面）；掉頭才切過中心
+    for (int n = 0; n < 50; n++) {
+        static const uint8_t from[][2] = {{0x1A, 0}, {0x1A, 0x04}, {0x07, 0}, {0x1A, 0x07}};
+        static const uint8_t to[][2] = {{0x07, 0}, {0x1A, 0}, {0x1A, 0x04}, {0x04, 0}};
+        int c = n % 4;
+        reset(); M.offset_seed = n * 977u + 5;
+        S.keys[0] = from[c][0]; S.keys[1] = from[c][1]; step(300);
+        S.keys[0] = to[c][0]; S.keys[1] = to[c][1];
+        float r0 = hypotf(M.joy_px, M.joy_py);         // 微動中，可能略在圈內
+        step(1); assert(M.joy_arc);
+        uint32_t L = M.joy_seg_len; float lo = 9;
+        for (uint32_t i = 0; i < L; i++) { step(1); lo = fminf(lo, hypotf(M.joy_px, M.joy_py)); }
+        assert(lo > fminf(r0, 1) - .005f && L <= 80);  // 45° 約 31 ms、90° 約 57 ms、135° 約 74 ms，途中不往輪盤裡面切
+        S.keys[0] = S.keys[1] = 0; step(200);
+    }
+    reset(); S.keys[0] = 0x1A; step(300); S.keys[0] = 0x16; step(1); assert(!M.joy_arc);   // W 換 S：切過中心
+    { float lo = 9; for (int i = 0; i < 90; i++) { step(1); lo = fminf(lo, hypotf(M.joy_px, M.joy_py)); } assert(lo < .3f); }
+    S.keys[0] = 0; step(200);
+
+    // 輪盤手勢模型：推出照錄到的軌跡走（兩條隨機混合），按住時用錄到的漂移，轉向往外凸
+    {
+        static uint8_t blob[HAND_MAX_LEN];
+        static hand_t H, H2;
+        const int np = 4, nt = 2;
+        size_t len = HAND_HEADER + (np + nt) * HAND_STROKE_LEN;
+        memset(blob, 0, sizeof blob);
+        blob[0] = 'H'; blob[1] = 'D'; blob[2] = 2; blob[3] = np + nt;
+        blob[4] = 0x78; blob[5] = 0x56; blob[6] = 0x34; blob[7] = 0x12;
+        blob[8] = 100; blob[9] = 0;                    // 漂移半徑 0.01
+        blob[10] = 300 & 255; blob[11] = 300 >> 8;     // 300 ms
+        for (int i = 0; i < np + nt; i++) {
+            uint8_t *q = blob + HAND_HEADER + i * HAND_STROKE_LEN;
+            q[0] = i < np ? HAND_PUSH : HAND_TURN;
+            q[1] = 40;                                 // 160 ms
+            q[2] = i < np ? 100 : 141;                 // 推出 1 個半徑；轉向 90° 弦長 1.41
+            for (int k = 0; k < HAND_POINTS; k++) {
+                float u = (k + 1) / (float)HAND_POINTS, al = u * u * (3 - 2 * u);
+                float sd = (i < np ? .05f * (i + 1) : .15f) * sinf(3.14159f * u);
+                q[3 + k] = (uint8_t)lroundf(al * 200);
+                q[3 + HAND_POINTS + k] = (uint8_t)(int8_t)lroundf(sd * 400);
+            }
+        }
+        assert(hand_parse(blob, len, &H) && H.id == 0x12345678 && H.n == 6 && H.n_push == 4 && H.n_turn == 2);
+        assert(near(H.drift_r, .01f) && H.drift_ms == 300 && H.s[0].ms == 160 && near(H.s[5].dist, 1.41f));
+        assert(near(H.s[0].along[HAND_POINTS - 1], 1) && near(H.s[3].side[7], .2f * sinf(3.14159f * .5f)));
+        // 不合法：長度、魔數、條數、轉向排在推出前面、漂移時間太短
+        H2 = H;
+        assert(!hand_parse(blob, len - 1, &H2) && H2.id == H.id);
+        blob[0] = 'X'; assert(!hand_parse(blob, len, &H2)); blob[0] = 'H';
+        blob[3] = 33; assert(!hand_parse(blob, HAND_HEADER + 33 * HAND_STROKE_LEN, &H2)); blob[3] = np + nt;
+        blob[HAND_HEADER] = HAND_TURN; assert(!hand_parse(blob, len, &H2)); blob[HAND_HEADER] = HAND_PUSH;
+        blob[10] = 10; blob[11] = 0; assert(!hand_parse(blob, len, &H2)); blob[10] = 300 & 255; blob[11] = 300 >> 8;
+        uint8_t empty[HAND_HEADER] = {'H', 'D', 2, 0};
+        assert(hand_parse(empty, sizeof empty, &H2) && H2.n == 0);
+
+        float mids[8];
+        for (int round = 0; round < 8; round++) {
+            reset(); M.hand = &H; M.offset_seed = round * 7919u + 3;
+            S.keys[0] = 0x1A; step(1);
+            assert(M.joy_ta >= 0 && M.joy_ta < np && M.joy_tb >= 0 && M.joy_tb < np);
+            uint32_t len0 = M.joy_seg_len;
+            assert(len0 >= 145 && len0 <= 175);                         // 160 ms ± 8%
+            step(len0 / 2 - 1);
+            assert(fabsf(M.joy_py + .5f) < .06f);                       // 走到一半：沿行程約 0.5
+            mids[round] = M.joy_px;                                     // 側向（往上推時 (-ey, ex) 是 +x）
+            assert(M.joy_px > .04f && M.joy_px < .21f);
+            step(len0 / 2 + 2); assert(joy_at(0, -1));
+            for (int i = 0; i < 1500; i++) {                            // 按住：只在 0.01 半徑內慢慢漂移
+                step(1);
+                assert(hypotf(M.joy_px, M.joy_py + 1) < .021f && M.joy_ta < 0);
+            }
+            // 按住時轉向右：用轉向軌跡，往外凸（中途離中心比弦的中點遠）
+            S.keys[0] = 0x07; step(1);
+            assert(M.joy_ta >= np && M.joy_tb >= np && M.joy_tside != 0);
+            uint32_t lt = M.joy_seg_len;
+            assert(lt >= 145 && lt <= 180);
+            step(lt / 2); assert(hypotf(M.joy_px, M.joy_py) > .85f);
+            step(lt); assert(joy_at(1, 0));
+            S.keys[0] = 0; step(30); assert(!downs());
+        }
+        int differ = 0;
+        for (int i = 1; i < 8; i++) differ += fabsf(mids[i] - mids[0]) > .01f;
+        assert(differ >= 5);                                            // 每次都不一樣
+        // 按住時往左轉：側向正負跟著換，一樣往外凸
+        reset(); M.hand = &H;
+        S.keys[0] = 0x1A; step(400); S.keys[0] = 0x04; step(1); assert(M.joy_ta >= np);
+        step(M.joy_seg_len / 2); assert(hypotf(M.joy_px, M.joy_py) > .85f && M.joy_px < 0);
+        S.keys[0] = 0; step(400);
+        // 漂移半徑 0：推到底後完全不動
+        H2 = H; H2.drift_r = 0;
+        reset(); M.hand = &H2; S.keys[0] = 0x16; step(300);
+        float hx = M.joy_px, hy = M.joy_py;
+        step(800); assert(M.joy_px == hx && M.joy_py == hy && joy_at(0, 1));
+        S.keys[0] = 0; step(30);
+        // 播放速度：APP 設定推出 90 ms、轉向 60 ms（錄的是 160 ms），保留形狀
+        blob[12] = 90; blob[13] = 0; blob[14] = 60; blob[15] = 0;
+        assert(hand_parse(blob, len, &H2) && near(H2.push_scale, 90 / 160.f) && near(H2.turn_scale, 60 / 160.f));
+        blob[12] = 10; assert(!hand_parse(blob, len, &H2)); blob[12] = 90;
+        // 推出圈外：錄到的行程 1.3 個半徑，播放也推到 1.3；放開立刻抬起（不是奔跑，不用拉回中心）
+        for (int i = 0; i < np; i++) blob[HAND_HEADER + i * HAND_STROKE_LEN + 2] = 130;
+        assert(hand_parse(blob, len, &H2) && near(H2.s[0].dist, 1.3f));
+        reset(); M.hand = &H2; S.keys[0] = 0x1A; step(1);
+        assert(M.joy_seg_len >= 80 && M.joy_seg_len <= 100);
+        step(150); assert(fabsf(M.joy_py + 1.3f) < .03f && fabsf(M.joy_px) < .03f && near(M.joy_reach, 1.3f));
+        S.keys[0] = 0x07; step(1); assert(M.joy_seg_len >= 50 && M.joy_seg_len <= 80);   // 轉向 60 ms，圈外的弦長一點：約 68 ms
+        step(80); assert(fabsf(hypotf(M.joy_px, M.joy_py) - 1.3f) < .04f && M.joy_px > 1.25f);   // 轉過去仍在 1.3
+        S.keys[0] = 0; step(1); assert(!downs());
+        for (int i = 0; i < np; i++) blob[HAND_HEADER + i * HAND_STROKE_LEN + 2] = 100;
+        blob[12] = blob[14] = 0;
+
+        // 沒有推出軌跡的模型：照舊（和沒有模型的亂數、軌跡完全相同）
+        H2.n = H2.n_push = H2.n_turn = 0;
+        mapper_t ref; reset(); ref = M; M.hand = &H2; ref.hand = NULL;
+        for (int i = 0; i < 400; i++) {
+            S.keys[0] = i < 300 ? 0x1A : 0; uint32_t t0 = now;
+            mapper_step(&ref, &P, &S, t0 + 1); step(1);
+            assert(M.touch[0].down == ref.touch[0].down && M.touch[0].x == ref.touch[0].x && M.touch[0].y == ref.touch[0].y);
+        }
+        reset();
+    }
+
     // 奔跑：預設關閉；開啟後 Shift + 前進把同一觸點拖到正上方
     reset(); S.mods = 2; S.keys[0] = 0x1A; step(200); assert(joy_at(0, -1));
     S.mods = 0; S.keys[0] = 0; step(1); assert(!downs());
@@ -149,14 +270,23 @@ int main(void)
     reset(); S.mods = 2; S.keys[0] = 0x1A; step(1); assert(M.joy_px == 0 && M.joy_py == 0); step(130); assert(joy_at(0, -2.8f));   // 一開始就奔跑
     S.keys[0] = 0x16; step(250); assert(joy_at(0, 1)); S.keys[0] = 0x04; step(120); assert(joy_at(-1, 0));                     // 後退、橫移不奔跑
     P.sprint_percent = 800; S.keys[0] = 0x1A; step(400); assert(M.touch[0].y >= 0 && M.touch[0].y < .02f);                    // 不出螢幕
-    // 切換奔跑：按一下 Shift 鎖定（放開仍奔跑），再按一下取消；停下來自動取消
+    // 切換奔跑：按一下 Shift 鎖定（放開仍奔跑），再按一下才取消；停下來再走、斜前方也照樣奔跑
     P.sprint_percent = 280; P.sprint_toggle = true; S.mods = 0; S.keys[0] = 0; reset();
     S.keys[0] = 0x1A; step(200); assert(joy_at(0, -1));
     S.mods = 2; step(1); S.mods = 0; step(500); assert(joy_at(0, -2.8f));       // 按一下就一直跑
     S.mods = 2; step(1); S.mods = 0; step(300); assert(joy_at(0, -1));          // 再按一下取消
     S.mods = 2; step(1); S.mods = 0; step(500); assert(joy_at(0, -2.8f));
     S.keys[0] = 0; step(150); assert(!downs());                                  // 停下來
-    S.keys[0] = 0x1A; step(300); assert(joy_at(0, -1));                          // 再走：不再奔跑
+    S.keys[0] = 0x1A; step(500); assert(joy_at(0, -2.8f));                       // 再走：照樣奔跑
+    S.keys[1] = 0x04; step(300);                                                 // 換成 WA：奔跑鈕往左轉
+    { float a = atan2f(M.joy_px, -M.joy_py); assert(hypotf(M.joy_px, M.joy_py) > 2.6f && a < -.1f); }
+    S.keys[1] = 0; step(1); S.keys[0] = 0; step(1); S.keys[0] = 0x1A; S.keys[1] = 0x07; step(300);   // 中間空一幀再換 WD
+    { float a = atan2f(M.joy_px, -M.joy_py); assert(hypotf(M.joy_px, M.joy_py) > 2.6f && a > .1f); }
+    S.keys[1] = 0; step(300); assert(joy_at(0, -2.8f));
+    S.keys[0] = 0x04; step(300); assert(joy_at(-1, 0));                          // 橫移不奔跑，但不取消
+    S.keys[0] = 0x1A; step(400); assert(joy_at(0, -2.8f));
+    S.mods = 2; step(1); S.mods = 0; step(300); assert(joy_at(0, -1));          // 按一下 Shift 取消
+    S.keys[0] = 0; step(150); S.keys[0] = 0x1A; step(300); assert(joy_at(0, -1));   // 取消後再走：走路
     S.mods = 2; step(300); assert(joy_at(0, -2.8f));                             // 按住 Shift 等於按一下
     S.mods = 0; step(300); assert(joy_at(0, -2.8f));
     S.mods = 0x20; step(1); S.mods = 0; step(300); assert(joy_at(0, -1));       // 右 Shift 也能取消

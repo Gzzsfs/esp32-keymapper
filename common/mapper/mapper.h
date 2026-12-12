@@ -3,6 +3,7 @@
 #pragma once
 #include "kmlink.h"
 #include "profile.h"
+#include "hand.h"
 
 #define MAPPER_SLOTS 8             // 0 搖桿，1 視角，2..7 按鍵（雙指接力時 2 也給視角）
 
@@ -25,7 +26,7 @@ typedef struct {
     bool has_base, toggle_prev;
     // 背包鍵目前是不是打開的（每個節點一位）。mapper_release 不清：鍵鼠短暫斷線後下一下仍是關閉；換鍵位時呼叫端清零
     uint64_t bag_open;
-    bool sprint_latched, shift_prev;   // 切換奔跑：按一下 Shift 鎖定奔跑，再按一下或停下來取消
+    bool sprint_latched, shift_prev;   // 切換奔跑：按一下 Shift 鎖定奔跑，再按一下才取消
     uint8_t session;
     uint16_t base_x, base_y, base_wheel;
     uint32_t offset_seed;
@@ -43,6 +44,14 @@ typedef struct {
     // 游標用手機系統的指標（iOS：AssistiveTouch 的圓形指標）：游標期間不出觸點，
     // 鼠標位移和左鍵改放進 mouse_dx/dy、mouse_buttons，由呼叫端當普通滑鼠送出
     bool cursor_system;
+    // 輪盤手勢模型（APP 採樣頁錄的）；NULL 或沒有推出軌跡時照舊用內建的弧線和微動。換模型後要呼叫 mapper_release
+    const hand_t *hand;
+    int8_t joy_ta, joy_tb;                 // 這段移動混合的兩條軌跡，-1 = 這段不用模型
+    float joy_tw, joy_tside;               // 混合比例、側向的正負
+    float joy_reach;                       // 這次推出的距離（輪盤半徑為 1；照手勢模型可能推到圈外），轉向時保持
+    float joy_hx, joy_hy;                  // 按住時停的位置（微動繞著它）
+    bool joy_arc;                          // 這段沿圓弧走（轉向）：角度和半徑一起內插，不切過輪盤裡面
+    bool joy_sprint;                       // 目前的目標是奔跑鈕：放開時要先拉回中心，避免遊戲鎖定自動奔跑
     float joy_px, joy_py, joy_dx, joy_dy;
     float joy_cx, joy_cy;                  // 這次按下的輪盤中心（比例）；有隨機框時每次按下重新取
     float joy_tx, joy_ty, joy_fx, joy_fy, joy_gx, joy_gy, joy_bow;   // 目標方向、本段移動的起點、終點和弧度

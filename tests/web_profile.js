@@ -77,4 +77,11 @@ assert(r3.joyRangeOn && r3.nodes[0].mode === P.MODE_REPEAT && r3.nodes[0].repeat
   assert(P.uses(r, 0x2B).includes('按鍵（背包）') && P.uses(r, 0x35).includes('按住顯示游標'));
   const b = p5.slice(); b[52 + 7 * 18] = 6; assert.strictEqual(P.fromBytes(b), null);
 }
+// 輪盤和奔跑鈕分開調大小：改輪盤大小時奔跑鈕的位置和大小不變；adopt 保留奔跑鈕大小
+{ const q = P.blank(); q.joyOn = q.sprintOn = true; q.joyY = .7; q.joyR = .14; q.sprintReach = 2.8;
+  const sy = P.sprintY(q), sr = P.sprintR(q);
+  P.setJoyR(q, .2);
+  assert(Math.abs(P.sprintY(q) - sy) < 1e-6 && Math.abs(P.sprintR(q) - sr) < 1e-9 && q.joyR === .2, '改輪盤大小不動奔跑鈕');
+  q.sprintSize = .05; const got = P.adopt(q, P.toBytes(q)); assert(got.sprintSize === .05, 'adopt 保留奔跑鈕大小');
+}
 console.log('網頁鍵位格式與 APP 一致');

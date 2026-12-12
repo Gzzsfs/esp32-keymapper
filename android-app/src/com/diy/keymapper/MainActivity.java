@@ -25,8 +25,8 @@ public class MainActivity extends Activity implements UsbLink.Listener {
     private FrameLayout root, stage;                     // stage = 玻璃底下的內容：背景和分頁
     private View dim, coverBack;              // 返回鍵浮在 stage 外面，才能折射底下捲動的內容
     private Ui.Pill pill;
-    private static final int TABS = 3;                  // 控制、燒錄、設定；遊戲改成從控制頁點名稱打開
-    private static final int T_CONTROL = 0, T_FLASH = 1, T_SETTINGS = 2;
+    private static final int TABS = 4;                  // 控制、軌跡、燒錄、設定；遊戲改成從控制頁點名稱打開
+    private static final int T_CONTROL = 0, T_HAND = 1, T_FLASH = 2, T_SETTINGS = 3;
     private final ScrollView[] pages = new ScrollView[TABS];
     private final FrameLayout[] roots = new FrameLayout[TABS];   // 每個分頁一層，推入的頁面也放在這裡
     private final LinearLayout[] tabs = new LinearLayout[TABS];
@@ -50,7 +50,11 @@ public class MainActivity extends Activity implements UsbLink.Listener {
     private final View[] navBars = new View[TABS];        // 捲過大標題後浮現的小標題列
     private float stageCorner;
     private static final int BLUE = 0xFF0A84FF, ORANGE = 0xFFFF9F0A, GREEN = 0xFF30D158, INDIGO = 0xFF5E5CE6, GRAY = 0xFF8E8E93, PINK = 0xFFFF375F, PURPLE = 0xFFBF5AF2;
-    private static final String[] TITLES = {"", "燒錄", "設定"};   // 控制頁捲動時只出現半透明底，不放字
+    private static final String[] TITLES = {"", "軌跡採樣", "燒錄", "設定"};   // 控制頁捲動時只出現半透明底，不放字
+    // 軌跡頁
+    private View handDot;
+    private TextView handState, handHint;
+    private Hand hand;
     // 燒錄頁
     private Flash flash;
     private final Flash.Listener flashListener = this::updateFlash;
@@ -102,10 +106,24 @@ public class MainActivity extends Activity implements UsbLink.Listener {
     private void boot() {
         android.content.SharedPreferences bp = getSharedPreferences("boot", 0);
         Ui.loadSafe(this);
+        if (!bp.getBoolean("safeFix27", false)) {      // 2.7.0 以前常被誤判成白屏而自動打開簡化畫面：升級後還原一次
+            Ui.safe = false;
+            bp.edit().putBoolean("safe", false).putBoolean("starting", false).putBoolean("safeFix27", true).commit();
+        }
         boolean stuck = bp.getBoolean("starting", false) && !Ui.safe;
         if (stuck) { Ui.safe = true; bp.edit().putBoolean("safe", true).commit(); }
         bp.edit().putBoolean("starting", true).commit();   // 同步寫入：卡住被強制關掉前一定要存好
-        bootH.postDelayed(() -> bp.edit().putBoolean("starting", false).apply(), 3000);
+        // 畫面真的畫出來（連續 3 幀）才清掉。原本是開啟 3 秒後才清：3 秒內切去遊戲、劃掉 APP、或畫面重建，
+        // 下次開啟都會被誤判成卡住而改用簡化畫面
+        View decor = getWindow().getDecorView();
+        int[] frames = {0};
+        android.view.ViewTreeObserver.OnDrawListener[] l = new android.view.ViewTreeObserver.OnDrawListener[1];
+        l[0] = () -> {
+            if (++frames[0] != 3) return;
+            bp.edit().putBoolean("starting", false).apply();
+            decor.post(() -> decor.getViewTreeObserver().removeOnDrawListener(l[0]));
+        };
+        decor.getViewTreeObserver().addOnDrawListener(l[0]);
         String crash = bp.getString("crash", null);
         Thread.UncaughtExceptionHandler prev = Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((t, e) -> {
@@ -250,7 +268,9 @@ public class MainActivity extends Activity implements UsbLink.Listener {
     // ------------------------------------------------------------ 標籤列：按住會浮起一片透鏡，可以左右拖到其他分頁
 
     private View tabBar() {
-        int tw = ui.px(92), pad = ui.px(5);
+        // 四格要放得進窄手機；橫屏時左邊還要留位置給「寫入」提示
+        int pad = ui.px(5), room = getResources().getDisplayMetrics().widthPixels - ui.px(land ? 400 : 40) - 2 * pad;
+        int tw = Math.max(ui.px(56), Math.min(ui.px(92), room / TABS));
         tabFrame = new DragFrame(this);
         tabFrame.setClipChildren(false);
         bar = new GlassView(ui, stage, -1, ui.glassTop).floating();
@@ -259,11 +279,11 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         track.setClipChildren(false);
         track.setClipToPadding(false);
         bar.setClipChildren(false);
-        pill = new Ui.Pill(3, ui.dark ? 0x2EFFFFFF : 0x1A000000, pad, 0);   // 平常的選取底色
+        pill = new Ui.Pill(TABS, ui.dark ? 0x2EFFFFFF : 0x1A000000, pad, 0);   // 平常的選取底色
         track.setBackground(pill);
         items = ui.line();
-        int[] icons = {R.drawable.ic_link, R.drawable.ic_bolt, R.drawable.ic_tune};
-        String[] names = {"控制", "燒錄", "設定"};
+        int[] icons = {R.drawable.ic_link, R.drawable.ic_trace, R.drawable.ic_bolt, R.drawable.ic_tune};
+        String[] names = {"控制", "軌跡", "燒錄", "設定"};
         for (int i = 0; i < TABS; i++) {
             int k = i;
             tabs[i] = ui.iconButton(icons[i], names[i], ui.text, () -> show(k));   // 只給無障礙服務用，觸控由 tabFrame 處理
@@ -412,6 +432,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
 
     private void build() {
         buildControl();
+        buildHand();
         buildFlash();
         buildSettings();
         if (cover != null) fillSwitcher();
@@ -761,6 +782,113 @@ public class MainActivity extends Activity implements UsbLink.Listener {
 
     @Override public void onKey(int code, boolean down) {
         if (keyWait != null && down && toggleAllowed(code)) keyWait.accept(code);
+    }
+
+    // ------------------------------------------------------------ 軌跡採樣
+
+    private void buildHand() {
+        hand = Store.loadHand(this);
+        LinearLayout l = page(T_HAND);
+        title(l, "軌跡採樣", null);
+
+        // 狀態卡片：S3-B 現在用哪一份；點一下處理（補寫入、去燒錄頁更新）
+        LinearLayout box = ui.column(), top = ui.line();
+        handDot = new View(this);
+        handDot.setBackground(ui.round(ui.sub, 999));
+        LinearLayout.LayoutParams dp = Ui.lp(ui.px(10), ui.px(10), 0);
+        dp.rightMargin = ui.px(10);
+        top.addView(handDot, dp);
+        handState = ui.text("", 20, ui.text, true);
+        top.addView(handState, Ui.lp(0, -2, 1));
+        box.addView(top);
+        handHint = ui.text("", 15, ui.sub, false);
+        handHint.setPadding(ui.px(20), ui.px(3), 0, 0);
+        box.addView(handHint);
+        FrameLayout hero = tile(box);
+        hero.setOnClickListener(v -> {
+            if (!usb.replying() || usb.proto < 0) return;
+            if (!usb.handSupported()) show(T_FLASH);
+            else if (hand != null && !usb.handOnBoard(hand)) usb.sendHand(hand);
+        });
+        l.addView(hero, Ui.lp(-1, -2, 0));
+
+        FrameLayout card = new FrameLayout(this);
+        card.setBackground(ui.round(ui.card, 26));
+        card.addView(new HandPreview(ui, hand), new FrameLayout.LayoutParams(-1, ui.px(land ? 200 : 260)));
+        if (hand != null) {
+            card.setBackground(ui.ripple(ui.card, 26));
+            card.setOnClickListener(v -> openHand(false));
+        }
+        LinearLayout.LayoutParams cp = Ui.lp(-1, -2, 0);
+        cp.topMargin = ui.px(14);
+        l.addView(card, cp);
+
+        Button start = ui.button(hand == null ? "開始採樣" : "重新採樣", true, () -> openHand(true));
+        LinearLayout.LayoutParams sp = Ui.lp(-1, ui.px(52), 0);
+        sp.topMargin = ui.px(14);
+        l.addView(start, sp);
+        ui.footer(l, "錄 " + Hand.TOTAL + " 次你推輪盤的軌跡（" + Hand.N_PUSH + " 次推出、" + Hand.TURNS.length
+                + " 次轉向，約 2 分鐘），S3-B 推輪盤時就照你的速度、弧度走。所有遊戲共用，輪盤照目前選的遊戲畫出。");
+        if (hand != null) {
+            Hand mine = hand;
+            Ui.Group g = ui.group(l, "播放");
+            ui.slider(g, R.drawable.ic_bolt, ORANGE, "推出時間", "%.0f ms", mine.pushMs, Hand.SPEED_MIN, Hand.SPEED_MAX, false, v -> mine.speed(Math.round(v)), () -> {
+                mine.touch();
+                Store.saveHand(this, mine);
+                if (usb.handSupported()) usb.sendHand(mine);
+                updateHand();
+            });
+            ui.footer(l, "越小越靈敏，轉向會跟著變。軌跡的形狀和每次的快慢差別保留。");
+
+            g = ui.group(l, "我的軌跡");
+            handRow(g, R.drawable.ic_stick, BLUE, "推出", mine, Hand.PUSH);
+            handRow(g, R.drawable.ic_flip, GREEN, "轉向", mine, Hand.TURN);
+            LinearLayout reach = ui.row(g, R.drawable.ic_swipe, INDIGO, "推出距離");
+            reach.addView(ui.text(String.format("%.2f 倍半徑", mine.range(Hand.PUSH, s -> s.dist)[0]), 15, ui.sub, false));
+            ui.link(g, R.drawable.ic_wave, PURPLE, "分析與試播", null, () -> openHand(false));
+
+            g = ui.group(l, null);
+            ((LinearLayout.LayoutParams) g.getLayoutParams()).topMargin = ui.px(22);
+            ui.link(g, R.drawable.ic_undo, GRAY, "恢復內建輪盤", null, this::clearHand);
+        }
+        updateHand();
+    }
+
+    private void handRow(LinearLayout to, int icon, int color, String name, Hand m, int type) {
+        ui.row(to, icon, color, name).addView(ui.text(m.count(type) + " 次・平均 " + Math.round(m.range(type, s -> s.ms)[0]) + " ms", 15, ui.sub, false));
+    }
+
+    private void openHand(boolean record) { startActivity(new android.content.Intent(this, HandActivity.class).putExtra("record", record)); }
+
+    private void clearHand() {
+        new AlertDialog.Builder(this).setTitle("恢復內建輪盤？").setMessage("錄好的軌跡會刪除，要用就得重新採樣。")
+                .setNegativeButton("取消", null).setPositiveButton("刪除軌跡", (d, w) -> {
+                    Store.saveHand(this, null);
+                    if (usb.handSupported()) usb.sendHand(null);
+                    buildHand();
+                }).show().getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(ui.danger);
+    }
+
+    /** 每秒和寫入結果回來時更新；文字沒變就不動，避免重新排版。 */
+    private void updateHand() {
+        if (handState == null) return;
+        boolean link = usb.replying() && usb.proto >= 0;
+        String s, t;
+        int col = ui.sub;
+        if (link && !usb.handSupported()) { s = "S3-B 要更新"; t = "這版固件還不能用軌跡，點這裡到「燒錄」更新。"; col = ui.warn; }
+        else if (hand == null) { s = "還沒採樣"; t = "目前用內建的輪盤動作。"; }
+        else if (!link) { s = "已採樣"; t = "接上 S3-B 就會自動寫入。"; }
+        else if (usb.handOnBoard(hand)) { s = "使用中"; t = "S3-B 正在照你的軌跡推輪盤。"; col = ui.good; }
+        else { s = "還沒寫入 S3-B"; t = "點這裡寫入。"; col = ui.warn; }
+        if (!s.contentEquals(handState.getText())) handState.setText(s);
+        if (!t.contentEquals(handHint.getText())) handHint.setText(t);
+        ((android.graphics.drawable.GradientDrawable) handDot.getBackground()).setColor(col);
+    }
+
+    @Override public void onHandResult(int r) {
+        if (r == 0) toast("S3-B 拒收了這份軌跡");
+        else if (r == 2) toast("已套用，但 S3-B 存檔失敗，重新開機後會消失");
+        updateHand();
     }
 
     // ------------------------------------------------------------ 燒錄
@@ -1168,6 +1296,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
 
     @Override public void onStatus() {
         if (chain == null) return;
+        updateHand();
         String s = usb.describe();
         int cut = s.indexOf('。');
         String first = cut < 0 ? s : s.substring(0, cut), rest = cut < 0 ? "" : s.substring(cut + 1);
@@ -1175,8 +1304,10 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         if (dot >= 0) first = first.substring(0, dot);
         if (!first.contentEquals(state.getText())) state.setText(first);
         if (!rest.contentEquals(stateDetail.getText())) stateDetail.setText(rest);
-        stateDetail.setVisibility(rest.isEmpty() ? View.GONE : View.VISIBLE);
-        mode.setText(dot < 0 ? "未連線" : s.substring(dot + 1));
+        String m = dot < 0 ? "未連線" : s.substring(dot + 1);
+        if (!m.contentEquals(mode.getText())) mode.setText(m);   // 每秒都會呼叫，文字沒變就不要觸發重新排版
+        int vis = rest.isEmpty() ? View.GONE : View.VISIBLE;
+        if (stateDetail.getVisibility() != vis) stateDetail.setVisibility(vis);
         int links = usb.links();
         ((android.graphics.drawable.GradientDrawable) statusDot.getBackground()).setColor(links >= 3 ? ui.good : links > 0 ? ui.warn : ui.sub);
         chain.set(usb.links(), "連線狀況：" + s);
@@ -1188,8 +1319,10 @@ public class MainActivity extends Activity implements UsbLink.Listener {
             else syncShow.then(() -> sync.setVisibility(View.GONE)).to(0);
         }
         boolean web = usb.webChanged(store.current());
-        syncText.setText(web ? "網頁改過 S3-B 的鍵位" : usb.boardKnown() ? "鍵位還沒寫入 S3-B" : "正在讀取 S3-B");
-        read.setVisibility(web ? View.VISIBLE : View.GONE);
+        String st = web ? "網頁改過 S3-B 的鍵位" : usb.boardKnown() ? "鍵位還沒寫入 S3-B" : "正在讀取 S3-B";
+        if (!st.contentEquals(syncText.getText())) syncText.setText(st);
+        int rv = web ? View.VISIBLE : View.GONE;
+        if (read.getVisibility() != rv) read.setVisibility(rv);
     }
 
     private interface Text { void accept(String s); }

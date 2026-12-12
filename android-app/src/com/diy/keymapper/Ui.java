@@ -244,7 +244,13 @@ final class Ui {
     /** flat：一列，左邊圖示和名稱，右邊是分段控制。 */
     void choice(LinearLayout to, int icon, int color, String name, String[] names, int selected, IntConsumer pick) {
         LinearLayout r = row(to, icon, color, name);
-        r.addView(segmentControl(names, selected, pick), tabsLp(px(54) * names.length, px(34)));
+        // 每格至少 54dp，字長的（如「按一下切換」）照最長的字加留白，不然字會疊在一起
+        android.graphics.Paint tp = new android.graphics.Paint();
+        tp.setTextSize((flat ? 14 : 15) * c.getResources().getDisplayMetrics().scaledDensity);
+        float widest = 0;
+        for (String s : names) widest = Math.max(widest, tp.measureText(s));
+        int seg = Math.max(px(54), Math.round(widest) + px(22));
+        r.addView(segmentControl(names, selected, pick), tabsLp(seg * names.length, px(34)));
     }
 
     /** 分段控制本體：液態玻璃分段選擇。四周有 {@link LiquidTabs#MARGIN} 的留白給膨脹的透鏡，版面用負邊距抵掉。 */

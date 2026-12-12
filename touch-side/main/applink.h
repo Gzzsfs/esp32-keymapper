@@ -12,10 +12,12 @@ enum {
     APP_SET_ROTATION = 0x05,   // [0..3] 螢幕方向改變時由 APP 通知
     APP_CURSOR_ENABLE = 0x06, // 懸浮窗每秒續期，0 關閉
     APP_CURSOR_RATE = 0x07,   // [每秒幀數 30..240] 游標的畫面更新率，板子以兩倍頻率送出位置
+    APP_SET_HAND    = 0x08,    // 內容 = 輪盤手勢模型（格式見 common/mapper/hand.h，n = 0 清除）；回覆 88 [1=成功 0=格式錯誤 2=已套用但存檔失敗]
+    APP_GET_HAND    = 0x09,    // 回覆 89 [id（4 byte 小端）, 條數]；沒有模型時 id 0、條數 0
     APP_CURSOR = 0x91,        // flags (顯示、按下), x/y 各 16 位小端，遊戲方向
     APP_KEY_EVENT   = 0x90,    // S3-B -> APP：[代碼, 1=按下 0=鬆開]
 };
-#define APP_PROTOCOL_VERSION 1
+#define APP_PROTOCOL_VERSION 2   // 2：有 SET_HAND／GET_HAND（2026-12-12）
 // PING 回覆的旗標：bit0 S3-A 連線 bit1 鍵盤 bit2 鼠標 bit3 編輯模式 bit4 遊戲模式 bit5 有鍵位
 
 // 編輯模式的來源：APP 和網頁各自計時，任一個在編輯就停止觸控
@@ -25,6 +27,8 @@ enum { EDIT_APP = 1, EDIT_WEB = 2 };
 uint8_t app_on_set_profile(uint8_t source, const uint8_t *data, uint16_t len);   // source = EDIT_APP 或 EDIT_WEB
 void app_profile_rev(uint8_t out[2]);                                               // [鍵位版本, 最後寫入者]
 uint16_t app_on_get_profile(uint8_t *out, uint16_t max);
+uint8_t app_on_set_hand(const uint8_t *data, uint16_t len);
+void app_hand_info(uint8_t out[5]);                                                 // [id（4 byte）, 條數]
 void app_on_edit(uint8_t source, bool on);
 void app_on_rotation(uint8_t rotation);
 uint8_t app_on_flags(void);

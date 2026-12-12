@@ -306,7 +306,10 @@ final class GlassView extends FrameLayout {
         private boolean tinted() { return Color.alpha(tint) > 0xC0 && !(Color.red(tint) == Color.green(tint) && Color.green(tint) == Color.blue(tint)); }
 
         /** 每一幀畫之前重錄底下的內容（捲動時位置會變）。只更新 RenderNode、不 invalidate，畫面靜止時不耗電。 */
-        @Override public boolean onPreDraw() { if (node != null && host.isShown()) record(); return true; }
+        // 每一幀都要把底下的內容重畫進玻璃：頁面上每個玻璃控件都畫一次整頁，是捲動卡的主因。
+        // 捲出畫面外的不用畫（回到畫面時下一幀就會補上）
+        private final Rect seen = new Rect();
+        @Override public boolean onPreDraw() { if (node != null && host.isShown() && host.getGlobalVisibleRect(seen)) record(); return true; }
 
         private void record() {
             if (node == null || opaque || source.getWidth() == 0) return;

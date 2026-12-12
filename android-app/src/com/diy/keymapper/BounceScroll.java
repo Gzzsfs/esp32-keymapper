@@ -21,7 +21,13 @@ final class BounceScroll extends ScrollView {
         setVerticalScrollBarEnabled(false);
     }
 
-    private float offset() { return raw != 0 ? Spring.rubber(raw, getHeight()) : fling; }
+    /** 拉過頭最多到這裡（越拉越緊，永遠到不了）：原本以整個畫面高為上限，用力拉會彈到很下面。 */
+    private float limit() { return Math.min(getHeight() * .18f, 110 * getResources().getDisplayMetrics().density); }
+    private float offset() {
+        if (raw != 0) return Spring.rubber(raw, limit());
+        float m = limit() * .6f;                         // 慣性衝出也限位
+        return Math.max(-m, Math.min(m, fling));
+    }
 
     private void apply() {
         View ch = getChildAt(0);

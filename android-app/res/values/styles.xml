@@ -13,6 +13,11 @@
         <item name="android:spotShadowAlpha">1.0</item>
         <item name="android:ambientShadowAlpha">0.2</item>
     </style>
+    <!-- 輪盤手勢採樣頁：全螢幕、深色，整頁自己畫 -->
+    <style name="Hand" parent="@android:style/Theme.Material.NoActionBar.Fullscreen">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:navigationBarColor">@android:color/black</item>
+    </style>
     <style name="Alert" parent="@android:style/Theme.Material.Light.Dialog.Alert">
         <item name="android:colorAccent">@color/accent</item>
         <item name="android:windowBackground">@drawable/alert_bg</item>

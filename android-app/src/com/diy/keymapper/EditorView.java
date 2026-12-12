@@ -21,7 +21,7 @@ final class EditorView extends View {
     private final int screenW, screenH;
     Object selected;
     private Object drag;
-    private boolean handle, moved, sprint, range;
+    private boolean handle, moved, sprint, range, sprintSize;
     private float downX, downY, lastX, lastY;
 
     EditorView(Context c, Profile p, int screenW, int screenH, OnSelect s, Runnable moved) {
@@ -68,6 +68,7 @@ final class EditorView extends View {
             if (p.sprintOn) drawSprint(c, x, y - r, py(p.sprintY()), sprintR());
             text(c, "輪盤", x, y);
             grip(c, x + r, y);
+            if (p.sprintOn) grip(c, x + sprintR(), py(p.sprintY()));   // 奔跑鈕自己的大小
         }
         for (Profile.Node n : p.nodes) {
             float x = px(n.x), y = py(n.y), r = radius(n);
@@ -128,7 +129,7 @@ final class EditorView extends View {
     /** 按鍵圓圈的半徑（像素），可在面板調整，對準遊戲裡的按鈕大小。 */
     private float radius(Profile.Node n) { return Math.max(12 * dp, n.size * Math.min(screenW, screenH)); }   // 以短邊為準，直屏預覽時不會變大
 
-    private float sprintR() { return p.joyR * screenH * .49f; }
+    private float sprintR() { return p.sprintR() * screenH; }
 
     /** 和遊戲一樣：輪盤頂端一條直線連到正上方的奔跑鈕。 */
     private void drawSprint(Canvas c, float x, float ringTop, float y, float b) {
@@ -184,7 +185,7 @@ final class EditorView extends View {
 
     private void pick(float x, float y) {
         drag = null;
-        handle = sprint = range = false;
+        handle = sprint = range = sprintSize = false;
         for (int i = p.nodes.size() - 1; i >= 0; i--) {
             Profile.Node n = p.nodes.get(i);
             if (near(x, y, px(n.x), py(n.y), Math.max(24, radius(n) / dp + 3))) { drag = n; return; }
@@ -193,6 +194,7 @@ final class EditorView extends View {
         if (near(x, y, px(p.cursorX), py(p.cursorY), 22)) { drag = CURSOR; return; }
         if (p.joyOn) {
             float r = p.joyR * screenH;
+            if (p.sprintOn && near(x, y, px(p.joyX) + sprintR(), py(p.sprintY()), 20)) { drag = JOYSTICK; sprintSize = true; return; }
             if (p.sprintOn && near(x, y, px(p.joyX), py(p.sprintY()), Math.max(24, sprintR() / dp))) { drag = JOYSTICK; sprint = true; return; }
             if (near(x, y, px(p.joyX) + r, py(p.joyY), 20)) { drag = JOYSTICK; handle = true; return; }
             if (Math.hypot(x - px(p.joyX), y - py(p.joyY)) <= r) { drag = JOYSTICK; return; }
@@ -244,8 +246,9 @@ final class EditorView extends View {
         } else if (drag == JOYSTICK) {
             if (range && handle) { p.joyRangeW = clamp(p.joyRangeW + dx, .03f, 1 - p.joyRangeX); p.joyRangeH = clamp(p.joyRangeH + dy, .03f, 1 - p.joyRangeY); }
             else if (range) { p.joyRangeX = clamp(p.joyRangeX + dx, 0, 1 - p.joyRangeW); p.joyRangeY = clamp(p.joyRangeY + dy, 0, 1 - p.joyRangeH); }
+            else if (sprintSize) p.sprintSize = clamp(p.sprintR() + dx * screenW / screenH, .012f, .3f);
             else if (sprint) p.sprintReach = clamp((p.joyY - p.sprintY() - dy) / p.joyR, 1.1f, 8f);     // 只能上下移動
-            else if (handle) p.joyR = clamp(p.joyR + dx * screenW / screenH, .04f, .4f);
+            else if (handle) p.setJoyR(clamp(p.joyR + dx * screenW / screenH, .04f, .4f));
             else { p.joyX = clamp(p.joyX + dx, 0, 1); p.joyY = clamp(p.joyY + dy, 0, 1); }
         } else if (drag == LOOK) {
             if (handle) { p.lookW = clamp(p.lookW + dx, .08f, 1 - p.lookX); p.lookH = clamp(p.lookH + dy, .12f, 1 - p.lookY); }

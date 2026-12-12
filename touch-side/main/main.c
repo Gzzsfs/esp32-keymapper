@@ -45,6 +45,7 @@ static uint16_t raw_len;
 static volatile uint8_t revision;           // 每寫入一次加一；開機時隨機，APP 和網頁看到變了就重新讀取
 static volatile uint8_t writer;             // 最後是誰寫入的：EDIT_APP、EDIT_WEB，0 = 不知道
 static mapper_t mapper;
+static hand_t hand;                         // 輪盤手勢模型（所有遊戲共用），mapper.hand 指向這裡
 static bool edit_mode;
 static uint8_t edit_src;                    // EDIT_APP | EDIT_WEB
 static uint32_t web_edit_ms;                // 網頁最後一次要求保持編輯的時間
@@ -88,6 +89,53 @@ uint8_t app_on_set_profile(uint8_t source, const uint8_t *d, uint16_t len)
 }
 
 void app_profile_rev(uint8_t out[2]) { out[0] = revision; out[1] = writer; }
+
+// ---------------------------------------------------------------- 輪盤手勢模型
+
+static bool apply_hand(const uint8_t *d, uint16_t len)
+{
+    static hand_t h;
+    if (!hand_parse(d, len, &h)) return false;
+    xSemaphoreTake(lock, portMAX_DELAY);
+    hand = h;
+    mapper_release(&mapper);                // 正在走的那段可能指著舊模型的軌跡
+    xSemaphoreGive(lock);
+    return true;
+}
+
+uint8_t app_on_set_hand(const uint8_t *d, uint16_t len)
+{
+    if (!apply_hand(d, len)) return 0;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("keymap", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_blob(h, "hand", d, len);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    ESP_LOGI(TAG, "APP 寫入輪盤手勢：%u 條推出、%u 條轉向，存檔 %s", hand.n_push, hand.n_turn, esp_err_to_name(err));
+    return err == ESP_OK ? 1 : 2;
+}
+
+void app_hand_info(uint8_t out[5])
+{
+    xSemaphoreTake(lock, portMAX_DELAY);
+    uint32_t id = hand.n ? hand.id : 0;
+    out[4] = hand.n;
+    xSemaphoreGive(lock);
+    for (int i = 0; i < 4; i++) out[i] = id >> (8 * i);
+}
+
+static void load_hand(void)
+{
+    static uint8_t buf[HAND_MAX_LEN];
+    size_t len = sizeof buf;
+    nvs_handle_t h;
+    if (nvs_open("keymap", NVS_READONLY, &h) != ESP_OK) return;
+    bool ok = nvs_get_blob(h, "hand", buf, &len) == ESP_OK && apply_hand(buf, len);
+    nvs_close(h);
+    if (ok) ESP_LOGI(TAG, "已載入輪盤手勢：%u 條推出、%u 條轉向", hand.n_push, hand.n_turn);
+}
 
 static void load_profile(void)
 {
@@ -526,7 +574,9 @@ void app_main(void)
     assert(lock);
     mapper_init(&mapper);
     mapper.offset_seed = (uint32_t)esp_timer_get_time();
+    mapper.hand = &hand;
     load_profile();
+    load_hand();
     const bool ios = load_ios();
     if (ios) {
         load_dummy();

@@ -738,11 +738,16 @@ public class OverlayService extends Service implements UsbLink.Listener {
         } else if (item == EditorView.JOYSTICK) {
             String[] names = {"上", "左", "下", "右"};
             for (int i = 0; i < 4; i++) { int k = i; keyField(names[i], p.joyCodes[i], c -> p.joyCodes[k] = c); }
-            ui.toggle(panel, "Shift 奔跑", "先把綠圈對準遊戲輪盤，再上下拖動奔跑鈕對準遊戲的奔跑圖示。" + (p.sprintToggle ? "按一下 Shift 開始奔跑（前進時），再按一下或停下來就取消。" : "按住 Shift 和前進鍵奔跑。"), p.sprintOn,
+            ui.slider(panel, "輪盤大小", "%.0f dp", p.joyR * screenH * 2 / dp, 60, 600, false,
+                    v -> { p.setJoyR(Math.max(.04f, Math.min(.4f, v * dp / 2 / screenH))); canvas.invalidate(); }, this::commit);
+            ui.toggle(panel, "Shift 奔跑", "先把綠圈對準遊戲輪盤，再上下拖動奔跑鈕對準遊戲的奔跑圖示。" + (p.sprintToggle ? "按一下 Shift 開啟奔跑，之後往前（含左前、右前）都會跑，停下來再走也一樣；再按一下 Shift 關閉。" : "按住 Shift 和前進鍵奔跑。"), p.sprintOn,
                     v -> { p.sprintOn = v; canvas.invalidate(); commit(); h.post(() -> { if (canvas != null) showPanel(EditorView.JOYSTICK); }); });
             if (p.sprintOn) {
                 ui.segments(panel, "奔跑方式", new String[]{"按住 Shift", "按一下切換"}, p.sprintToggle ? 1 : 0,
                         k -> { p.sprintToggle = k == 1; commit(); h.post(() -> { if (canvas != null) showPanel(EditorView.JOYSTICK); }); });
+                ui.slider(panel, "奔跑鈕大小", "%.0f dp", p.sprintR() * screenH * 2 / dp, 20, 240, false,
+                        v -> { p.sprintSize = Math.max(.012f, Math.min(.3f, v * dp / 2 / screenH)); canvas.invalidate(); }, this::commit);
+                ui.note(panel, "輪盤和奔跑鈕分開調大小，也可以拖兩個圓右邊的藍點。只用來對準遊戲圖示，奔跑時手指一樣推到奔跑鈕中心。", ui.sub);
                 ui.slider(panel, "奔跑時斜向角度", "%.0f°", p.sprintAngle, 0, 80, false, v -> p.sprintAngle = Math.round(v), this::commit);
                 ui.note(panel, "奔跑中按左或右鍵，手指繞輪盤中心往側邊轉這個角度。斜跑時停下來，就調小一點。", ui.sub);
             }

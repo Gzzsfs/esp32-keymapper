@@ -52,7 +52,7 @@
       rotation: 1, screenW: 2400, screenH: 1080,
       toggleCode: 0x35, cursorHold: false, cursorX: .5, cursorY: .5, cursorSens: 1, sprintAngle: 45, touchMs: 0,
       joyOn: true, lookOn: true, joyCodes: [0x1A, 0x04, 0x16, 0x07],
-      joyX: .17, joyY: .72, joyR: .14, sprintOn: false, sprintReach: 2.8, sprintToggle: false,
+      joyX: .17, joyY: .72, joyR: .14, sprintOn: false, sprintReach: 2.8, sprintSize: 0, sprintToggle: false,
       joyRangeOn: false, joyRangeX: .04, joyRangeY: .38, joyRangeW: .3, joyRangeH: .58,
       lookX: .48, lookY: .12, lookW: .34, lookH: .62, sensX: 1, sensY: 1, lookMode: 0,
       nodes: [],
@@ -71,6 +71,15 @@
   const cursorSensOf = v => v === 0 ? 1 : F(Math.pow(2, (v - 32) / 16));
   const snapCursorSens = s => cursorSensOf(cursorSensCode(s));
   const sprintY = p => Math.max(0, p.joyY - p.joyR * p.sprintReach);
+  // 奔跑鈕的半徑（占畫面高）：sprintSize 0 = 跟著輪盤。只用來對準，不在二進位裡
+  const sprintR = p => p.sprintSize > 0 ? p.sprintSize : p.joyR * .49;
+  // 改輪盤大小：奔跑鈕的位置和大小都不跟著變
+  function setJoyR(p, r) {
+    const sy = p.joyY - p.joyR * p.sprintReach;
+    if (p.sprintOn && !p.sprintSize) p.sprintSize = sprintR(p);
+    p.joyR = r;
+    if (p.sprintOn) p.sprintReach = Math.max(1.1, Math.min(8, (p.joyY - sy) / p.joyR));
+  }
   // 剛打開輪盤隨機時：框沒有包住輪盤中心，就換成以輪盤為中心、輪盤四倍大的框（和 Profile.java 的 fitRange 相同）
   function fitRange(p) {
     if (p.joyX >= p.joyRangeX && p.joyX <= p.joyRangeX + p.joyRangeW && p.joyY >= p.joyRangeY && p.joyY <= p.joyRangeY + p.joyRangeH) return;
@@ -194,6 +203,7 @@
     if (!q.lookOn) { q.lookW = old.lookW; q.lookH = old.lookH; }
     if (!q.joyOn) q.joyCodes = old.joyCodes.slice();
     if (!q.sprintOn) q.sprintReach = old.sprintReach;
+    q.sprintSize = old.sprintSize || 0;
     if (!q.joyRangeOn) for (const k of ['joyRangeX', 'joyRangeY', 'joyRangeW', 'joyRangeH']) q[k] = old[k];
     const used = new Set();
     for (const k of q.nodes) {
@@ -207,6 +217,6 @@
     return q;
   }
 
-  const api = { adopt, HOLD, TOGGLE, SWIPE, MENU, BAG, MAX_NODES, MODE_HOLD, MODE_TAP_PRESS, MODE_REPEAT, MODE_TAP_RELEASE, RADIUS, REPEAT_MIN, SIZE, KEYS, GROUPS, CODES, keyName, node, blank, defaults, sprintY, snapCursorSens, fitRange, uses, toBytes, fromBytes };
+  const api = { adopt, HOLD, TOGGLE, SWIPE, MENU, BAG, MAX_NODES, MODE_HOLD, MODE_TAP_PRESS, MODE_REPEAT, MODE_TAP_RELEASE, RADIUS, REPEAT_MIN, SIZE, KEYS, GROUPS, CODES, keyName, node, blank, defaults, sprintY, sprintR, setJoyR, snapCursorSens, fitRange, uses, toBytes, fromBytes };
   if (typeof module !== 'undefined') module.exports = api; else root.Profile = api;
 })(this);

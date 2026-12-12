@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "../common/mapper/profile.h"
+#include "../common/mapper/hand.h"
 static size_t rd(const char *f, uint8_t *b, size_t n) { FILE *h = fopen(f, "rb"); assert(h); n = fread(b, 1, n, h); fclose(h); return n; }
 int main(int c, char **v)
 {
@@ -64,5 +65,20 @@ int main(int c, char **v)
     b[42] = 1 << 2; assert(profile_parse(b, n, &p) && p.cursor_sens == 67);
     b[42] = 0xC3;
     b[PROFILE_HEADER_LEN + 7 * PROFILE_NODE_LEN] = NODE_BAG + 1; assert(!profile_parse(b, n, &p));
-    puts("APP 與 S3-B 鍵位格式一致");
+    // 輪盤手勢：APP 分析 30 次模擬採樣寫出的模型（見 Dump.java 的 hand）
+    {
+        static uint8_t hb[HAND_MAX_LEN + 8];
+        static hand_t h;
+        size_t hn = rd(v[6], hb, sizeof hb);
+        assert(hand_parse(hb, hn, &h) && h.id == 0x13572468 && h.n == 30 && h.n_push == 15 && h.n_turn == 15);
+        assert(h.drift_r > .004f && h.drift_r < .03f && h.drift_ms >= 80 && h.drift_ms <= 3000);
+        assert(h.push_scale > .4f && h.push_scale < .8f && h.turn_scale > .2f && h.turn_scale < .6f);   // 錄的 120–190 ms 換成播放 90 ms、轉向 70 ms
+        for (int i = 0; i < h.n; i++) {
+            assert(h.s[i].type == (i < 15 ? HAND_PUSH : HAND_TURN) && h.s[i].ms >= 100 && h.s[i].ms <= 260);
+            assert(h.s[i].along[HAND_POINTS - 1] == 1 && h.s[i].side[HAND_POINTS - 1] == 0);
+            if (i >= 24) assert(h.s[i].side[7] > .05f && h.s[i].dist > .7f);   // 沿圓弧往外凸（45° 轉向約 0.1 弦長）
+        }
+        assert(!hand_parse(hb, hn - 1, &h));
+    }
+    puts("APP 與 S3-B 鍵位格式一致（含輪盤手勢）");
 }

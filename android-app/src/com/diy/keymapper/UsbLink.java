@@ -18,7 +18,7 @@ final class UsbLink {
     static final int VID = 0x303A, PID = 0x4010;
     /** S3-B 在 iPhone 模式時的 PID（沒有給 APP 的通道）。APP 看到它就送廠商請求把板子切回 Android，板子會重新開機。 */
     static final int PID_IOS = 0x4015, REQ_SET_MODE = 0x4D, REQ_DOWNLOAD = 0x44;
-    static final int SET_PROFILE = 1, GET_PROFILE = 2, SET_EDIT = 3, PING = 4, SET_ROTATION = 5, CURSOR_ENABLE = 6, CURSOR_RATE = 7;
+    static final int SET_PROFILE = 1, GET_PROFILE = 2, SET_EDIT = 3, PING = 4, SET_ROTATION = 5, CURSOR_ENABLE = 6, CURSOR_RATE = 7, SET_HAND = 8, GET_HAND = 9;
     private static final String PERMISSION = "com.diy.keymapper.USB_PERMISSION";
 
     interface Listener {
@@ -26,6 +26,7 @@ final class UsbLink {
         default void onStatus() {}
         default void onKey(int code, boolean down) {}
         default void onProfileResult(int result) {}
+        default void onHandResult(int result) {}
     }
 
     private static UsbLink instance;
@@ -39,6 +40,10 @@ final class UsbLink {
     private long lastReply, lastSwitch;
     private boolean switchFailed;                        // 這次插著的 iPhone 模式板子不支援切換（舊版韌體），拔掉前不再試
     int flags;
+    int proto = -1;                                      // S3-B 的協議版本（PING 回覆），-1 = 還不知道；2 起有輪盤手勢
+    long handId = -1;                                    // S3-B 上的手勢模型 id，0 = 沒有，-1 = 還不知道
+    private boolean handSynced;                          // 這次連線已經自動補送過手勢
+    private byte[] handPending;
     private int rev = -1, lastWriter;                    // S3-B 的鍵位版本（每寫入一次加一）、最後是誰寫的：1 APP、2 網頁
     private byte[] board, pending;                       // S3-B 上的鍵位（null = 還不知道）、正在寫入的鍵位
 
@@ -165,6 +170,7 @@ final class UsbLink {
         session = null;
         flags = 0;
         rev = -1; lastWriter = 0;
+        proto = -1; handId = -1; handSynced = false; handPending = null;
         board = pending = null;
         if (s != null) s.closed = true;             // 讀取執行緒負責釋放
         status();
@@ -183,6 +189,17 @@ final class UsbLink {
         pending = p.toBytes();
         send(SET_PROFILE, pending);
     }
+
+    boolean handSupported() { return proto >= 2; }
+
+    /** 寫入輪盤手勢；null = 清除（板子改回內建的輪盤動作）。 */
+    void sendHand(Hand h) {
+        handPending = h != null ? h.toBytes() : new byte[]{'H', 'D', 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+        send(SET_HAND, handPending);
+    }
+
+    /** S3-B 上的手勢和這份相同。 */
+    boolean handOnBoard(Hand h) { return h != null ? handId == (h.id & 0xFFFFFFFFL) : handId == 0; }
 
     boolean boardKnown() { return session != null && board != null; }
     boolean onBoard(Profile p) { return boardKnown() && java.util.Arrays.equals(board, p.toBytes()); }
@@ -249,6 +266,8 @@ final class UsbLink {
         lastReply = android.os.SystemClock.elapsedRealtime();
         if (cmd == 0x84 && d.length >= 2) {
             flags = d[1] & 0xFF;
+            proto = d[0] & 0xFF;
+            if (proto >= 2 && handId < 0) send(GET_HAND);
             if (d.length >= 4) {                        // 舊韌體只回兩個 byte
                 lastWriter = d[3] & 0xFF;
                 int r = d[2] & 0xFF;
@@ -263,6 +282,22 @@ final class UsbLink {
             for (Listener l : listeners) l.onStatus();
         }
         else if (cmd == 0x82) { board = d; for (Listener l : listeners) l.onStatus(); }
+        else if (cmd == 0x89 && d.length >= 5) {
+            handId = (d[0] & 255) | (d[1] & 255) << 8 | (d[2] & 255) << 16 | (long) (d[3] & 255) << 24;
+            Hand mine = Store.loadHand(ctx);
+            // 板子上不是 APP 存的那份（換了板子、重燒固件）：自動補送一次
+            if (mine != null && !handOnBoard(mine) && !handSynced) { handSynced = true; sendHand(mine); }
+            for (Listener l : listeners) l.onStatus();
+        }
+        else if (cmd == 0x88 && d.length >= 1) {
+            if (d[0] != 0 && handPending != null) {
+                Hand h = Hand.fromBytes(handPending);
+                handId = h == null ? -1 : h.strokes.isEmpty() ? 0 : h.id & 0xFFFFFFFFL;
+            }
+            handPending = null;
+            for (Listener l : listeners) l.onHandResult(d[0]);
+            for (Listener l : listeners) l.onStatus();
+        }
         else if (cmd == 0x91 && d.length == 5) {
             int x = (d[1] & 255) | ((d[2] & 255) << 8);
             int y = (d[3] & 255) | ((d[4] & 255) << 8);

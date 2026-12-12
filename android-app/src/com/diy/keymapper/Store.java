@@ -84,7 +84,7 @@ final class Store {
         o.put("joyOn", p.joyOn).put("joyX", p.joyX).put("joyY", p.joyY).put("joyR", p.joyR);
         JSONArray jc = new JSONArray();
         for (int c : p.joyCodes) jc.put(c);
-        o.put("joyCodes", jc).put("sprintOn", p.sprintOn).put("sprintReach", p.sprintReach).put("sprintAngle", p.sprintAngle).put("sprintToggle", p.sprintToggle).put("cursorSens", p.cursorSens);
+        o.put("joyCodes", jc).put("sprintOn", p.sprintOn).put("sprintReach", p.sprintReach).put("sprintSize", p.sprintSize).put("sprintAngle", p.sprintAngle).put("sprintToggle", p.sprintToggle).put("cursorSens", p.cursorSens);
         o.put("joyRangeOn", p.joyRangeOn).put("joyRangeX", p.joyRangeX).put("joyRangeY", p.joyRangeY).put("joyRangeW", p.joyRangeW).put("joyRangeH", p.joyRangeH);
         o.put("cursorX", p.cursorX).put("cursorY", p.cursorY);
         o.put("lookOn", p.lookOn).put("lookX", p.lookX).put("lookY", p.lookY).put("lookW", p.lookW).put("lookH", p.lookH);
@@ -106,6 +106,7 @@ final class Store {
         for (int i = 0; i < 4; i++) p.joyCodes[i] = o.getJSONArray("joyCodes").getInt(i);
         p.sprintOn = o.optBoolean("sprintOn", false);    // 舊存檔沒有這兩項
         p.sprintReach = Math.max(1.1f, Math.min(8f, (float) o.optDouble("sprintReach", 2.8)));
+        p.sprintSize = Math.max(0, Math.min(.3f, (float) o.optDouble("sprintSize", 0)));
         p.sprintAngle = Math.max(0, Math.min(80, o.optInt("sprintAngle", 45)));
         p.sprintToggle = o.optBoolean("sprintToggle", false);    // APP 2.6.5 新增
         p.cursorSens = Profile.snapCursorSens((float) o.optDouble("cursorSens", 1));   // APP 2.6.6 新增
@@ -136,4 +137,23 @@ final class Store {
     }
 
     private static float f(JSONObject o, String k) throws JSONException { return (float) o.getDouble(k); }
+
+    // ------------------------------------------------------------ 輪盤手勢模型（所有遊戲共用，存在 "hand" 偏好設定）
+
+    static Hand loadHand(android.content.Context c) {
+        String v = c.getSharedPreferences("hand", 0).getString("model", null);
+        if (v == null) return null;
+        try {
+            Hand h = Hand.fromBytes(java.util.Base64.getDecoder().decode(v));
+            if (h != null) h.setPaths(c.getSharedPreferences("hand", 0).getString("paths", null));
+            return h;
+        } catch (IllegalArgumentException e) { return null; }
+    }
+
+    static void saveHand(android.content.Context c, Hand h) {
+        android.content.SharedPreferences.Editor e = c.getSharedPreferences("hand", 0).edit();
+        if (h == null) e.remove("model").remove("paths");
+        else e.putString("model", java.util.Base64.getEncoder().encodeToString(h.toBytes())).putString("paths", h.paths());
+        e.apply();
+    }
 }

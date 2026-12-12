@@ -62,7 +62,7 @@ final class Profile {
     float joyX = .17f, joyY = .72f, joyR = .14f;                  // 半徑相對螢幕高度
     boolean sprintOn = false;                                     // 輪盤正上方的奔跑鈕，Shift + 前進觸發
     float sprintReach = 2.8f;                                     // 鈕心到輪盤中心的距離，相對輪盤半徑
-    boolean sprintToggle;                                         // 奔跑方式：false = 按住 Shift，true = 按一下 Shift 切換（停下來取消）
+    boolean sprintToggle;                                         // 奔跑方式：false = 按住 Shift，true = 按一下 Shift 切換（再按一下才取消）
     boolean joyRangeOn = false;                                   // 浮動輪盤：每次按下時輪盤中心在框內隨機
     float joyRangeX = .04f, joyRangeY = .38f, joyRangeW = .3f, joyRangeH = .58f;
     float lookX = .48f, lookY = .12f, lookW = .34f, lookH = .62f;
@@ -72,6 +72,16 @@ final class Profile {
     final List<Node> nodes = new ArrayList<>();
 
     float sprintY() { return Math.max(0, joyY - joyR * sprintReach); }
+    /** 奔跑鈕的半徑（占畫面高）：0 = 跟著輪盤（輪盤半徑的 0.49 倍）。只用來對準遊戲的奔跑圖示，不在二進位裡，存在手機上。 */
+    float sprintSize = 0;
+    float sprintR() { return sprintSize > 0 ? sprintSize : joyR * .49f; }
+    /** 改輪盤大小：奔跑鈕的位置和大小都不跟著變（兩個分開調）。 */
+    void setJoyR(float r) {
+        float sy = joyY - joyR * sprintReach;
+        if (sprintOn && sprintSize == 0) sprintSize = sprintR();
+        joyR = r;
+        if (sprintOn) sprintReach = Math.max(1.1f, Math.min(8f, (joyY - sy) / joyR));
+    }
 
     /** 剛打開輪盤隨機時：框沒有包住輪盤中心，就換成以輪盤為中心、輪盤四倍大的框 */
     void fitRange() {
@@ -98,7 +108,7 @@ final class Profile {
         name = o.name; rotation = o.rotation; screenW = o.screenW; screenH = o.screenH; toggleCode = o.toggleCode; cursorHold = o.cursorHold;
         joyOn = o.joyOn; lookOn = o.lookOn; joyCodes = o.joyCodes.clone();
         joyRangeOn = o.joyRangeOn; joyRangeX = o.joyRangeX; joyRangeY = o.joyRangeY; joyRangeW = o.joyRangeW; joyRangeH = o.joyRangeH;
-        joyX = o.joyX; joyY = o.joyY; joyR = o.joyR; sprintOn = o.sprintOn; sprintReach = o.sprintReach; sprintToggle = o.sprintToggle; sprintAngle = o.sprintAngle;
+        joyX = o.joyX; joyY = o.joyY; joyR = o.joyR; sprintOn = o.sprintOn; sprintReach = o.sprintReach; sprintSize = o.sprintSize; sprintToggle = o.sprintToggle; sprintAngle = o.sprintAngle;
         cursorX = o.cursorX; cursorY = o.cursorY; cursorSens = o.cursorSens;
         lookX = o.lookX; lookY = o.lookY; lookW = o.lookW; lookH = o.lookH;
         sensX = o.sensX; sensY = o.sensY; lookMode = o.lookMode; touchMs = o.touchMs;
@@ -245,6 +255,7 @@ final class Profile {
         if (!q.lookOn) { q.lookW = lookW; q.lookH = lookH; }
         if (!q.joyOn) q.joyCodes = joyCodes.clone();
         if (!q.sprintOn) q.sprintReach = sprintReach;
+        q.sprintSize = sprintSize;
         if (!q.joyRangeOn) { q.joyRangeX = joyRangeX; q.joyRangeY = joyRangeY; q.joyRangeW = joyRangeW; q.joyRangeH = joyRangeH; }
         boolean[] used = new boolean[nodes.size()];
         for (Node k : q.nodes) {

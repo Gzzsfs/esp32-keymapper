@@ -4,6 +4,7 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "profile.h"
+#include "hand.h"
 #include "tinyusb.h"
 
 static QueueHandle_t key_events;
@@ -56,6 +57,17 @@ static void handle(uint8_t cmd, const uint8_t *d, uint16_t len)
     case APP_GET_PROFILE:
         send_frame(0x82, buf, app_on_get_profile(buf, sizeof buf));
         break;
+    case APP_SET_HAND: {
+        uint8_t ok = app_on_set_hand(d, len);
+        send_frame(0x88, &ok, 1);
+        break;
+    }
+    case APP_GET_HAND: {
+        uint8_t r[5];
+        app_hand_info(r);
+        send_frame(0x89, r, sizeof r);
+        break;
+    }
     case APP_SET_EDIT:
         if (len == 1) app_on_edit(EDIT_APP, d[0]);
         if (len == 1 && d[0]) edit_heard = xTaskGetTickCount();
@@ -74,7 +86,8 @@ static void handle(uint8_t cmd, const uint8_t *d, uint16_t len)
 
 static void app_task(void *arg)
 {
-    static uint8_t rx[5 + PROFILE_MAX_LEN];
+    enum { RX_MAX = PROFILE_MAX_LEN > HAND_MAX_LEN ? PROFILE_MAX_LEN : HAND_MAX_LEN };
+    static uint8_t rx[5 + RX_MAX];
     uint16_t n = 0;
     TickType_t last_rx = 0, sampled = 0, sent = 0;
     uint8_t prev[5] = {0};
@@ -108,7 +121,7 @@ static void app_task(void *arg)
             rx[n++] = b;
             if (n < 5) continue;
             uint16_t len = rx[3] | rx[4] << 8;
-            if (len > PROFILE_MAX_LEN) { n = 0; continue; }
+            if (len > RX_MAX) { n = 0; continue; }
             if (n < 5 + len) continue;
             handle(rx[2], rx + 5, len);
             n = 0;
