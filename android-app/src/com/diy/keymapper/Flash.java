@@ -79,7 +79,12 @@ final class Flash {
         return t + WEIGHT[Math.min(step, WEIGHT.length - 1)] * Math.max(0, Math.min(1, fraction));
     }
 
+    private Firmware test;                               // 測試版 APK 內建的 S3-B 固件，優先用它
+    private boolean testRead;
+
     Firmware firmware(boolean b) {
+        if (!testRead) { testRead = true; test = Firmware.bundled(ctx); }
+        if (b && test != null) return test;
         if (firmwares != null) for (Firmware f : firmwares) if (f.forBoard(b)) return f;
         return null;
     }

@@ -35,6 +35,33 @@ final class Firmware {
         offset = Integer.decode(part.optString("offset", "0x0"));
     }
 
+    /** 測試版 APK 內建的 S3-B 完整固件（build.sh 的 TEST_FW_B 放進去的），不用先傳到伺服器就能給別人試。正式版沒有，回傳 null。 */
+    static Firmware bundled(Context c) {
+        byte[] d;
+        try { d = asset(c); } catch (IOException e) { return null; }
+        if (d.length < 0x10100) return null;
+        int n = 0;
+        while (n < 32 && d[0x10030 + n] != 0) n++;         // esp_app_desc_t 在映像的 0x20，版本字串在它的第 16 byte
+        return new Firmware(new String(d, 0x10030, n) + "（內建測試版）", d.length, sha(d));
+    }
+
+    private static byte[] asset(Context c) throws IOException {
+        try (InputStream in = c.getAssets().open(ASSET)) {   // InputStream.readAllBytes 要 Android 13 以上
+            ByteArrayOutputStream o = new ByteArrayOutputStream(1 << 20);
+            byte[] buf = new byte[16384];
+            for (int n; (n = in.read(buf)) > 0; ) o.write(buf, 0, n);
+            return o.toByteArray();
+        }
+    }
+
+    private static final String ASSET = "test_b.bin";
+
+    private Firmware(String version, int size, String sha256) {
+        id = "esp32-b-test"; name = "S3-B 測試固件"; description = ""; path = null;
+        this.version = version; this.size = size; this.sha256 = sha256;
+        offset = 0;
+    }
+
     /** S3-B（esp32-b…）或 S3-A（esp32-a…）。 */
     boolean forBoard(boolean b) { return id.startsWith(b ? "esp32-b" : "esp32-a"); }
 
@@ -67,6 +94,12 @@ final class Firmware {
 
     /** 下載（或從快取拿）並核對大小和 SHA-256。 */
     byte[] fetch(Context c, Progress p) throws IOException {
+        if (path == null) {
+            byte[] d = asset(c);
+            if (!sha(d).equals(sha256)) throw new IOException("內建的固件損壞，請重新安裝 APP");
+            p.set(d.length, d.length);
+            return d;
+        }
         File cache = new File(c.getCacheDir(), "fw-" + sha256 + ".bin");
         if (cache.isFile()) {
             byte[] d = Files.readAllBytes(cache.toPath());

@@ -78,3 +78,11 @@ void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint
 bool mapper_code_down(const kmlink_state_t *in, uint8_t code);
 // 遊戲方向 -> 手機直屏方向（Android 觸控屏座標固定為直屏）
 void mapper_to_panel(uint8_t rotation, float x, float y, float *px, float *py);
+
+// 手機接外接顯示器（HDMI）鏡像時，Android 把 USB 觸控螢幕改對應到那台顯示器，畫面在裡面等比例置中、有黑邊。
+// 遊戲畫面 (0..1) 先縮放位移到顯示器上的內容範圍，再依顯示器方向旋轉。沒接顯示器時是整面 (0, 0, 1, 1)。
+typedef struct { uint8_t rotation; float x, y, w, h; } panel_map_t;
+#define PANEL_MAP_LEN 9
+// 內容：方向、x、y、w、h（各 int16 小端，1/16384）。不合法時回傳 false，*m 不變
+bool panel_map_parse(const uint8_t *d, uint16_t len, panel_map_t *m);
+void panel_map_apply(const panel_map_t *m, float x, float y, float *px, float *py);

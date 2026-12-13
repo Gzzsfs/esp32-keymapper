@@ -18,7 +18,8 @@ final class UsbLink {
     static final int VID = 0x303A, PID = 0x4010;
     /** S3-B 在 iPhone 模式時的 PID（沒有給 APP 的通道）。APP 看到它就送廠商請求把板子切回 Android，板子會重新開機。 */
     static final int PID_IOS = 0x4015, REQ_SET_MODE = 0x4D, REQ_DOWNLOAD = 0x44;
-    static final int SET_PROFILE = 1, GET_PROFILE = 2, SET_EDIT = 3, PING = 4, SET_ROTATION = 5, CURSOR_ENABLE = 6, CURSOR_RATE = 7, SET_HAND = 8, GET_HAND = 9;
+    static final int SET_PROFILE = 1, GET_PROFILE = 2, SET_EDIT = 3, PING = 4, SET_ROTATION = 5, CURSOR_ENABLE = 6, CURSOR_RATE = 7, SET_HAND = 8, GET_HAND = 9,
+            SET_PANEL = 10, PROBE = 11;
     private static final String PERMISSION = "com.diy.keymapper.USB_PERMISSION";
 
     interface Listener {
@@ -40,7 +41,7 @@ final class UsbLink {
     private long lastReply, lastSwitch;
     private boolean switchFailed;                        // 這次插著的 iPhone 模式板子不支援切換（舊版韌體），拔掉前不再試
     int flags;
-    int proto = -1;                                      // S3-B 的協議版本（PING 回覆），-1 = 還不知道；2 起有輪盤手勢
+    int proto = -1;                                      // S3-B 的協議版本（PING 回覆），-1 = 還不知道；2 起有輪盤手勢，3 起能配合外接顯示器
     long handId = -1;                                    // S3-B 上的手勢模型 id，0 = 沒有，-1 = 還不知道
     private boolean handSynced;                          // 這次連線已經自動補送過手勢
     private byte[] handPending;
@@ -203,6 +204,9 @@ final class UsbLink {
     }
 
     boolean handSupported() { return proto >= 2; }
+    boolean panelSupported() { return proto >= 3; }
+    /** 每次重新連上都不同的物件，沒連線時是 null。 */
+    Object sessionId() { return session; }
 
     /** 寫入輪盤手勢；null = 清除（板子改回內建的輪盤動作）。 */
     void sendHand(Hand h) {

@@ -81,6 +81,12 @@ static void handle(uint8_t cmd, const uint8_t *d, uint16_t len)
     case APP_SET_ROTATION:
         if (len == 1 && d[0] <= 3) app_on_rotation(d[0]);
         break;
+    case APP_SET_PANEL:
+        app_on_panel(d, len);
+        break;
+    case APP_PROBE:
+        app_on_probe(d, len);
+        break;
     }
 }
 

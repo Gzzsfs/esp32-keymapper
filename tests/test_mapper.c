@@ -33,6 +33,19 @@ int main(void)
     mapper_to_panel(1, 0, 0, &x, &y); assert(x == 1 && y == 0);
     mapper_to_panel(3, 0, 0, &x, &y); assert(x == 0 && y == 1);
 
+    // 外接顯示器：20:9 畫面放進 16:9，上下各留 10%；和 APP 的 PanelCheck 用同一組 byte
+    {
+        const uint8_t b[PANEL_MAP_LEN] = {0, 0x00, 0x00, 0x66, 0x06, 0x00, 0x40, 0x33, 0x33};
+        panel_map_t m = {0};
+        assert(panel_map_parse(b, sizeof b, &m));
+        panel_map_apply(&m, 0, 0, &x, &y); assert(near(x, 0) && near(y, .1f));
+        panel_map_apply(&m, 1, 1, &x, &y); assert(near(x, 1) && near(y, .9f));
+        uint8_t bad[PANEL_MAP_LEN]; memcpy(bad, b, sizeof b);
+        bad[0] = 4; assert(!panel_map_parse(bad, sizeof bad, &m) && m.rotation == 0);
+        bad[0] = 0; bad[5] = bad[6] = 0; assert(!panel_map_parse(bad, sizeof bad, &m) && near(m.w, 1));
+        assert(!panel_map_parse(b, sizeof b - 1, &m));
+    }
+
     // 搖桿：先按在中心，再推到半徑處；斜向不超過半徑；鬆開即抬起
     reset(); S.keys[0] = 0x1A; step(1);
     assert(M.touch[0].down && near(M.touch[0].y, .72f + M.joy_dy));

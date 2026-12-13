@@ -119,11 +119,11 @@ public class OverlayService extends Service implements UsbLink.Listener {
     };
 
     private final DisplayManager.DisplayListener rotation = new DisplayManager.DisplayListener() {
-        @Override public void onDisplayAdded(int id) {}
-        @Override public void onDisplayRemoved(int id) {}
+        @Override public void onDisplayAdded(int id) { sendRotation(); }
+        @Override public void onDisplayRemoved(int id) { sendRotation(); }
         @Override public void onDisplayChanged(int id) {
-            if (id != Display.DEFAULT_DISPLAY) return;
             sendRotation();
+            if (id != Display.DEFAULT_DISPLAY) return;
             refreshBubble();
             Point now = new Point();
             display.getRealSize(now);
@@ -131,7 +131,129 @@ public class OverlayService extends Service implements UsbLink.Listener {
         }
     };
 
-    private void sendRotation() { usb.send(UsbLink.SET_ROTATION, (byte) display.getRotation()); }
+    // ------------------------------------------------------------ 外接顯示器（原因見 Panel.java）
+
+    private String screenKey;                            // 目前的手機方向＋顯示器＋USB 連線；變了就要重新校準。null = 沒接顯示器
+    private Panel screenMap;                                 // 目前的換算方式
+    private boolean uncalibrated, toldOld, toldNoMirror;
+    private long screenSince;
+    private int lastKind = -2;                           // 上次校準出來的種類，換方向時先照它猜
+    private final Map<String, Panel> panels = new java.util.HashMap<>();   // 校準過的，轉回來不用再點
+    private View probeView;
+    private float[][] seen;
+    private int seenCount, probeTries;
+
+    /** 手機以外的顯示器，HDMI 的優先。錄影、無線投屏也可能出現在這裡，是不是真的影響觸控由校準決定。 */
+    private Display otherDisplay() {
+        Display other = null;
+        for (Display d : dm.getDisplays()) {
+            if (d.getDisplayId() == Display.DEFAULT_DISPLAY) continue;
+            if (wired(d)) return d;
+            if (other == null) other = d;
+        }
+        return other;
+    }
+
+    static boolean wired(Display d) {
+        try { return (Integer) Display.class.getMethod("getType").invoke(d) == 2; }       // TYPE_EXTERNAL
+        catch (ReflectiveOperationException | RuntimeException e) { return d.toString().contains("EXTERNAL"); }
+    }
+
+    /** 每 0.5 秒和畫面改變時：告訴 S3-B 觸控座標怎麼換算。 */
+    private void sendRotation() {
+        Display ext = otherDisplay();
+        int rot = display.getRotation();
+        if (ext == null) {
+            if (screenKey != null) { screenKey = null; screenMap = null; uncalibrated = toldNoMirror = false; panels.clear(); endProbe(); }
+            usb.send(UsbLink.SET_ROTATION, (byte) rot);
+            return;
+        }
+        Point s = new Point();
+        display.getRealSize(s);
+        Display.Mode m = ext.getMode();
+        int pw = m.getPhysicalWidth(), ph = m.getPhysicalHeight();
+        String key = rot + "|" + s.x + "x" + s.y + "|" + ext.getDisplayId() + "|" + pw + "x" + ph + "|" + System.identityHashCode(usb.sessionId());
+        if (!key.equals(screenKey)) {
+            endProbe();
+            screenKey = key;
+            screenSince = android.os.SystemClock.elapsedRealtime();
+            screenMap = panels.get(key);
+            uncalibrated = screenMap == null;
+            probeTries = 0;
+            if (uncalibrated) screenMap = Panel.of(lastKind >= 0 ? lastKind : wired(ext) ? Panel.FIT : Panel.PHONE, rot, s.x, s.y, pw, ph);
+        }
+        if (!usb.panelSupported()) {                      // 舊固件只懂方向，維持原本的做法
+            usb.send(UsbLink.SET_ROTATION, (byte) rot);
+            if (usb.proto > 0 && wired(ext) && !toldOld) { toldOld = true; toast("接了外接顯示器，觸控位置會錯開。請到 APP「燒錄」更新 S3-B 固件"); }
+            return;
+        }
+        if (screenMap.kind == Panel.PHONE) usb.send(UsbLink.SET_ROTATION, (byte) rot);
+        else usb.send(UsbLink.SET_PANEL, screenMap.toBytes());
+        // 等畫面轉完、穩定下來再校準；編輯中不打擾，關掉編輯器後再做
+        if (uncalibrated && probeView == null && editor == null && usb.replying()
+                && android.os.SystemClock.elapsedRealtime() - screenSince > 900) startProbe(rot, s, pw, ph);
+    }
+
+    /** 蓋一層透明視窗接住板子點的幾下，約 0.6 秒，遊戲不會收到。 */
+    private void startProbe(int rot, Point s, int pw, int ph) {
+        probeTries++;
+        seen = new float[Panel.PROBES.length][];
+        seenCount = 0;
+        View v = probeView = new View(this);
+        v.setOnTouchListener((view, e) -> {
+            InputDevice dev = e.getDevice();
+            boolean ours = dev != null && dev.getVendorId() == UsbLink.VID;   // 手指剛好碰到螢幕不算
+            if (ours && e.getActionMasked() == MotionEvent.ACTION_DOWN && seenCount < seen.length) {
+                int[] at = new int[2];
+                view.getLocationOnScreen(at);
+                seen[seenCount++] = new float[]{(e.getX() + at[0]) / s.x, (e.getY() + at[1]) / s.y};
+            }
+            return true;
+        });
+        wm.addView(v, params(-1, -1));
+        h.postDelayed(() -> {
+            if (probeView != v) return;
+            seenCount = 0;                                // 之前收到的是玩家自己按的鍵，不是校準點（2026-12-14 小米真機碰過）
+            usb.send(UsbLink.PROBE, Panel.probeBytes());
+        }, 200);
+        h.postDelayed(() -> { if (probeView == v) finishProbe(rot, s, pw, ph); }, 900);
+    }
+
+    /** 校準紀錄（最近 8 筆），「設定 → 外接顯示器」可以看和複製，出問題時請使用者回報。 */
+    static void report(Context c, String text) {
+        android.util.Log.i("KM", "顯示器校準 " + text);
+        android.content.SharedPreferences p = c.getSharedPreferences("screen", 0);
+        String all = new java.text.SimpleDateFormat("MM-dd HH:mm:ss", java.util.Locale.US).format(new java.util.Date()) + "　" + text + "\n\n" + p.getString("log", "");
+        String[] old = all.split("\n\n");
+        p.edit().putString("log", String.join("\n\n", java.util.Arrays.copyOf(old, Math.min(8, old.length)))).apply();
+    }
+
+    private void endProbe() {
+        if (probeView == null) return;
+        wm.removeView(probeView);
+        probeView = null;
+    }
+
+    private void finishProbe(int rot, Point s, int pw, int ph) {
+        endProbe();
+        Panel p = seenCount == seen.length ? Panel.pick(seen, rot, s.x, s.y, pw, ph) : null;
+        report(this, "方向 " + rot + "，手機 " + s.x + "×" + s.y + "，顯示器 " + pw + "×" + ph + "\n收到 " + seenCount + "/" + seen.length + " 下 "
+                + java.util.Arrays.deepToString(java.util.Arrays.copyOf(seen, seenCount)) + "\n結果：" + (p == null ? "失敗" : p));
+        if (p == null && probeTries < 3) return;           // 下一次心跳再試
+        uncalibrated = false;
+        if (p != null) {
+            boolean first = lastKind == -2;
+            screenMap = p;
+            panels.put(screenKey, p);
+            if (p.kind >= 0) lastKind = p.kind;
+            if (first && p.kind != Panel.PHONE) toast("已配合外接顯示器校準觸控位置");
+            sendRotation();
+        } else if (!toldNoMirror) {
+            toldNoMirror = true;
+            toast(seenCount == 0 ? "觸控落在外接顯示器上，遊戲收不到。請把投屏改成「鏡像／同步手機畫面」，不要用桌面模式"
+                    : "外接顯示器校準沒有成功。觸控位置不對時，請重新插拔 HDMI 線");
+        }
+    }
 
     @Override public IBinder onBind(Intent i) { return null; }
 
@@ -172,6 +294,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
 
     @Override public void onDestroy() {
         hideCursor();
+        endProbe();
         usb.send(UsbLink.CURSOR_ENABLE, (byte) 0);
         closeEditor();
         for (View v : dying) wm.removeView(v);           // 還在等移除的編輯畫面

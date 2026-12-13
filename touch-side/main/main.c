@@ -45,6 +45,8 @@ static uint16_t raw_len;
 static volatile uint8_t revision;           // 每寫入一次加一；開機時隨機，APP 和網頁看到變了就重新讀取
 static volatile uint8_t writer;             // 最後是誰寫入的：EDIT_APP、EDIT_WEB，0 = 不知道
 static mapper_t mapper;
+static panel_map_t ext_map;                 // 外接顯示器鏡像時的座標換算（APP 通知，不存檔）
+static bool ext_on;                         // 有用 ext_map；否則照 profile.rotation 佔滿整面
 static hand_t hand;                         // 輪盤手勢模型（所有遊戲共用），mapper.hand 指向這裡
 static uint8_t hand_raw[HAND_MAX_LEN];      // 原始格式，供網頁讀回
 static uint16_t hand_raw_len;
@@ -362,8 +364,49 @@ void app_touches(touch_t out[MAPPER_SLOTS])
 void app_on_rotation(uint8_t r)
 {
     xSemaphoreTake(lock, portMAX_DELAY);
-    if (profile.rotation != r) { mapper_release(&mapper); profile.rotation = r; }
+    if (profile.rotation != r || ext_on) { mapper_release(&mapper); profile.rotation = r; ext_on = false; }
     xSemaphoreGive(lock);
+}
+
+void app_on_panel(const uint8_t *d, uint16_t len)
+{
+    panel_map_t m;
+    if (!panel_map_parse(d, len, &m)) return;
+    xSemaphoreTake(lock, portMAX_DELAY);
+    if (!ext_on || memcmp(&m, &ext_map, sizeof m)) { mapper_release(&mapper); ext_map = m; ext_on = true; }
+    xSemaphoreGive(lock);
+}
+
+// 校準：依序在原始座標點一下，APP 看實際落在畫面哪裡。期間不送映射的觸點
+#define PROBE_LEAD 40
+#define PROBE_DOWN 50
+#define PROBE_STEP 100
+static struct { uint32_t start; uint8_t n; float x[4], y[4]; } probe;   // n = 0 沒在校準
+
+void app_on_probe(const uint8_t *d, uint16_t len)
+{
+    if (!len || len % 4 || len > 16) return;
+    xSemaphoreTake(lock, portMAX_DELAY);
+    mapper_release(&mapper);
+    for (int i = 0; i < len / 4; i++, d += 4) {
+        probe.x[i] = (d[0] | d[1] << 8) / 65535.f;
+        probe.y[i] = (d[2] | d[3] << 8) / 65535.f;
+    }
+    probe.start = now_ms();
+    probe.n = len / 4;
+    xSemaphoreGive(lock);
+}
+
+// 需持有 lock
+static void probe_step(uint32_t now, touch_t panel[MAPPER_SLOTS])
+{
+    for (int i = 0; i < MAPPER_SLOTS; i++) panel[i].down = false;
+    uint32_t t = now - probe.start;
+    if ((int32_t)t < PROBE_LEAD) return;
+    t -= PROBE_LEAD;
+    if (t >= probe.n * PROBE_STEP) { probe.n = 0; mapper_release(&mapper); return; }    // 還按著的鍵重新按下
+    int i = t / PROBE_STEP;
+    panel[0] = (touch_t){.down = t % PROBE_STEP < PROBE_DOWN, .x = probe.x[i], .y = probe.y[i]};
 }
 
 uint8_t app_on_flags(void)
@@ -554,7 +597,8 @@ static void map_task(void *arg)
         }
         for (int i = 0; i < MAPPER_SLOTS; i++) {
             panel[i].down = mapper.touch[i].down;
-            mapper_to_panel(profile.rotation, mapper.touch[i].x, mapper.touch[i].y, &panel[i].x, &panel[i].y);
+            if (ext_on) panel_map_apply(&ext_map, mapper.touch[i].x, mapper.touch[i].y, &panel[i].x, &panel[i].y);
+            else mapper_to_panel(profile.rotation, mapper.touch[i].x, mapper.touch[i].y, &panel[i].x, &panel[i].y);
         }
         // Android 不再當普通鼠標和鍵盤（多數遊戲不認），累積的位移直接丟掉；
         // iOS 游標期間 mapper 把位移和左鍵放在這裡，當滑鼠送出（系統指標）
@@ -569,6 +613,7 @@ static void map_task(void *arg)
             if (test_touch(now - test_start, &f)) { panel[0] = f; min_ms = 0; }
             else { test_step = 0; printf("#KMTEST 結束\n"); }
         }
+        if (probe.n) { probe_step(now, panel); min_ms = 0; }
         xSemaphoreGive(lock);
         usb_send_touch(panel, now, min_ms);
         if (usb_ios()) usb_send_mouse(mb, mdx, mdy, 0);

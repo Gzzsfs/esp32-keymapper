@@ -14,10 +14,12 @@ enum {
     APP_CURSOR_RATE = 0x07,   // [每秒幀數 30..240] 游標的畫面更新率，板子以兩倍頻率送出位置
     APP_SET_HAND    = 0x08,    // 內容 = 輪盤手勢模型（格式見 common/mapper/hand.h，n = 0 清除）；回覆 88 [1=成功 0=格式錯誤 2=已套用但存檔失敗]
     APP_GET_HAND    = 0x09,    // 回覆 89 [id（4 byte 小端）, 條數]；沒有模型時 id 0、條數 0
+    APP_SET_PANEL   = 0x0A,    // 取代 SET_ROTATION：手機接外接顯示器時的座標換算 [方向, x, y, w, h]，見 common/mapper/mapper.h 的 panel_map_t；之後收到 SET_ROTATION 就恢復整面
+    APP_PROBE       = 0x0B,    // 內容 = 1..4 個點 [x, y]（各 uint16 小端，觸控螢幕的原始座標 0..65535）。放開所有手指，依序各點一下，APP 由實際落點算出換算方式
     APP_CURSOR = 0x91,        // flags (顯示、按下), x/y 各 16 位小端，遊戲方向
     APP_KEY_EVENT   = 0x90,    // S3-B -> APP：[代碼, 1=按下 0=鬆開]
 };
-#define APP_PROTOCOL_VERSION 2   // 2：有 SET_HAND／GET_HAND（2026-12-12）
+#define APP_PROTOCOL_VERSION 3   // 2：有 SET_HAND／GET_HAND（2026-12-12）；3：有 SET_PANEL／PROBE（2026-12-14）
 // PING 回覆的旗標：bit0 S3-A 連線 bit1 鍵盤 bit2 鼠標 bit3 編輯模式 bit4 遊戲模式 bit5 有鍵位
 
 // 編輯模式的來源：APP 和網頁各自計時，任一個在編輯就停止觸控
@@ -32,6 +34,8 @@ uint16_t app_on_get_hand(uint8_t *buf, uint16_t max);                           
 void app_hand_info(uint8_t out[5]);                                                 // [id（4 byte）, 條數]
 void app_on_edit(uint8_t source, bool on);
 void app_on_rotation(uint8_t rotation);
+void app_on_panel(const uint8_t *data, uint16_t len);
+void app_on_probe(const uint8_t *data, uint16_t len);
 uint8_t app_on_flags(void);
 
 void app_cursor_enable(bool on);

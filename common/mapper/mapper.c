@@ -92,6 +92,21 @@ void mapper_to_panel(uint8_t rot, float x, float y, float *px, float *py)
     }
 }
 
+bool panel_map_parse(const uint8_t *d, uint16_t len, panel_map_t *m)
+{
+    if (len != PANEL_MAP_LEN || d[0] > 3) return false;
+    float v[4];
+    for (int i = 0; i < 4; i++) v[i] = (int16_t)(d[1 + 2 * i] | d[2 + 2 * i] << 8) / 16384.0f;
+    if (v[2] < .05f || v[3] < .05f) return false;
+    *m = (panel_map_t){d[0], v[0], v[1], v[2], v[3]};
+    return true;
+}
+
+void panel_map_apply(const panel_map_t *m, float x, float y, float *px, float *py)
+{
+    mapper_to_panel(m->rotation, m->x + x * m->w, m->y + y * m->h, px, py);
+}
+
 // 每段接觸只取一次圓內偏移。單位為畫面像素，避免寬高比拉伸。
 static float offset_sample(mapper_t *m)
 {

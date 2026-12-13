@@ -1209,6 +1209,10 @@ public class MainActivity extends Activity implements UsbLink.Listener {
             recreate();
         });
 
+        g = ui.group(l, "外接顯示器");
+        ui.link(g, R.drawable.ic_phone, BLUE, "校準紀錄", null, this::showScreen);
+        ui.footer(l, "用 HDMI 投屏時，懸浮球要開著，APP 會自動校準觸控位置。投屏請用鏡像，不要用桌面模式。位置不對的話，把校準紀錄複製給我們。");
+
         ui.header(l, "說明");
         Accordion g2 = new Accordion(ui);
         l.addView(g2, Ui.lp(-1, -2, 0));
@@ -1216,6 +1220,23 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         help(g2, R.drawable.ic_cursor, ORANGE, "遊戲游標", "按 " + key + " 顯示箭頭，再按一次隱藏。箭頭每次從同一個位置出現（預設畫面中心，可在編輯畫面拖動「游標」十字）。顯示時左鍵點擊或拖曳，移動輪盤和其他按鍵照常可用，視角暫停。按鍵可在「設定」更改。");
         help(g2, R.drawable.ic_game, PURPLE, "多功能按鍵", "在編輯畫面按「多功能」新增。短按：點一下按鍵位置。長按：手指按住不放，用鼠標拖向要選的東西（像 GTA 的武器輪盤），放開按鍵就選取。選單半徑和靈敏度在按鍵的設定裡調。");
         help(g2, R.drawable.ic_run, GREEN, "Shift 奔跑", "在遊戲的設定裡開啟，再到編輯畫面上下拖動奔跑鈕，對準遊戲的圖示。按住 Shift 和前進鍵奔跑。");
+    }
+
+    private void showScreen() {
+        StringBuilder s = new StringBuilder(Build.MANUFACTURER + " " + Build.MODEL + "，Android " + Build.VERSION.RELEASE + "\nAPP " + versionName()
+                + "，S3-B " + (usb.replying() ? "協議 " + usb.proto : "沒有連線") + "，懸浮球" + (OverlayService.running ? "開著" : "沒開") + "\n");
+        for (android.view.Display d : ((android.hardware.display.DisplayManager) getSystemService(DISPLAY_SERVICE)).getDisplays()) {
+            android.view.Display.Mode m = d.getMode();
+            s.append("螢幕 ").append(d.getDisplayId()).append("：").append(m.getPhysicalWidth()).append("×").append(m.getPhysicalHeight())
+                    .append("，方向 ").append(d.getRotation()).append(OverlayService.wired(d) ? "，有線外接" : "").append("\n");
+        }
+        String log = getSharedPreferences("screen", 0).getString("log", "");
+        s.append("\n").append(log.isEmpty() ? "還沒有校準過。接上顯示器、開著懸浮球，等幾秒再來看。" : log.trim());
+        new AlertDialog.Builder(this).setTitle("外接顯示器").setMessage(s).setNegativeButton("關閉", null)
+                .setPositiveButton("複製", (x, k) -> {
+                    ((android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(android.content.ClipData.newPlainText("校準紀錄", s));
+                    toast("已複製，可以直接貼上傳給我們");
+                }).show();
     }
 
     private void space(LinearLayout l) { l.addView(new Space(this), Ui.lp(-1, ui.px(16), 0)); }

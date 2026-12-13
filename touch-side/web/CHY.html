@@ -267,6 +267,13 @@ button.row:active, label.row:active { background: var(--press); transition: none
   </section>
   <p class="foot">方向選錯時按鍵會點到畫面的另一側，換另一個方向保存即可。開著 APP 時會自動跟隨手機方向。</p>
 
+  <div class="hdr">遊戲游標</div>
+  <section class="group">
+    <div class="row col"><div class="top"><span class="tile" style="background:#3291FF"><svg class="i" data-i="cursor"></svg></span><span class="t">呼出游標</span></div>
+      <div id="cur"></div></div>
+  </section>
+  <p class="foot" id="curNote"></p>
+
   <div class="hdr">輪盤軌跡</div>
   <section class="card pv">
     <div id="hp"><canvas id="hpc"></canvas></div>
@@ -361,6 +368,7 @@ const ICONS = {
   globe: 'M12,3a9,9 0 1 0 0,18a9,9 0 1 0 0,-18M3.5,12h17M12,3c2.4,2.7 3.6,5.7 3.6,9s-1.2,6.3 -3.6,9c-2.4,-2.7 -3.6,-5.7 -3.6,-9s1.2,-6.3 3.6,-9z',
   image: 'M5,4.5h14a2,2 0 0 1 2,2v11a2,2 0 0 1 -2,2h-14a2,2 0 0 1 -2,-2v-11a2,2 0 0 1 2,-2zM3.5,16l5,-5l4,4l3,-3l5,5M15.5,8.5h.01',
   expand: 'M4,9.5v-5.5h5.5M20,9.5v-5.5h-5.5M4,14.5v5.5h5.5M20,14.5v5.5h-5.5',
+  cursor: 'M6,3.8l12.5,8l-5.9,1.2l-3.4,5.2z',
   rotate: 'M3.5,10h11a1.5,1.5 0 0 1 1.5,1.5v6a1.5,1.5 0 0 1 -1.5,1.5h-11a1.5,1.5 0 0 1 -1.5,-1.5v-6a1.5,1.5 0 0 1 1.5,-1.5zM13,3.5a7,7 0 0 1 7.5,6M18.3,7.8l2.2,1.7l1.6,-2.3',
   wifi: 'M2.5,9.2a14,14 0 0 1 19,0M5.5,12.7a9.5,9.5 0 0 1 13,0M8.5,16.2a5,5 0 0 1 7,0M12,19.5h.01',
   lock: 'M6.5,11h11a1.5,1.5 0 0 1 1.5,1.5v6a1.5,1.5 0 0 1 -1.5,1.5h-11a1.5,1.5 0 0 1 -1.5,-1.5v-6a1.5,1.5 0 0 1 1.5,-1.5zM8,11v-3a4,4 0 0 1 8,0v3',
@@ -454,6 +462,7 @@ function dirty() {
   $('#sync').classList.toggle('show', (appChanged || hex(P.toBytes(p)) !== board) && flags >= 0 && !(edOpen && sel));
   $('#syncText').textContent = appChanged ? 'APP 改過 S3-B 的鍵位' : '鍵位還沒寫入 S3-B';
   $('#readBtn').hidden = !appChanged;
+  cursorUI();
 }
 
 // ------------------------------------------------------------ 玻璃控件
@@ -892,10 +901,13 @@ function toggle(to, name, on, set) {
   const s = switcher(on, set);
   to.append(el('div', { className: 'swrow', on: { click: () => s.toggle() } }, el('span', {}, name), s));
 }
-function keyField(to, name, code, set) {
+function keyField(to, name, code, set, ok) {               // ok：只收這些鍵（不給就全部都收）
   const b = el('button', { className: 'key' }, el('span', {}, name), el('b', {}, P.keyName(code)));
   const grid = el('div', { className: 'grid', style: 'display:none' });
-  const done = c => { set(c); stopCapture(); commit(); panel(); };
+  const done = c => {
+    if (ok && !ok(c)) { toast(`「${P.keyName(c)}」不能用在這裡，換一個鍵`); return; }
+    set(c); stopCapture(); commit(); panel();
+  };
   b.onclick = () => {
     if (capture && capture.button === b) { stopCapture(); return; }
     if (capture) stopCapture();
@@ -903,8 +915,9 @@ function keyField(to, name, code, set) {
     b.classList.add('wait'); b.lastChild.textContent = '請按要綁定的鍵…';
     grid.style.display = '';
     if (!grid.childElementCount) for (const [gname, codes] of P.GROUPS) {
-      grid.append(el('h4', {}, gname));
-      for (const c of codes) grid.append(el('button', { textContent: P.keyName(c), on: { click: () => done(c) } }));
+      const use = ok ? codes.filter(ok) : codes;
+      if (use.length) grid.append(el('h4', {}, gname));
+      for (const c of use) grid.append(el('button', { textContent: P.keyName(c), on: { click: () => done(c) } }));
     }
     poll();                                           // 馬上進入編輯模式，S3-A 上按的鍵才收得到
   };
@@ -922,6 +935,25 @@ function stopCapture() {
 }
 function removeButton(to, name, run) {
   to.append(el('button', { className: 'btn wide danger', textContent: name, on: { click: () => { run(); sel = null; commit(); panel(); toast('已移除，按「復原」可以找回'); } } }));
+}
+
+// 左鍵要用來點畫面、滾輪沒有按住狀態，不能當游標鍵（和 APP 的 toggleAllowed 相同）
+const cursorKeyOk = c => c !== 0 && c !== 0xF0 && c < 0xF5;
+function cursorFields(box) {
+  keyField(box, '呼出按鍵', p.toggleCode, c => p.toggleCode = c, cursorKeyOk);
+  segments(box, '呼出方式', ['按一下切換', '按住顯示'], p.cursorHold ? 1 : 0, k => { p.cursorHold = k === 1; commit(); panel(); });
+}
+/** 主頁的「遊戲游標」：沒有 APP（iPhone）也能看到、更改呼出的按鍵 */
+function cursorUI() {
+  const box = $('#cur');
+  if (capture && box.contains(capture.button)) return;        // 正在等按鍵，別重畫掉
+  const s = [p.toggleCode, p.cursorHold, P.uses(p, p.toggleCode), iosMode].join();
+  if (box.dataset.s === s) return;
+  box.dataset.s = s;
+  box.replaceChildren();
+  cursorFields(box);
+  $('#curNote').textContent = iosMode ? 'iPhone 要先打開「設定 → 輔助使用 → 觸控 → AssistiveTouch」，不然按了也看不到游標。游標出現後，移動鼠標、按左鍵點擊。'
+    : 'Android 要裝 APP，並打開懸浮球，游標才會出現。有裝 APP 時，APP「設定」裡的按鍵和呼出方式會蓋過這裡。';
 }
 
 const MODE_NOTES = [                                  // 和 APP 的 OverlayService 相同
@@ -974,12 +1006,12 @@ function panel() {
     box.append(el('button', { className: 'btn wide', textContent: '放回正上方', on: { click: () => { dummy.x = .5; dummy.y = .01; saveDummy(); draw(); } } }));
   } else if (sel === CURSOR) {
     note(box, (p.cursorHold ? `按住「${P.keyName(p.toggleCode)}」顯示遊戲游標，放開就隱藏。` : `按「${P.keyName(p.toggleCode)}」顯示遊戲游標，再按一次隱藏。`)
-      + '游標每次都從這個十字出現，拖動十字可以改位置。網頁版看不到箭頭，要裝 APP 才會顯示。呼出的按鍵在 APP 的「設定」更改。', true);
-    segments(box, '呼出方式', ['按一下切換', '按住顯示'], p.cursorHold ? 1 : 0, k => { p.cursorHold = k === 1; commit(); panel(); });
+      + (iosMode ? '用的是 iPhone 系統的圓形指標，要先打開 AssistiveTouch。它從原本的位置出現，不看這個十字。'
+        : '游標每次都從這個十字出現，拖動十字可以改位置。網頁版看不到箭頭，要裝 APP 才會顯示。'), true);
+    cursorFields(box);
     slider(box, '游標靈敏度', v => P.snapCursorSens(v).toFixed(2), p.cursorSens, .3, 3.5, true, v => p.cursorSens = P.snapCursorSens(v));
     note(box, '1.00 = 滑鼠移動多少，游標就在手機畫面上走多少像素。每個遊戲分開設定。');
-    note(box, '有裝 APP 時，APP「設定」裡的呼出方式會蓋過這裡（APP 的設定所有遊戲共用）。');
-    note(box, 'iPhone 模式改用系統的圓形指標（要打開 AssistiveTouch）：從指標原本的位置出現，不看這個十字。');
+    if (!iosMode) note(box, '有裝 APP 時，APP「設定」裡的呼出按鍵和方式會蓋過這裡（APP 的設定所有遊戲共用）。');
     box.append(el('button', { className: 'btn wide', textContent: '放回畫面中心', on: { click: () => { p.cursorX = p.cursorY = .5; commit(); } } }));
   } else {
     const n = sel, sh = Math.min(p.screenW, p.screenH);
@@ -1548,6 +1580,7 @@ fetch('/api/info').then(r => r.json()).then(i => {
   if (i.ios === undefined) $('#osSec').hidden = true;   // 舊韌體不能切換
   else showOs(i.ios);
   iosMode = !!i.ios;
+  cursorUI();
   if (i.dummy) dummy = { x: i.dummy[0], y: i.dummy[1] };
   draw(true);
   if (i.up === undefined) return;                       // 舊韌體沒有診斷
