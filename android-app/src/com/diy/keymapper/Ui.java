@@ -184,6 +184,25 @@ final class Ui {
         return b;
     }
 
+    /** 浮在 {@link HandSky} 上的玻璃按鈕（採樣頁、軌跡頁）：和底欄同一種玻璃，底下的光和紋路透得過來。main = 最主要的動作，淡淡染成主色。 */
+    Button pane(String s, boolean main, Runnable r) {
+        Button b = button(s, false, r);
+        b.setTextColor(text);
+        b.setTypeface(main ? Typeface.DEFAULT_BOLD : Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        b.setMinHeight(px(46));
+        b.setPadding(px(20), px(6), px(20), px(6));
+        return pane(b, -1, main ? 0x663291FF : glassTop);
+    }
+
+    /** 和底欄（{@link GlassView#floating}）同一種玻璃：最上層的厚度、不模糊，底圖的紋路在邊緣彎折看得最清楚。 */
+    <T extends View> T pane(T v, float radius, int tint) {
+        GlassView.Glass g = new GlassView.Glass(this, wall, radius, tint);
+        g.level = 2;
+        g.keep = true;
+        g.blur = GlassView.Glass.FLOAT_BLUR;
+        return g.on(v);
+    }
+
     /** 沒有底色的按鈕，用在清單列和工具列。 */
     Button plain(String s, int color, Runnable r) {
         Button b = button(s, false, r);

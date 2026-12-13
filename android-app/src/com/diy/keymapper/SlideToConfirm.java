@@ -22,6 +22,8 @@ final class SlideToConfirm extends Liquid.Animated {
     private static final float UNITS = 80, OPTICS = UNITS * 1.35f / 120;
     private static final float[] CHEVRON = {9.5f, 5.5f, 16, 12, 9.5f, 18.5f}, CHECK = {4.5f, 12.75f, 10.5f, 18.75f, 19.5f, 5.25f};
 
+    private HandSky sky;                                 // 不為 null：軌道是一片真玻璃，見 onGlass
+    private final int[] here = new int[2], there = new int[2];
     private final Ui ui;
     private final float dp, h, d, pad, mx, my;
     private final String label, pendingLabel, doneLabel;
@@ -72,6 +74,40 @@ final class SlideToConfirm extends Liquid.Animated {
         setClickable(true);
         setFocusable(true);
         describe();
+    }
+
+    /**
+     * 放在 {@link HandSky} 上用：軌道換成和底欄相同的玻璃膠囊（墊在這個 View 下面），圓鈕折射底圖。
+     * 回傳包好的容器；四周仍有 16／14 dp 的留白，版面用負邊距抵掉。
+     */
+    android.widget.FrameLayout onGlass(HandSky sky) {
+        this.sky = sky;
+        ui.wall = sky;
+        android.widget.FrameLayout f = new android.widget.FrameLayout(ui.c);
+        f.setClipChildren(false);
+        android.widget.FrameLayout.LayoutParams p = new android.widget.FrameLayout.LayoutParams(-1, Math.round(h));
+        p.setMargins(Math.round(mx), Math.round(my), Math.round(mx), Math.round(my));
+        f.addView(ui.pane(new android.view.View(ui.c), -1, ui.glassTop), p);
+        setTranslationZ(12 * dp);                        // 玻璃有高度（投影），滑條要蓋在它上面
+        f.addView(this, new android.widget.FrameLayout.LayoutParams(-1, -2));
+        return f;
+    }
+
+    /** 圓鈕透鏡底下的東西：玻璃軌道不是自己畫的，這裡補上底圖和玻璃的淡染色。 */
+    private void behind(Canvas c) {
+        if (press.x > .01f) {
+            getLocationInWindow(here);
+            sky.getLocationInWindow(there);
+            c.save();
+            c.translate(there[0] - here[0], there[1] - here[1]);
+            sky.draw(c);
+            c.restore();
+            paint.setShader(null);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(ui.glassTop);
+            c.drawRoundRect(mx, my, getWidth() - mx, my + h, h / 2, h / 2, paint);
+        }
+        under(c);
     }
 
     /** 外面的動作完成了：圓鈕變成勾。 */
@@ -214,7 +250,7 @@ final class SlideToConfirm extends Liquid.Animated {
         paint.setShader(null);
         paint.setStyle(Paint.Style.FILL);
         paint.setColor(ui.controlTrack());
-        c.drawPath(bed, paint);
+        if (sky == null) c.drawPath(bed, paint);
         // 文字：偏暗，一道光每 2 秒從左掃到右
         float tx = left() + h + (travel) / 2 + shift, ty = my + h / 2 - (text.ascent() + text.descent()) / 2;
         if (fade > .01f) {
@@ -305,7 +341,7 @@ final class SlideToConfirm extends Liquid.Animated {
         lens.shadowOff = 22 * OPTICS * Liquid.lerp(.5f, 1, pc) * unit;
         lens.frostCenter = mix(0xFFFFFFFF, ui.fill, dissolve.x);
         lens.frostEdge = mix(0xFFE9EBEF, ui.fill, dissolve.x);
-        painter.draw(c, lens, this::under);
+        painter.draw(c, lens, sky == null ? this::under : this::behind);
         // 圓鈕上的記號：箭頭彎成勾；執行中換成轉圈
         int ink = mix(0xFF1D1D1F, 0xFFFFFFFF, Math.max(pc * Liquid.sat(show), dissolve.x));
         float size = 22 * dp, k = morph.x;

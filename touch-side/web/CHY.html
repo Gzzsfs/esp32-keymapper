@@ -212,6 +212,31 @@ button.row:active, label.row:active { background: var(--press); transition: none
 .warn { color: var(--warn); font-size: 13px; margin-top: 6px; }
 .btn.wide { width: 100%; margin-top: 18px; flex: none; }
 .btn.danger { color: var(--danger); }
+
+/* ---------- 輪盤軌跡：主頁的預覽、全螢幕採樣 ---------- */
+#hp { position: relative; height: 230px; border-radius: 16px; overflow: hidden; background: #0A0F1C; }
+#hp canvas { display: block; width: 100%; height: 100%; }
+#handSt { margin: 14px 6px 0; font-size: 15px; color: var(--sub); }
+#handSt b { display: block; color: var(--text); font-size: 17px; }
+#handSp .f { margin: 16px 6px 4px; }
+#hr { position: fixed; inset: 0; z-index: 70; background: linear-gradient(#0B1224, #04060C); color: #fff; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+#hc { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+#hpan { position: absolute; display: flex; flex-direction: column; gap: 10px; padding: 18px 20px; border-radius: 26px; background: rgba(255,255,255,.07);
+        box-shadow: inset 0 0 0 1px rgba(255,255,255,.14), inset 1.5px 1.5px 1px -1px rgba(255,255,255,.5);
+        right: calc(env(safe-area-inset-right) + 16px); top: 50%; transform: translateY(-50%); width: min(350px, 45vw); max-height: calc(100% - 24px); overflow-y: auto; touch-action: pan-y; }
+#hpan h2 { margin: 0; font-size: 20px; display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+#hpan h2 span { font-size: 15px; font-weight: 400; color: rgba(255,255,255,.7); font-variant-numeric: tabular-nums; white-space: nowrap; }
+#hpan p { margin: 0; font-size: 14px; color: rgba(255,255,255,.78); }
+#hpan .bar { height: 5px; border-radius: 3px; background: rgba(255,255,255,.16); overflow: hidden; flex: none; }
+#hpan .bar i { display: block; height: 100%; border-radius: 3px; background: #3291FF; transition: width .4s var(--spring); }
+#hpan .say { min-height: 20px; font-size: 15px; font-weight: 700; }
+#hpan .nums { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+#hpan .nums div { padding: 8px 10px; border-radius: 14px; background: rgba(255,255,255,.07); font-size: 12px; color: rgba(255,255,255,.65); }
+#hpan .nums b { display: block; font-size: 16px; color: #fff; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#hpan .btns { margin-top: 2px; }
+#hpan .btn { height: 42px; background: rgba(255,255,255,.12); font-size: 15px; }
+#hpan .btn.main { background: var(--fill); }
+@media (orientation: portrait) { #hpan { left: 14px; right: 14px; width: auto; top: calc(env(safe-area-inset-top) + 12px); transform: none; max-height: 46%; } }
 @media (prefers-reduced-motion: reduce) { * { transition-duration: 0s !important; animation: none !important; } }
 </style>
 </head>
@@ -241,6 +266,19 @@ button.row:active, label.row:active { background: var(--press); transition: none
       <div id="rot"></div></div>
   </section>
   <p class="foot">方向選錯時按鍵會點到畫面的另一側，換另一個方向保存即可。開著 APP 時會自動跟隨手機方向。</p>
+
+  <div class="hdr">輪盤軌跡</div>
+  <section class="card pv">
+    <div id="hp"><canvas id="hpc"></canvas></div>
+    <div id="handSt"></div>
+    <div id="handSp"></div>
+    <div class="btns">
+      <button class="btn" id="handDemo"><svg class="i" data-i="play"></svg>試播</button>
+      <button class="btn main" id="handRec"><svg class="i" data-i="joy"></svg><span>開始採樣</span></button>
+    </div>
+    <button class="btn wide danger" id="handClr" style="margin-top:10px">恢復內建輪盤</button>
+  </section>
+  <p class="foot">用手指在這支手機上推 30 次（15 次推出、15 次轉向，約 2 分鐘），S3-B 推輪盤時就照你的速度、弧度走。所有遊戲共用，和 APP 錄的是同一份。</p>
 
   <section id="osSec">
     <div class="hdr">手機系統</div>
@@ -296,11 +334,14 @@ button.row:active, label.row:active { background: var(--press); transition: none
     <button class="btn" id="turnBtn">直接在直屏編輯</button></div></div>
 </div>
 
+<div id="hr" hidden><canvas id="hc"></canvas><section id="hpan"></section></div>
+
 <div id="sync" class="sheet"><span id="syncText">鍵位還沒寫入 S3-B</span><button class="btn" id="readBtn" hidden>讀回</button><button class="btn main" id="syncBtn">寫入</button></div>
 <div id="toast" class="sheet"></div>
 <div id="dlg"><div class="sheet"><h3></h3><p></p><div class="btns"><button class="btn" id="dlgNo">取消</button><button class="btn main" id="dlgYes">確定</button></div></div></div>
 
 <script src="/profile.js"></script>
+<script src="/hand.js"></script>
 <script>
 'use strict';
 const P = Profile, $ = s => document.querySelector(s), $$ = s => document.querySelectorAll(s);
@@ -339,6 +380,7 @@ const ICONS = {
   check: 'M5,12.5l4.5,4.5l9.5,-10',
   zoom: 'M10.5,4a6.5,6.5 0 1 0 0,13a6.5,6.5 0 1 0 0,-13M15.5,15.5l5,5',
   chev: 'M9.5,5.5l6.5,6.5l-6.5,6.5',
+  play: 'M8,5.5l10.5,6.5l-10.5,6.5z',
 };
 const icon = (name, cls) => `<svg class="i${cls ? ' ' + cls : ''}" viewBox="0 0 24 24"><path d="${ICONS[name]}"/></svg>`;
 for (const s of $$('svg[data-i]')) { s.setAttribute('viewBox', '0 0 24 24'); s.innerHTML = `<path d="${ICONS[s.dataset.i]}"/>`; }
@@ -1043,11 +1085,11 @@ function closeEditor(fromHistory) {
   from = $('#pv').getBoundingClientRect();
   openSp.to(0).then(() => { if (openSp.t === 0) { edOpen = false; ed.hidden = true; ed.style.clipPath = ''; $('#home').style.transform = ''; dirty(); layout(); } });
 }
-addEventListener('popstate', () => { if (edOpen) closeEditor(true); });
+addEventListener('popstate', () => { if (hrOn) closeRec(true); else if (edOpen) closeEditor(true); });
 $('#openBtn').onclick = $('#pv').onclick = openEditor;
 $('#exitBtn').onclick = () => closeEditor();
 $('#turnBtn').onclick = () => { turnOk = true; $('#turn').hidden = true; };
-addEventListener('resize', () => layout());
+addEventListener('resize', () => { layout(); drawHand(); });
 document.addEventListener('fullscreenchange', () => setTimeout(layout, 50));
 
 // ------------------------------------------------------------ 截圖
@@ -1119,6 +1161,7 @@ async function poll() {
       else { appChanged = true; dirty(); }                               // 這裡有沒保存的修改：讓使用者選
     }
     for (const [code, down] of r.k) if (down && capture) { capture.done(code); break; }
+    if (r.h !== undefined && r.h !== handSeen && !handBusy && !hrOn) loadHand();
     status(r.f);
     if (test && edOpen) { live = { t: r.t, c: r.c }; paint(); }
   } catch (e) { status(-1); }
@@ -1141,6 +1184,304 @@ function status(f) {
     node('S3-B', 'chip', on), seg(s2), node('網頁', 'globe', on));
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+
+// ------------------------------------------------------------ 輪盤軌跡（計算在 hand.js；採樣流程和 APP 的 HandActivity 相同）
+let hand = null, handSeen = -1, handBusy = false, handWait = null;   // handWait：錄好但還沒寫進 S3-B 的（斷線時）
+let hrOn = false, hrPushed = false, demo = null;
+const store = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) {} } };
+const keepPaths = h => store.set('handPaths', JSON.stringify({ id: h.id, v: Hand.paths(h) }));
+const withPaths = h => { let o = null; try { o = JSON.parse(store.get('handPaths')); } catch (e) {} return Hand.setPaths(h, o && o.id === h.id ? o.v : ''); };
+try { const w = JSON.parse(store.get('handWait')); if (w) { handWait = Hand.fromBytes(Uint8Array.from(w)); if (handWait) withPaths(handWait); } } catch (e) {}
+
+async function loadHand() {
+  if (handBusy) return;
+  handBusy = true;
+  try {
+    const h = Hand.fromBytes(new Uint8Array(await (await fetch('/api/hand', { cache: 'no-store' })).arrayBuffer()));
+    hand = h && withPaths(h);
+    handSeen = h ? h.id : 0;
+  } catch (e) {}
+  handBusy = false;
+  handUI();
+}
+async function sendHand(h) {                          // null = 清除。回傳有沒有寫進去
+  handBusy = true;
+  let ok = false;
+  if (h) keepPaths(h);
+  try {
+    const r = await (await fetch('/api/hand', { method: 'POST', body: Hand.toBytes(h), headers: { 'Content-Type': 'application/octet-stream' } })).json();
+    ok = r.result === 1 || r.result === 2;
+    if (r.result === 2) toast('已套用，但 S3-B 存檔失敗，斷電後會丟失');
+    if (r.result === 0) toast('S3-B 拒絕了這份軌跡');
+  } catch (e) {}
+  if (ok) { hand = h; handSeen = h ? h.id : 0; handWait = null; } else if (h) handWait = h;
+  store.set('handWait', handWait ? JSON.stringify(Array.from(Hand.toBytes(handWait))) : null);
+  handBusy = false;
+  handUI();
+  return ok;
+}
+const avg = v => v.length ? v.reduce((a, b) => a + b, 0) / v.length : 0;
+function handUI() {
+  const h = handWait || hand, st = $('#handSt'), n = t => h.strokes.filter(s => s.type === t).length;
+  st.replaceChildren(el('b', {}, handWait ? '錄好了，還沒寫入 S3-B' : h ? '使用中' : '目前用內建的輪盤動作'),
+    h ? `推出 ${n(Hand.PUSH)} 次、轉向 ${n(Hand.TURN)} 次，推到 ${avg(h.strokes.filter(s => s.type === Hand.PUSH).map(s => s.dist)).toFixed(2)} 倍半徑。` : '還沒採樣。');
+  const box = $('#handSp');
+  box.replaceChildren();
+  if (h) {
+    const out = el('span', {}, h.pushMs + ' ms'), lo = Hand.SPEED_MIN, hi = Hand.SPEED_MAX;
+    field(box, '推出時間（越小越靈敏）', out, sliderEl(clamp((h.pushMs - lo) / (hi - lo), 0, 1),
+      t => { Hand.speed(h, Math.round((lo + t * (hi - lo)) / 5) * 5); out.textContent = h.pushMs + ' ms'; },
+      async () => { const id = h.id; h.id = Hand.newId(id); if (await sendHand(h)) toast('已寫入 S3-B'); else toast('寫入失敗，請確認已連上 S3-B 的 Wi-Fi'); }));
+  }
+  $('#handDemo').disabled = !h; $('#handClr').hidden = !h;
+  $('#handRec').classList.toggle('main', !handWait);
+  $('#handRec').lastChild.textContent = h ? '重新採樣' : '開始採樣';
+  let w = $('#handPut');
+  if (handWait && !w) {
+    w = el('button', { className: 'btn main', id: 'handPut', textContent: '寫入', on: { click: async () => toast(await sendHand(handWait) ? '已寫入 S3-B' : '寫入失敗，請確認已連上 S3-B 的 Wi-Fi') } });
+    $('#handRec').after(w);
+  } else if (!handWait && w) w.remove();
+  drawHand();
+}
+
+// 畫輪盤和軌跡：c 畫布、(cx,cy) 中心、r 半徑
+function handRing(c, cx, cy, r) {
+  c.lineWidth = 1.5; c.fillStyle = 'rgba(255,255,255,.05)'; c.strokeStyle = 'rgba(255,255,255,.28)';
+  c.beginPath(); c.arc(cx, cy, r, 0, 7); c.fill(); c.stroke();
+  c.lineWidth = 1; c.strokeStyle = 'rgba(255,255,255,.1)'; c.beginPath(); c.arc(cx, cy, r / 2, 0, 7); c.stroke();
+  c.fillStyle = 'rgba(255,255,255,.4)';
+  for (let d = 0; d < 360; d += 45) { const v = Hand.dirVec(d); c.beginPath(); c.arc(cx + v[0] * r, cy + v[1] * r, 2, 0, 7); c.fill(); }
+  c.beginPath(); c.arc(cx, cy, 3, 0, 7); c.fill();
+}
+function line(c, pts, color, w) {
+  c.strokeStyle = color; c.lineWidth = w; c.lineCap = c.lineJoin = 'round';
+  c.beginPath(); pts.forEach((q, i) => i ? c.lineTo(q[0], q[1]) : c.moveTo(q[0], q[1])); c.stroke();
+}
+function fit(cv2) {                                   // 畫布配合實際大小，回傳已設好比例的 ctx
+  const w = cv2.clientWidth, h = cv2.clientHeight, k = devicePixelRatio || 1;
+  if (cv2.width !== Math.round(w * k) || cv2.height !== Math.round(h * k)) { cv2.width = Math.round(w * k); cv2.height = Math.round(h * k); }
+  const c = cv2.getContext('2d'); c.setTransform(k, 0, 0, k, 0, 0); c.clearRect(0, 0, w, h);
+  return [c, w, h];
+}
+function drawHand() {
+  const [c, w, hh] = fit($('#hpc')), h = handWait || hand, r = Math.min(w, hh) * .29, cx = w / 2, cy = hh / 2;
+  if (!w) return;
+  handRing(c, cx, cy, r);
+  const at = q => [cx + q[0] * r, cy + q[1] * r];
+  if (!h) return;
+  if (!demo) {
+    for (const s of h.strokes) {
+      const e = Hand.ends(s), pts = [];
+      for (let i = 0; i <= 32; i++) pts.push(at(Hand.play(s, s, 0, e, i / 32)));
+      line(c, pts, s.type === Hand.PUSH ? 'rgba(50,145,255,.75)' : 'rgba(90,216,255,.6)', 1.6);
+    }
+    return;
+  }
+  // 試播：照 S3-B 的做法隨機挑兩條混合，速度和實際相同；推出後停一下，再轉 90°
+  const now = performance.now();
+  while (demo.next <= now && demo.left > 0) {
+    const pick = t => { const v = h.strokes.filter(s => s.type === t); return v[Math.floor(Math.random() * v.length)]; };
+    const turn = demo.dir !== null, t = turn ? Hand.TURN : Hand.PUSH, a = pick(t), b = pick(t), k = Math.random();
+    if (!a) { demo.left = 0; break; }
+    const from = demo.dir, to = turn ? from + (Math.random() < .5 ? 90 : -90) : Math.floor(Math.random() * 8) * 45;
+    const e = Hand.ends(turn ? { type: t, from, to } : { type: t, dir: to * Math.PI / 180, dist: a.dist * (1 - k) + b.dist * k });
+    demo.list.push({ t0: now, ms: turn ? h.turnMs : h.pushMs, a, b, k, e });
+    demo.dir = turn ? null : to; demo.next = now + (turn ? 750 : 450); demo.left--;
+  }
+  for (const d of demo.list) {
+    const u = clamp((now - d.t0) / d.ms, 0, 1), old = clamp(1 - (now - d.t0 - d.ms) / 1400, 0, 1), pts = [];
+    if (!old) continue;
+    for (let i = 0; i <= 24; i++) pts.push(at(Hand.play(d.a, d.b, d.k, d.e, u * i / 24)));
+    line(c, pts, `rgba(90,216,255,${.9 * old})`, 2.4);
+    if (d === demo.list[demo.list.length - 1]) { c.fillStyle = `rgba(255,255,255,${old})`; c.beginPath(); c.arc(...pts[24], 6, 0, 7); c.fill(); }
+  }
+  if (demo.left <= 0 && now > demo.next + 1200) { demo = null; drawHand(); } else requestAnimationFrame(drawHand);
+}
+$('#handDemo').onclick = () => { const run = demo; demo = { list: [], dir: null, next: performance.now(), left: 16 }; if (!run) requestAnimationFrame(drawHand); };
+$('#handClr').onclick = async () => {
+  if (!await ask('恢復內建輪盤？', '錄好的軌跡會從 S3-B 刪除，要用就得重新採樣。', '刪除軌跡')) return;
+  handWait = null; demo = null;
+  toast(await sendHand(null) ? '已恢復內建輪盤' : '清除失敗，請確認已連上 S3-B 的 Wi-Fi');
+};
+$('#handRec').onclick = () => openRec();
+
+// ---- 全螢幕採樣
+const GOOD = '#30D158', BAD = '#FF6B6B', BLUE = '#3291FF', HOLD_TURN = 450, READY = 320;
+const R = {};                                         // 採樣中的狀態
+function openRec() {
+  if (hrOn) return;
+  const de = document.documentElement;
+  if (de.requestFullscreen) de.requestFullscreen({ navigationUI: 'hide' }).then(() => { if (screen.orientation && screen.orientation.lock) screen.orientation.lock('landscape').catch(() => {}); }).catch(() => {});
+  hrOn = true; $('#hr').hidden = false; demo = null;
+  history.pushState({ hr: 1 }, ''); hrPushed = true;
+  Object.assign(R, { state: 'intro', tasks: [], results: [], ghosts: [], cur: null, say: '', sayColor: '#fff', near: 0, buzz: 0, switched: false, glide: 0, burst: -1e4, shake: -1e4, size: 1 });
+  recPanel();
+  requestAnimationFrame(recFrame);
+}
+function closeRec(fromHistory) {
+  if (!hrOn) return;
+  if (hrPushed && !fromHistory) { hrPushed = false; history.back(); return; }
+  hrPushed = false; hrOn = false; R.cur = null;
+  $('#hr').hidden = true;
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  handUI();
+}
+async function quitRec() { if (!R.results.length || R.state === 'done' || await ask('放棄這次採樣？', `已經錄了 ${R.results.length} 次，離開就要從頭來。`, '放棄')) closeRec(); }
+function startRec() { Object.assign(R, { state: 'rec', tasks: Hand.plan(), results: [], ghosts: [], cur: null, say: '', near: 0, buzz: 0, switched: false }); recPanel(); }
+const task = () => R.state === 'rec' ? R.tasks[R.results.length] : null;
+function recSay(s, color) { R.say = s; R.sayColor = color; recPanel(); }
+const hzOf = r => Math.round(1000 / r.period);
+
+function recPanel() {
+  const box = $('#hpan'), btn = (s, run, main) => el('button', { className: 'btn' + (main ? ' main' : ''), textContent: s, on: { click: run } });
+  const nums = list => el('div', { className: 'nums' }, ...list.map(([v, k]) => el('div', {}, el('b', {}, v), k)));
+  box.replaceChildren();
+  if (R.state === 'intro') {
+    box.append(el('h2', {}, '錄製你的輪盤軌跡'),
+      el('p', {}, '像玩遊戲一樣，從中心往發光的圓點推，按住到圓點變綠再放開。推出圈外沒關係。'),
+      el('p', {}, `共 ${Hand.TOTAL} 次，前 ${Hand.N_PUSH} 次推出，後面是轉向：先推到第一個圓點按住，等圓點滑走再跟過去。`),
+      el('p', {}, navigator.vibrate ? '推到圓點會輕震，完成會重震。' : '這個瀏覽器不能震動：推到圓點時圓點變大，完成時變綠並打勾。'),
+      el('div', { className: 'btns' }, btn('取消', () => closeRec()), btn('開始', startRec, true)));
+    return;
+  }
+  if (R.state === 'done') {
+    const push = R.results.filter(r => r.stroke.type === Hand.PUSH), j = avg(R.results.map(r => Math.max(0, r.jitter))), hz = Math.round(avg(R.results.map(hzOf)));
+    box.append(el('h2', {}, '採樣完成'),
+      el('p', { className: 'say', style: 'color:' + (R.sent === undefined ? '#fff' : R.sent ? GOOD : BAD) }, R.sent === undefined ? '正在寫入 S3-B…' : R.sent ? '已寫入 S3-B，馬上生效' : '寫入失敗，軌跡已存在這支手機，連上 Wi-Fi 後再寫入'),
+      nums([[Math.round(avg(push.map(r => r.stroke.ms))) + ' ms', '你的推出時間'], [(avg(push.map(r => Math.abs(Hand.bow(r.stroke)))) * 100).toFixed(1) + '%', '弧度'], [avg(push.map(r => r.stroke.dist)).toFixed(2) + ' 倍', '推出距離']]),
+      nums([[hz + ' 次/秒', '觸點'], ['±' + j.toFixed(1) + ' ms', '抖動，已校正'], [Math.round(avg(R.results.map(r => r.samples))) + ' 個', '每次的觸點']]),
+      el('p', {}, `播放時推出會照「推出時間」${(handWait || hand || {}).pushMs || Hand.PUSH_MS} ms，可以在主頁調。`),
+      el('div', { className: 'btns' }, btn('重錄', startRec), R.sent === false ? btn('再寫入', async () => { R.sent = undefined; recPanel(); R.sent = await sendHand(handWait); recPanel(); }) : null, btn('完成', () => closeRec(), true)));
+    return;
+  }
+  const t = task(), n = R.results.length, last = R.results[n - 1];
+  box.append(el('h2', {}, t[0] === Hand.PUSH ? '推出' : '轉向', el('span', {}, `${n + 1} / ${R.tasks.length}`)));
+  const bar = el('i'); bar.style.width = n / R.tasks.length * 100 + '%';
+  box.append(el('div', { className: 'bar' }, bar),
+    el('p', {}, t[0] === Hand.PUSH ? '從中心往發光的圓點推，按住到變綠再放開。' : '先推到發光的圓點按住，等它滑走再跟過去，變綠再放開。'),
+    el('p', { className: 'say', style: 'color:' + R.sayColor }, R.say || '照平常玩遊戲的速度推就好'));
+  if (last) box.append(nums([[last.stroke.ms + ' ms', '上一次'], [last.samples + ' 個', `觸點，${hzOf(last)}/秒`], [last.jitter < 0 ? '—' : '±' + last.jitter.toFixed(1) + ' ms', '時間抖動']]));
+  box.append(el('div', { className: 'btns' }, n ? btn('上一步', () => { R.results.pop(); R.ghosts.pop(); recSay('已撤回上一次', 'rgba(255,255,255,.7)'); }) : null, btn('取消', quitRec)));
+}
+
+function recGeo() {                                   // 輪盤的位置和大小照鍵位；直屏時放在面板下面
+  const w = $('#hc').clientWidth, h = $('#hc').clientHeight, land = w > h;
+  const r = clamp((p.joyOn ? p.joyR : .14) * Math.min(w, h), 56, Math.min(w, h) * .26);
+  const jx = p.joyOn ? p.joyX : .17, jy = p.joyOn ? p.joyY : .72;
+  return land ? { w, h, r, x: clamp(jx * w, r * 1.6 + 28, w * .5 - r - 20), y: clamp(jy * h, r * 1.6 + 12, h - r * 1.6 - 12) } : { w, h, r, x: w / 2, y: h * .72 };
+}
+const ease = k => 1 - (1 - clamp(k, 0, 1)) ** 3;
+const nearDir = (q, deg) => { if (!q || Math.hypot(q[1], q[2]) < .6) return false; const v = Hand.dirVec(deg); return Math.abs(Math.atan2(q[1] * v[1] - q[2] * v[0], q[1] * v[0] + q[2] * v[1])) <= 25 * Math.PI / 180; };
+const buzz = ms => { if (navigator.vibrate) navigator.vibrate(ms); };
+
+function recFrame() {
+  if (!hrOn) return;
+  const now = performance.now(), [c] = fit($('#hc')), g = recGeo(), { x: cx, y: cy, r } = g;
+  const sh = now - R.shake < 380 ? Math.sin((now - R.shake) / 380 * Math.PI * 6) * 7 * (1 - (now - R.shake) / 380) : 0;
+  c.translate(sh, 0);
+  const glow = c.createRadialGradient(cx, cy, 0, cx, cy, r * 2.4);
+  glow.addColorStop(0, 'rgba(50,145,255,.2)'); glow.addColorStop(1, 'rgba(50,145,255,0)');
+  c.fillStyle = glow; c.fillRect(cx - r * 2.4, cy - r * 2.4, r * 4.8, r * 4.8);
+  handRing(c, cx, cy, r);
+  const at = q => [cx + q[1] * r, cy + q[2] * r];
+  R.ghosts.forEach((k, i) => line(c, k.map(at), i === R.ghosts.length - 1 ? 'rgba(50,145,255,.4)' : 'rgba(50,145,255,.16)', 1.4));
+
+  const t = task();
+  if (t) {
+    const cur = R.cur, q = cur && cur.pts[cur.pts.length - 1], turn = t[0] === Hand.TURN;
+    let near = false, ready = false;
+    if (cur && turn && !R.switched) {                 // 在第一個圓點按住一陣子，圓點滑走
+      if (nearDir(q, t[1])) {
+        near = true;
+        if (R.buzz < 1) { R.buzz = 1; buzz(12); }
+        if (!R.near) R.near = now;
+        if (now - R.near >= HOLD_TURN) { R.switched = true; R.glide = now; cur.switchMs = now - R.downAt; R.near = 0; near = false; }
+      } else R.near = 0;
+    } else if (cur) {
+      if (nearDir(q, t[2])) {
+        near = true;
+        if (!R.near) R.near = now;
+        if (R.buzz < 2) { R.buzz = 2; buzz(12); }
+        ready = now - R.near >= READY;
+        if (ready && R.buzz < 3) { R.buzz = 3; buzz(45); }
+      } else R.near = 0;
+    }
+    const deg = !turn ? t[2] : !R.switched ? t[1] : t[1] + (t[2] - t[1]) * ease((now - R.glide) / 280), v = Hand.dirVec(deg), ox = cx + v[0] * r, oy = cy + v[1] * r;
+    c.setLineDash([4, 6]); c.lineWidth = 1.5;
+    if (!cur) { c.strokeStyle = 'rgba(50,145,255,.35)'; c.beginPath(); c.moveTo(cx, cy); c.lineTo(ox, oy); c.stroke(); }
+    if (turn && !R.switched) {                        // 預告第二個方向
+      const a = (t[1] - 90) * Math.PI / 180, b = (t[2] - 90) * Math.PI / 180, e = Hand.dirVec(t[2]);
+      c.strokeStyle = 'rgba(255,255,255,.28)'; c.lineWidth = 2; c.beginPath(); c.arc(cx, cy, r, a, b, b < a); c.stroke();
+      c.setLineDash([]); c.fillStyle = 'rgba(255,255,255,.35)'; c.beginPath(); c.arc(cx + e[0] * r, cy + e[1] * r, 5, 0, 7); c.fill();
+    }
+    c.setLineDash([]);
+    // 圓點：推到時變大，完成時再大一點、變綠打勾（iPhone 不能震動，全靠這個提示）
+    R.size += ((ready ? 1.75 : near ? 1.35 : 1) - R.size) * .35;
+    const col = ready ? '48,209,88' : '50,145,255', base = 13 * R.size, pulse = now % 1300 / 1300;
+    c.strokeStyle = `rgba(${col},${.6 * (1 - pulse)})`; c.lineWidth = 2; c.beginPath(); c.arc(ox, oy, base + pulse * 22, 0, 7); c.stroke();
+    const o = c.createRadialGradient(ox, oy, 0, ox, oy, base * 2.6);
+    o.addColorStop(0, `rgba(${col},.45)`); o.addColorStop(1, `rgba(${col},0)`); c.fillStyle = o; c.beginPath(); c.arc(ox, oy, base * 2.6, 0, 7); c.fill();
+    const f = c.createRadialGradient(ox - base * .3, oy - base * .3, 0, ox - base * .3, oy - base * .3, base * 1.3);
+    f.addColorStop(0, '#fff'); f.addColorStop(1, `rgb(${col})`); c.fillStyle = f; c.beginPath(); c.arc(ox, oy, base, 0, 7); c.fill();
+    if (ready) line(c, [[ox - 7, oy], [ox - 2, oy + 5], [ox + 8, oy - 6]], '#fff', 3);
+    if (cur) {                                        // 手指的軌跡
+      const pts = cur.pts.map(at), tip = pts[pts.length - 1];
+      line(c, pts, 'rgba(90,216,255,.14)', 14); line(c, pts, 'rgba(90,216,255,.28)', 7); line(c, pts, '#5AD8FF', 2.6);
+      c.fillStyle = 'rgba(255,255,255,.25)'; c.beginPath(); c.arc(tip[0], tip[1], 16, 0, 7); c.fill();
+      c.fillStyle = '#fff'; c.beginPath(); c.arc(tip[0], tip[1], 5, 0, 7); c.fill();
+    }
+  }
+  const b = (now - R.burst) / 520;
+  if (b >= 0 && b <= 1) { c.strokeStyle = `rgba(48,209,88,${1 - b})`; c.lineWidth = 3 * (1 - b) + .1; c.beginPath(); c.arc(cx + R.bx * r, cy + R.by * r, 14 + ease(b) * 46, 0, 7); c.stroke(); }
+  requestAnimationFrame(recFrame);
+}
+
+// 觸點的時間用事件自己的（手指碰到的時間），不用程式收到的時間；少數瀏覽器的時間基準不同，就退回收到的時間
+const evTime = e => { const n = performance.now(); return Math.abs(n - e.timeStamp) < 5000 ? e.timeStamp : n; };
+function recPoint(x, y, t) {
+  const g = R.geo, pts = R.cur.pts, q = [t - R.downAt, (x - g.x) / g.r, (y - g.y) / g.r];
+  if (!pts.length || q[0] > pts[pts.length - 1][0]) pts.push(q);
+}
+const hc = $('#hc');
+hc.addEventListener('touchstart', e => e.preventDefault(), { passive: false });   // 不擋的話 Android 會吃掉起步那一小段，iPhone 會跳出放大鏡
+hc.addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+hc.addEventListener('contextmenu', e => e.preventDefault());
+hc.addEventListener('pointerdown', e => {
+  const t = task();
+  if (!t || R.cur) return;
+  if (e.pointerType === 'mouse') { recSay('要用手機，用手指在螢幕上推', BAD); return; }
+  e.preventDefault();
+  try { hc.setPointerCapture(e.pointerId); } catch (x) {}
+  R.geo = recGeo(); R.downAt = evTime(e); R.pid = e.pointerId;
+  R.cur = { type: t[0], from: t[1], to: t[2], switchMs: -1, pts: [] };
+  Object.assign(R, { near: 0, buzz: 0, switched: false });
+  recPoint(e.clientX, e.clientY, R.downAt);
+});
+hc.addEventListener('pointermove', e => {
+  if (!R.cur || e.pointerId !== R.pid) return;
+  // 瀏覽器肯給的話，把同一幀裡的觸點都拿出來（iOS 18.2 起、Android Chrome；HTTP 網頁不一定有）
+  const all = e.getCoalescedEvents ? e.getCoalescedEvents() : [], end = evTime(e), last = R.downAt + R.cur.pts[R.cur.pts.length - 1][0];
+  const good = all.length > 1 && all.every((q, i) => i ? q.timeStamp > all[i - 1].timeStamp : q.timeStamp > 0);
+  if (good) for (const q of all) recPoint(q.clientX, q.clientY, evTime(q));
+  else all.slice(0, -1).forEach((q, i) => recPoint(q.clientX, q.clientY, last + (end - last) * (i + 1) / all.length));   // 沒有各自的時間：平均分開
+  recPoint(e.clientX, e.clientY, end);
+});
+hc.addEventListener('pointerup', e => {
+  if (!R.cur || e.pointerId !== R.pid) return;
+  const k = R.cur, l = k.pts[k.pts.length - 1];
+  k.pts.push([Math.max(l[0] + .5, evTime(e) - R.downAt), l[1], l[2]]);   // 放開時手指常滑一下，位置用最後一個觸點的
+  R.cur = null; R.near = 0; R.switched = false; R.buzz = 0;
+  const r = Hand.analyze(k);
+  if (!r.stroke) { R.shake = performance.now(); buzz([30, 60, 30]); recSay(r.problem, BAD); return; }
+  [R.bx, R.by] = Hand.dirVec(k.to); R.burst = performance.now();
+  R.results.push(r); R.ghosts.push(k.pts);
+  if (R.results.length < R.tasks.length) { recSay(R.results.length === Hand.N_PUSH ? '推出完成！接下來 15 次是轉向' : '✓ 收到', GOOD); return; }
+  R.state = 'done'; R.sent = undefined;
+  const h = Hand.build(R.results, (handWait || hand || {}).pushMs);
+  handWait = h; recPanel();
+  sendHand(h).then(ok => { R.sent = ok; if (hrOn && R.state === 'done') recPanel(); });
+});
+hc.addEventListener('pointercancel', e => { if (R.cur && e.pointerId === R.pid) { R.cur = null; R.near = 0; R.switched = false; recSay('被系統手勢打斷了，再推一次', BAD); } });
 
 // ------------------------------------------------------------ 設定
 $('#passBtn').onclick = async () => {
@@ -1177,6 +1518,7 @@ accordion($('#help'), [
   ['全螢幕', '<p>Android 的 Chrome 會真正全螢幕並轉成橫屏。iPhone 的 Safari 不能隱藏網址列：按分享 →「加入主畫面」，以後從主畫面的圖示打開，就沒有網址列（要先連上 S3-B 的 Wi-Fi）。</p><p>按左上角的 ✕ 或返回鍵回到這一頁。</p>'],
   ['綁定按鍵', '<p>點按鍵欄位後，直接按接在 S3-A 上的鍵盤或鼠標；用電腦打開這個網頁時，也可以按電腦的鍵盤。或從下面的清單選。等待綁定時 S3-B 會暫停觸控，綁好後自動恢復。</p>'],
   ['測試', '<p>打開「測試」後，按鍵盤、鼠標時截圖上會顯示手指的位置，手機上也會真的點下去。可以用電腦開網頁、手機開遊戲，一邊按一邊對照。</p>'],
+  ['輪盤軌跡', '<p>要用手機打開這個網頁，用手指在螢幕上推，電腦的滑鼠錄不出真人的動作。</p><p>瀏覽器每秒通常只給 60 個觸點，網頁會校正觸點時間並用平滑曲線補上中間。提示「太快」時稍微慢一點推就好，遊戲裡的快慢由「推出時間」決定，錄慢不會讓輪盤變慢。</p><p>APP 2.7.4 以後不會自動蓋掉這裡錄的；更舊的 APP 若也錄過，接上 S3-B 時會寫回它自己那份。</p>'],
   ['和 APP 一起用', '<p>網頁和 APP 改的是同一份 S3-B 上的鍵位。用網頁改過後，APP 會顯示「鍵位還沒寫入 S3-B」，這時在 APP 按「寫入」會用手機上那份蓋掉網頁的修改。遊戲游標的箭頭只有 APP 能顯示，網頁版沒有。</p>'],
 ]);
 
@@ -1216,8 +1558,9 @@ fetch('/api/info').then(r => r.json()).then(i => {
 }).catch(() => {});
 const saved = localStorage.getItem('shot');
 if (saved) loadShot(saved, false);
-commit(); rotation(); layout();
+commit(); rotation(); layout(); handUI();
 load(true);
+loadHand();
 poll();
 </script>
 </body>

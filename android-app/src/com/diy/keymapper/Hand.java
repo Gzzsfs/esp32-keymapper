@@ -307,7 +307,10 @@ final class Hand {
     }
 
     /** 內容改了（例如播放速度）就換編號：沒連線時改的，下次接上 S3-B 才會發現不同並補送。 */
-    void touch() { int old = id; do id = new java.util.Random().nextInt(); while (id == 0 || id == old); }
+    void touch() { int old = id; do id = new java.util.Random().nextInt(); while (id == 0 || id == old || fromWeb(id)); }
+
+    /** 網頁（touch-side/web/hand.js）錄的軌跡，編號高 16 位固定是 'WE'。 */
+    static boolean fromWeb(long id) { return (id >>> 16 & 0xFFFF) == 0x5745; }
 
     static Hand build(List<Result> results, int id) {
         Hand h = new Hand();
@@ -320,7 +323,7 @@ final class Hand {
         h.driftR = Math.min(.04f, median(dr));
         h.driftMs = dr.isEmpty() ? 0 : clamp(Math.round(median(dm)), 80, 3000);
         if (h.driftR < .002f) h.driftR = 0;             // 小於約 0.3 px：當作不動
-        h.id = id == 0 ? 1 : id;
+        h.id = id == 0 || fromWeb(id) ? 1 : id;
         return h.quantized();
     }
 

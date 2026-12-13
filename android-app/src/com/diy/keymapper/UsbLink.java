@@ -67,6 +67,7 @@ final class UsbLink {
         f.addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED);
         ctx.registerReceiver(new BroadcastReceiver() {
             @Override public void onReceive(Context x, Intent i) {
+                seen = null;
                 if (PERMISSION.equals(i.getAction())) {
                     asking = false;
                     if (i.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) connect(false);
@@ -83,15 +84,25 @@ final class UsbLink {
     boolean connected() { return session != null; }
     boolean replying() { return session != null && android.os.SystemClock.elapsedRealtime() - lastReply < 3500; }
 
+    /** 裝置清單要跨行程問系統，畫面每秒會查好幾次：記住 0.9 秒，插拔時作廢。 */
+    private volatile java.util.Collection<UsbDevice> seen;
+    private long seenAt;
+    private java.util.Collection<UsbDevice> devices() {
+        long now = android.os.SystemClock.elapsedRealtime();
+        java.util.Collection<UsbDevice> v = seen;
+        if (v == null || now - seenAt > 900) { seen = v = usb.getDeviceList().values(); seenAt = now; }
+        return v;
+    }
+
     private UsbDevice find() {
-        for (UsbDevice d : usb.getDeviceList().values()) if (d.getVendorId() == VID && d.getProductId() == PID) return d;
+        for (UsbDevice d : devices()) if (d.getVendorId() == VID && d.getProductId() == PID) return d;
         return null;
     }
 
     boolean present() { return find() != null; }
 
     private UsbDevice findIos() {
-        for (UsbDevice d : usb.getDeviceList().values()) if (d.getVendorId() == VID && d.getProductId() == PID_IOS) return d;
+        for (UsbDevice d : devices()) if (d.getVendorId() == VID && d.getProductId() == PID_IOS) return d;
         return null;
     }
 
@@ -136,6 +147,7 @@ final class UsbLink {
 
     void connect(boolean askPermission) {
         if (session != null) return;
+        if (askPermission) seen = null;              // 使用者剛打開 APP 或剛插上：要最新的
         UsbDevice d = find();
         if (d == null) {
             UsbDevice ios = findIos();
@@ -197,6 +209,9 @@ final class UsbLink {
         handPending = h != null ? h.toBytes() : new byte[]{'H', 'D', 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
         send(SET_HAND, handPending);
     }
+
+    /** S3-B 上的軌跡是在網頁錄的（或在網頁改過推出時間）。 */
+    boolean handFromWeb() { return handId > 0 && Hand.fromWeb(handId); }
 
     /** S3-B 上的手勢和這份相同。 */
     boolean handOnBoard(Hand h) { return h != null ? handId == (h.id & 0xFFFFFFFFL) : handId == 0; }
@@ -285,8 +300,8 @@ final class UsbLink {
         else if (cmd == 0x89 && d.length >= 5) {
             handId = (d[0] & 255) | (d[1] & 255) << 8 | (d[2] & 255) << 16 | (long) (d[3] & 255) << 24;
             Hand mine = Store.loadHand(ctx);
-            // 板子上不是 APP 存的那份（換了板子、重燒固件）：自動補送一次
-            if (mine != null && !handOnBoard(mine) && !handSynced) { handSynced = true; sendHand(mine); }
+            // 板子上不是 APP 存的那份（換了板子、重燒固件）：自動補送一次。網頁錄的不蓋掉，要改用 APP 的由使用者在「軌跡」頁點
+            if (mine != null && !handOnBoard(mine) && !handSynced && !handFromWeb()) { handSynced = true; sendHand(mine); }
             for (Listener l : listeners) l.onStatus();
         }
         else if (cmd == 0x88 && d.length >= 1) {

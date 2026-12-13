@@ -21,6 +21,7 @@
 #include "esp_wifi.h"
 #include "nvs.h"
 #include "applink.h"
+#include "hand.h"
 #include "profile.h"
 #include "usb.h"
 
@@ -37,6 +38,8 @@ extern const char html_start[] asm("_binary_CHY_html_start");
 extern const char html_end[] asm("_binary_CHY_html_end");
 extern const char js_start[] asm("_binary_profile_js_start");
 extern const char js_end[] asm("_binary_profile_js_end");
+extern const char hand_js_start[] asm("_binary_hand_js_start");
+extern const char hand_js_end[] asm("_binary_hand_js_end");
 
 static char ssid[16], pass[64];
 static volatile uint32_t last_use_ms;      // 最後一次有人用網頁（或連上熱點）
@@ -74,6 +77,7 @@ static esp_err_t send_text(httpd_req_t *r, const char *type, const char *start, 
 }
 
 static esp_err_t get_html(httpd_req_t *r) { used(); return send_text(r, "text/html; charset=utf-8", html_start, html_end); }
+static esp_err_t get_hand_js(httpd_req_t *r) { return send_text(r, "application/javascript; charset=utf-8", hand_js_start, hand_js_end); }
 static esp_err_t get_js(httpd_req_t *r) { return send_text(r, "application/javascript; charset=utf-8", js_start, js_end); }
 
 
@@ -131,6 +135,25 @@ static esp_err_t post_profile(httpd_req_t *r)
     return send_json(r, out);
 }
 
+// 輪盤軌跡（格式見 common/mapper/hand.h）：讀回是空的表示沒有；寫入 n = 0 表示清除，恢復內建輪盤
+static esp_err_t get_hand(httpd_req_t *r)
+{
+    static uint8_t buf[HAND_MAX_LEN];
+    uint16_t n = app_on_get_hand(buf, sizeof buf);
+    httpd_resp_set_type(r, "application/octet-stream");
+    httpd_resp_set_hdr(r, "Cache-Control", "no-store");
+    return httpd_resp_send(r, (const char *)buf, n);
+}
+
+static esp_err_t post_hand(httpd_req_t *r)
+{
+    static uint8_t buf[HAND_MAX_LEN];
+    int n = read_body(r, buf, sizeof buf);
+    char out[24];
+    snprintf(out, sizeof out, "{\"result\":%u}", n > 0 ? app_on_set_hand(EDIT_WEB, buf, n) : 0);
+    return send_json(r, out);
+}
+
 // 網頁約每 150ms 問一次：保持或結束編輯模式、取走新按下的鍵、目前的觸點（測試畫面用）
 static esp_err_t get_poll(httpd_req_t *r)
 {
@@ -168,7 +191,9 @@ static esp_err_t get_poll(httpd_req_t *r)
     }
     uint8_t c[5];
     app_cursor_state(c);
-    snprintf(out + n, sizeof out - n, "],\"c\":[%u,%.4f,%.4f]}", c[0], (c[1] | c[2] << 8) / 65535.f, (c[3] | c[4] << 8) / 65535.f);
+    uint8_t hd[5];
+    app_hand_info(hd);                                        // h：目前軌跡的編號，0 = 沒有；網頁看到變了就重讀
+    snprintf(out + n, sizeof out - n, "],\"h\":%lu,\"c\":[%u,%.4f,%.4f]}", (unsigned long)(hd[0] | hd[1] << 8 | hd[2] << 16 | (uint32_t)hd[3] << 24), c[0], (c[1] | c[2] << 8) / 65535.f, (c[3] | c[4] << 8) / 65535.f);
     return send_json(r, out);
 }
 
@@ -346,7 +371,7 @@ static bool net_init(void)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.core_id = 0;
     cfg.stack_size = 6144;
-    cfg.max_uri_handlers = 12;              // 目前用 10 個
+    cfg.max_uri_handlers = 16;              // 目前用 13 個
     cfg.max_open_sockets = 5;
     cfg.lru_purge_enable = true;
     httpd_handle_t srv;
@@ -354,6 +379,9 @@ static bool net_init(void)
     const httpd_uri_t uris[] = {
         {.uri = "/CHY.html", .method = HTTP_GET, .handler = get_html},
         {.uri = "/profile.js", .method = HTTP_GET, .handler = get_js},
+        {.uri = "/hand.js", .method = HTTP_GET, .handler = get_hand_js},
+        {.uri = "/api/hand", .method = HTTP_GET, .handler = get_hand},
+        {.uri = "/api/hand", .method = HTTP_POST, .handler = post_hand},
         {.uri = "/api/profile", .method = HTTP_GET, .handler = get_profile},
         {.uri = "/api/profile", .method = HTTP_POST, .handler = post_profile},
         {.uri = "/api/poll", .method = HTTP_GET, .handler = get_poll},

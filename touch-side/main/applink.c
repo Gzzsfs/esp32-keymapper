@@ -58,7 +58,7 @@ static void handle(uint8_t cmd, const uint8_t *d, uint16_t len)
         send_frame(0x82, buf, app_on_get_profile(buf, sizeof buf));
         break;
     case APP_SET_HAND: {
-        uint8_t ok = app_on_set_hand(d, len);
+        uint8_t ok = app_on_set_hand(EDIT_APP, d, len);
         send_frame(0x88, &ok, 1);
         break;
     }

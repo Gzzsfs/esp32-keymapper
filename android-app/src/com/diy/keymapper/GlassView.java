@@ -141,6 +141,7 @@ final class GlassView extends FrameLayout {
         float blur = CARD_BLUR;                          // 模糊的標準差（dp），和 CSS blur() 同單位
         int level = 1;                                   // 0 = 卡片裡的按鈕，1 = 卡片，2 = 浮在最上層
         boolean lens;
+        boolean keep;                                    // 放在別的玻璃裡也維持自己的層級
         /**
          * 全透明：像一片清玻璃放在底下的東西上。直接放在背景圖上時不模糊、只淡淡提亮；
          * 放在卡片裡時沿用卡片的模糊和染色（看起來就是透過它看到卡片），只多一點提亮、自己的折射和亮邊。不投影。
@@ -177,7 +178,7 @@ final class GlassView extends FrameLayout {
             if (v.getBackground() != this) { v.removeOnAttachStateChangeListener(this); return; }   // 背景已被換掉
             outer = lens ? null : inside(v);
             nested = outer != null;
-            if (nested) level = 0;
+            if (nested && !keep) level = 0;
             if (!lens && source != null && !ui.overGame) {   // 投影：用系統的高度陰影，越上層越高、陰影越大越深；透明玻璃不投影
                 v.setElevation(clear ? 0 : (ui.flat ? 8 : level == 2 ? 14 : level == 1 ? 4 : 3) * ui.dp);
                 if (Build.VERSION.SDK_INT >= 28) {           // 主題的 spotShadowAlpha 是 1，深淺由顏色的透明度決定
@@ -303,7 +304,8 @@ final class GlassView extends FrameLayout {
         }
 
         /** 染成主色的玻璃（主要按鈕）。 */
-        private boolean tinted() { return Color.alpha(tint) > 0xC0 && !(Color.red(tint) == Color.green(tint) && Color.green(tint) == Color.blue(tint)); }
+        private boolean tinted() { return Color.alpha(tint) > 0xC0 && colored(); }
+        private boolean colored() { return Color.alpha(tint) > 0x30 && !(Color.red(tint) == Color.green(tint) && Color.green(tint) == Color.blue(tint)); }
 
         /** 每一幀畫之前重錄底下的內容（捲動時位置會變）。只更新 RenderNode、不 invalidate，畫面靜止時不耗電。 */
         // 每一幀都要把底下的內容重畫進玻璃：頁面上每個玻璃控件都畫一次整頁，是捲動卡的主因。
@@ -311,12 +313,18 @@ final class GlassView extends FrameLayout {
         private final Rect seen = new Rect();
         @Override public boolean onPreDraw() { if (node != null && host.isShown() && host.getGlobalVisibleRect(seen)) record(); return true; }
 
+        private float lastX = Float.NaN, lastY, lastK;       // 上次錄製時的相對位置、縮放和底圖版本
+        private int lastV;
         private void record() {
             if (node == null || opaque || source.getWidth() == 0) return;
             host.getLocationInWindow(here);
             source.getLocationInWindow(there);
             // 自己被放大時以中心對齊，底下的內容跟著放大，像透鏡一樣
             float ox = there[0] - here[0] + host.getWidth() * (1 - host.getScaleX()) / 2, oy = there[1] - here[1] + host.getHeight() * (1 - host.getScaleY()) / 2;
+            float k = source.getScaleX();
+            int v = source instanceof HandSky ? ((HandSky) source).version : -1;
+            if (v >= 0 && node.hasDisplayList() && v == lastV && ox == lastX && oy == lastY && k == lastK) return;   // 底圖靜止、自己也沒動：沿用上次的
+            lastX = ox; lastY = oy; lastK = k; lastV = v;
             RecordingCanvas c = node.beginRecording();
             try {
                 c.translate(ox, oy);
@@ -369,7 +377,7 @@ final class GlassView extends FrameLayout {
         private void flatStatic(Canvas c, float w, float h, float r) {
             float d = ui.dp;
             paint.setStyle(Paint.Style.FILL);
-            if (tinted()) paint.setShader(new LinearGradient(0, 0, 0, h, lighten(tint, .18f), tint, Shader.TileMode.CLAMP));
+            if (colored()) paint.setShader(new LinearGradient(0, 0, 0, h, lighten(tint, .18f), tint, Shader.TileMode.CLAMP));
             else if (Color.alpha(tint) > 0x80 && !clear && !nested) { paint.setShader(null); paint.setColor(ui.dark ? 0xFF2C2C2E : 0xFFF7F7F9); }
             else paint.setShader(new LinearGradient(0, 0, 0, h, ui.dark ? 0x26FFFFFF : 0x0F000000, ui.dark ? 0x0DFFFFFF : 0x08000000, Shader.TileMode.CLAMP));
             c.drawRoundRect(0, 0, w, h, r, r, paint);

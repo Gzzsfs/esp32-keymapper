@@ -9,5 +9,6 @@ $J/javac -encoding UTF-8 -d "$O/j" android-app/src/com/diy/keymapper/Profile.jav
 $J/java -cp "$O/j" com.diy.keymapper.Dump "$O/p1" "$O/p2" "$O/p3" "$O/p4" "$O/p5" "$O/h1"
 $J/javac -encoding UTF-8 -cp .tools/android/platform/android-34/android.jar -d "$O/j" android-app/src/com/diy/keymapper/Spring.java tests/java/com/diy/keymapper/SpringCheck.java
 $J/java -cp "$O/j:.tools/android/platform/android-34/android.jar" com.diy.keymapper.SpringCheck
-cc $F tests/test_profile.c common/mapper/profile.c common/mapper/hand.c -o "$O/c" && "$O/c" "$O/p1" "$O/p2" "$O/p3" "$O/p4" "$O/p5" "$O/h1"
+node tests/web_hand.js "$O/h1" "$O/h2"
+cc $F tests/test_profile.c common/mapper/profile.c common/mapper/hand.c -o "$O/c" && "$O/c" "$O/p1" "$O/p2" "$O/p3" "$O/p4" "$O/p5" "$O/h1" "$O/h2"
 node tests/web_profile.js "$O/p1" "$O/p2" "$O/p3" "$O/p4" "$O/p5"

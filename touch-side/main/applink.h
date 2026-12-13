@@ -27,7 +27,8 @@ enum { EDIT_APP = 1, EDIT_WEB = 2 };
 uint8_t app_on_set_profile(uint8_t source, const uint8_t *data, uint16_t len);   // source = EDIT_APP 或 EDIT_WEB
 void app_profile_rev(uint8_t out[2]);                                               // [鍵位版本, 最後寫入者]
 uint16_t app_on_get_profile(uint8_t *out, uint16_t max);
-uint8_t app_on_set_hand(const uint8_t *data, uint16_t len);
+uint8_t app_on_set_hand(uint8_t source, const uint8_t *data, uint16_t len);          // source = EDIT_APP 或 EDIT_WEB
+uint16_t app_on_get_hand(uint8_t *buf, uint16_t max);                                // 給網頁讀回；0 = 沒有軌跡
 void app_hand_info(uint8_t out[5]);                                                 // [id（4 byte）, 條數]
 void app_on_edit(uint8_t source, bool on);
 void app_on_rotation(uint8_t rotation);

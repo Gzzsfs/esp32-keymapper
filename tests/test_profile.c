@@ -79,6 +79,11 @@ int main(int c, char **v)
             if (i >= 24) assert(h.s[i].side[7] > .05f && h.s[i].dist > .7f);   // 沿圓弧往外凸（45° 轉向約 0.1 弦長）
         }
         assert(!hand_parse(hb, hn - 1, &h));
+        // 網頁（touch-side/web/hand.js）分析一輪模擬採樣寫出的模型（見 web_hand.js）
+        hn = rd(v[7], hb, sizeof hb);
+        assert(hand_parse(hb, hn, &h) && h.id >> 16 == 0x5745 && h.n_push == 15 && h.n_turn == 15);
+        assert(h.push_scale > .5f && h.push_scale < 1.3f && h.turn_scale > .4f && h.turn_scale < 1.1f);
+        for (int i = 0; i < h.n; i++) assert(h.s[i].along[HAND_POINTS - 1] == 1 && h.s[i].dist > (i < 15 ? 1.05f : .6f));
     }
-    puts("APP 與 S3-B 鍵位格式一致（含輪盤手勢）");
+    puts("APP、網頁與 S3-B 格式一致（含輪盤軌跡）");
 }

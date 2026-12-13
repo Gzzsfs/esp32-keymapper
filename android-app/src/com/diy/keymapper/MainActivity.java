@@ -54,6 +54,11 @@ public class MainActivity extends Activity implements UsbLink.Listener {
     // 軌跡頁
     private View handDot;
     private TextView handState, handHint;
+    private FrameLayout handCard, grow;                  // handCard：深色圖框；grow：它長大鋪滿畫面的轉場
+    private final android.graphics.RectF growFrom = new android.graphics.RectF();
+    private float growK;
+    private Spring growing;
+    private boolean grown;                               // 已經鋪滿並打開採樣頁，回來時要縮回去
     private Hand hand;
     // 燒錄頁
     private Flash flash;
@@ -156,9 +161,10 @@ public class MainActivity extends Activity implements UsbLink.Listener {
     }
 
     @Override protected void onSaveInstanceState(Bundle b) { super.onSaveInstanceState(b); b.putInt("tab", tab); }
-    @Override protected void onResume() { super.onResume(); build(); usb.add(this); flash.add(flashListener); usb.connect(true); h.post(tick); }
-    @Override protected void onPause() { h.removeCallbacksAndMessages(null); usb.remove(this); flash.remove(flashListener); waiting = false; super.onPause(); }
+    @Override protected void onResume() { super.onResume(); build(); if (grow != null) shrinkSoon(); usb.add(this); flash.add(flashListener); usb.connect(true); h.post(tick); }
+    @Override protected void onPause() { if (!grown) dropGrow(); h.removeCallbacksAndMessages(null); usb.remove(this); flash.remove(flashListener); waiting = false; super.onPause(); }
     @Override public void onBackPressed() {
+        if (grow != null) return;                        // 轉場中
         if (sheet != null) closeSheet(0);
         else if (cover != null) closeSwitcher();
         else if (tab != 0) show(0);
@@ -812,21 +818,52 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         });
         l.addView(hero, Ui.lp(-1, -2, 0));
 
+        // 深色圖框：速度曲線，試播時換成輪盤。底圖和採樣頁相同，控件浮在圖上，和底欄同一種玻璃（折射底圖的同心圓）
+        int high = land ? 270 : 360, foot = 44;           // foot：圖往上讓給控件的一半高度
         FrameLayout card = new FrameLayout(this);
-        card.setBackground(ui.round(ui.card, 26));
-        card.addView(new HandPreview(ui, hand), new FrameLayout.LayoutParams(-1, ui.px(land ? 200 : 260)));
+        card.setBackground(ui.round(0xFF050810, 26));
+        card.setClipToOutline(true);
+        HandPreview pv = new HandPreview(ui, hand, .30f, foot);
+        pv.setVisibility(View.GONE);
+        HandSky sky = new HandSky(ui).center(.5f, .5f - foot / (float) high, ui.px(high - 2 * foot) * .30f);
+        // 圖框是深色的：裡面的字和玻璃一律用深色模式的（淺色模式底欄的玻璃帶白霧，放在深色圖上會變成一塊灰）
+        Ui glass = new Ui(this, true, true);
+        glass.wall = sky;
+        LinearLayout chart = HandCurve.titled(glass, hand);
+        chart.setPadding(ui.px(20), ui.px(18), ui.px(20), ui.px(2 * foot));
+        handCard = card;
+        card.addView(sky, new FrameLayout.LayoutParams(-1, ui.px(high)));
+        card.addView(pv, new FrameLayout.LayoutParams(-1, ui.px(high)));
+        card.addView(chart, new FrameLayout.LayoutParams(-1, ui.px(high)));
+        LinearLayout over = ui.line();
+        over.setPadding(ui.px(16), ui.px(10), ui.px(16), ui.px(16));
+        over.setClipToPadding(false);
+        over.setClipChildren(false);
+        SlideToConfirm slide = new SlideToConfirm(glass, hand == null ? "滑動開始採樣" : "滑動重新採樣", "", "", false, v -> root.post(this::growOut), () -> { });
+        int mx = ui.px(16), my = ui.px(14);
+        LinearLayout.LayoutParams sp = Ui.lp(0, -2, 1);
+        sp.setMargins(-mx, -my, -mx, -my);                // 抵掉滑條四周的留白
         if (hand != null) {
-            card.setBackground(ui.ripple(ui.card, 26));
-            card.setOnClickListener(v -> openHand(false));
+            Button[] play = new Button[1];
+            play[0] = glass.pane("試播", false, () -> {
+                boolean on = !pv.playing();
+                pv.demo(on);
+                play[0].setText(on ? "停止" : "試播");
+                View show = on ? pv : chart, hide = on ? chart : pv;
+                show.setVisibility(View.VISIBLE);
+                if (show.getAlpha() == 1) show.setAlpha(0);
+                show.animate().alpha(1).setDuration(220).withEndAction(null);
+                hide.animate().alpha(0).setDuration(160).withEndAction(() -> hide.setVisibility(View.GONE));
+            });
+            over.addView(play[0], Ui.lp(ui.px(92), ui.px(56), 0));
+            sp.leftMargin += ui.px(10);
         }
+        over.addView(slide.onGlass(sky), sp);
+        card.addView(over, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         LinearLayout.LayoutParams cp = Ui.lp(-1, -2, 0);
         cp.topMargin = ui.px(14);
         l.addView(card, cp);
 
-        Button start = ui.button(hand == null ? "開始採樣" : "重新採樣", true, () -> openHand(true));
-        LinearLayout.LayoutParams sp = Ui.lp(-1, ui.px(52), 0);
-        sp.topMargin = ui.px(14);
-        l.addView(start, sp);
         ui.footer(l, "錄 " + Hand.TOTAL + " 次你推輪盤的軌跡（" + Hand.N_PUSH + " 次推出、" + Hand.TURNS.length
                 + " 次轉向，約 2 分鐘），S3-B 推輪盤時就照你的速度、弧度走。所有遊戲共用，輪盤照目前選的遊戲畫出。");
         if (hand != null) {
@@ -845,7 +882,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
             handRow(g, R.drawable.ic_flip, GREEN, "轉向", mine, Hand.TURN);
             LinearLayout reach = ui.row(g, R.drawable.ic_swipe, INDIGO, "推出距離");
             reach.addView(ui.text(String.format("%.2f 倍半徑", mine.range(Hand.PUSH, s -> s.dist)[0]), 15, ui.sub, false));
-            ui.link(g, R.drawable.ic_wave, PURPLE, "分析與試播", null, () -> openHand(false));
+            ui.link(g, R.drawable.ic_wave, PURPLE, "軌跡與分析", null, () -> openHand(false));
 
             g = ui.group(l, null);
             ((LinearLayout.LayoutParams) g.getLayoutParams()).topMargin = ui.px(22);
@@ -856,6 +893,82 @@ public class MainActivity extends Activity implements UsbLink.Listener {
 
     private void handRow(LinearLayout to, int icon, int color, String name, Hand m, int type) {
         ui.row(to, icon, color, name).addView(ui.text(m.count(type) + " 次・平均 " + Math.round(m.range(type, s -> s.ms)[0]) + " ms", 15, ui.sub, false));
+    }
+
+    // ------------------------------------------------------------ 轉場：深色圖框從原位延伸鋪滿整個畫面，再打開採樣頁；回來時縮回去
+
+    private void growOut() {
+        if (grow != null || handCard == null || isFinishing()) return;
+        int[] a = new int[2], b = new int[2];
+        handCard.getLocationInWindow(a);
+        root.getLocationInWindow(b);
+        float W = root.getWidth(), H = root.getHeight(), w = handCard.getWidth(), hh = handCard.getHeight();
+        growFrom.set(a[0] - b[0], a[1] - b[1], a[0] - b[0] + w, a[1] - b[1] + hh);
+        FrameLayout f = new FrameLayout(this);
+        f.setClickable(true);                             // 轉場中不收觸控
+        f.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override public void getOutline(View v, android.graphics.Outline o) {
+                float k = growK;
+                o.setRoundRect(Math.round(growFrom.left * (1 - k)), Math.round(growFrom.top * (1 - k)),
+                        Math.round(growFrom.right + (v.getWidth() - growFrom.right) * k), Math.round(growFrom.bottom + (v.getHeight() - growFrom.bottom) * k), ui.px(26) * (1 - k));
+            }
+        });
+        f.setClipToOutline(true);
+        // 同一個圓心、整個畫面大的底圖：框長大時同心圓一路往外延伸，不是把圖放大
+        HandSky sky = new HandSky(ui).center(growFrom.centerX() / W, (growFrom.centerY() - ui.px(44)) / H, (hh - ui.px(88)) * .30f);
+        f.addView(sky, new FrameLayout.LayoutParams(-1, -1));
+        grow = f;
+        grown = false;
+        growing = new Spring(.52f, 1, .004f, this::growTo);
+        growing.value = 0;
+        growTo(0);
+        root.addView(f, new FrameLayout.LayoutParams(-1, -1));
+        // 手機轉成橫的時候用淡入淡出，兩邊都是同一張深色底圖，接得起來
+        android.view.WindowManager.LayoutParams lp = getWindow().getAttributes();
+        lp.rotationAnimation = android.view.WindowManager.LayoutParams.ROTATION_ANIMATION_CROSSFADE;
+        getWindow().setAttributes(lp);
+        growing.then(() -> {
+            grown = true;
+            startActivity(new android.content.Intent(this, HandActivity.class).putExtra("record", true).putExtra("grow", true));
+            overridePendingTransition(0, 0);
+        }).to(1);
+    }
+
+    private void growTo(float k) {
+        if (grow == null) return;
+        growK = Math.max(0, Math.min(1, k));
+        grow.setAlpha(Math.min(1, growK * 8));            // 一開始蓋在圖框上，很快淡入蓋掉曲線和滑條
+        grow.invalidateOutline();
+    }
+
+    /** 分頁剛重建，等第一次排版完才知道圖框在哪裡。 */
+    private void shrinkSoon() {
+        root.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                root.getViewTreeObserver().removeOnPreDrawListener(this);
+                root.post(MainActivity.this::shrink);
+                return true;
+            }
+        });
+        root.invalidate();
+    }
+
+    private void shrink() {
+        if (grow == null) return;
+        if (tab != T_HAND || handCard == null || handCard.getWidth() == 0) { dropGrow(); return; }
+        int[] a = new int[2], b = new int[2];
+        handCard.getLocationInWindow(a);
+        root.getLocationInWindow(b);
+        growFrom.set(a[0] - b[0], a[1] - b[1], a[0] - b[0] + handCard.getWidth(), a[1] - b[1] + handCard.getHeight());
+        growing.then(this::dropGrow).to(0);
+    }
+
+    private void dropGrow() {
+        if (grow == null) return;
+        growing.then(null).stop();
+        root.removeView(grow);
+        grow = null;
+        grown = false;
     }
 
     private void openHand(boolean record) { startActivity(new android.content.Intent(this, HandActivity.class).putExtra("record", record)); }
@@ -876,6 +989,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         String s, t;
         int col = ui.sub;
         if (link && !usb.handSupported()) { s = "S3-B 要更新"; t = "這版固件還不能用軌跡，點這裡到「燒錄」更新。"; col = ui.warn; }
+        else if (link && usb.handFromWeb()) { s = "使用網頁錄的軌跡"; t = hand == null ? "S3-B 正在照網頁錄的軌跡推輪盤。" : "S3-B 正在照網頁錄的軌跡推輪盤。點這裡改用 APP 這份。"; col = ui.good; }
         else if (hand == null) { s = "還沒採樣"; t = "目前用內建的輪盤動作。"; }
         else if (!link) { s = "已採樣"; t = "接上 S3-B 就會自動寫入。"; }
         else if (usb.handOnBoard(hand)) { s = "使用中"; t = "S3-B 正在照你的軌跡推輪盤。"; col = ui.good; }
