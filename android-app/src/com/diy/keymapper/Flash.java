@@ -104,12 +104,13 @@ final class Flash {
 
     // ------------------------------------------------------------ 手機上接著什麼
 
-    static final int NONE = 0, BOARD_B = 1, BOARD_B_IOS = 2, ROM = 3, SERIAL = 4;
+    static final int NONE = 0, BOARD_B = 1, BOARD_B_IOS = 2, ROM = 3, SERIAL = 4, BOARD_P4 = 5;
 
     /** 目前接著的裝置（燒錄頁的狀態卡片用）。 */
     int attached() {
         int best = NONE;
         for (UsbDevice d : usb.getDeviceList().values()) {
+            if (UsbLink.isP4(d)) return BOARD_P4;
             if (UsbSerial.isEspRom(d)) return ROM;
             if (d.getVendorId() == UsbLink.VID && d.getProductId() == UsbLink.PID) best = BOARD_B;
             else if (d.getVendorId() == UsbLink.VID && d.getProductId() == UsbLink.PID_IOS && best != BOARD_B) best = BOARD_B_IOS;
@@ -123,7 +124,7 @@ final class Flash {
             boolean rom = UsbSerial.isEspRom(d);
             if (kind == ROM && rom) return d;
             if (kind == SERIAL && !rom && d.getVendorId() != UsbLink.VID && UsbSerial.isSerial(d)) return d;
-            if (kind == BOARD_B && d.getVendorId() == UsbLink.VID && (d.getProductId() == UsbLink.PID || d.getProductId() == UsbLink.PID_IOS)) return d;
+            if (kind == BOARD_B && !UsbLink.isP4(d) && d.getVendorId() == UsbLink.VID && (d.getProductId() == UsbLink.PID || d.getProductId() == UsbLink.PID_IOS)) return d;
         }
         return null;
     }
@@ -181,6 +182,7 @@ final class Flash {
                 throw new IOException("這個固件不是給 ESP32-S3 的");
 
             set(S_CONNECT, 0, "正在連接板子", "");
+            if (attached() == BOARD_P4) throw new IOException("接著的是 P4，這個固件是給 S3 的。P4 要接電腦燒錄，板子沒有被改動");
             UsbDevice dev = find(ROM);
             boolean viaRequest = false;
             if (dev == null && targetB && find(BOARD_B) != null) {
@@ -218,7 +220,7 @@ final class Flash {
                     : "板子沒有進入下載模式。按住板子的 BOOT 鍵，再按一下 RST（或 EN），放開 BOOT 後再試一次");
             progress(.7f, "已連上");
             int chip = rom.chipId();
-            if (chip >= 0 && chip != EspRom.CHIP_S3) throw new IOException("這塊板子不是 ESP32-S3");
+            if (chip >= 0 && chip != EspRom.CHIP_S3) throw new IOException(chip == EspRom.CHIP_P4 ? "這塊是 P4，不能燒 S3 的固件。P4 要接電腦燒錄，板子沒有被改動" : "這塊板子不是 ESP32-S3");
             String mac = rom.mac();
             boolean isB = viaRequest || knownB(mac);
             if (viaRequest) rememberB(ctx, mac);

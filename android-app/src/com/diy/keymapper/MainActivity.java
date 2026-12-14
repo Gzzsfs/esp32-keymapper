@@ -64,6 +64,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
     private Flash flash;
     private final Flash.Listener flashListener = this::updateFlash;
     private View flashDot, flashCard;
+    private LinearLayout flashBoards;                    // 固件那組：第一列選 S3-B／S3-A，第二列是 P4（接著 P4 時只顯示這列）
     private TextView flashState, flashHint, flashVersion, flashFoot, flashTitle, flashPct, flashDetail;
     private FlashViews.Steps flashSteps;
     private FlashViews.Bar flashBar;
@@ -755,7 +756,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         for (java.util.Map.Entry<Integer, String> e : Keys.ALL.entrySet())
             if (toggleAllowed(e.getKey())) { codes.add(e.getKey()); names.add(e.getValue()); }
         boolean live = usb.connected();
-        AlertDialog d = new AlertDialog.Builder(this).setTitle(live ? "按一下鍵盤上要用的鍵，或從清單選" : "從清單選（接上 S3-B 後也可以直接按鍵盤）")
+        AlertDialog d = new AlertDialog.Builder(this).setTitle(live ? "按一下鍵盤上要用的鍵，或從清單選" : "從清單選（接上板子後也可以直接按鍵盤）")
                 .setNegativeButton("取消", null)
                 .setSingleChoiceItems(names.toArray(new String[0]), codes.indexOf(store.toggleCode), (x, k) -> { x.dismiss(); setToggle(codes.get(k)); })
                 .create();
@@ -865,7 +866,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         l.addView(card, cp);
 
         ui.footer(l, "錄 " + Hand.TOTAL + " 次你推輪盤的軌跡（" + Hand.N_PUSH + " 次推出、" + Hand.TURNS.length
-                + " 次轉向，約 2 分鐘），S3-B 推輪盤時就照你的速度、弧度走。所有遊戲共用，輪盤照目前選的遊戲畫出。");
+                + " 次轉向，約 2 分鐘），板子推輪盤時就照你的速度、弧度走。所有遊戲共用，輪盤照目前選的遊戲畫出。");
         if (hand != null) {
             Hand mine = hand;
             Ui.Group g = ui.group(l, "播放");
@@ -988,20 +989,20 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         boolean link = usb.replying() && usb.proto >= 0;
         String s, t;
         int col = ui.sub;
-        if (link && !usb.handSupported()) { s = "S3-B 要更新"; t = "這版固件還不能用軌跡，點這裡到「燒錄」更新。"; col = ui.warn; }
-        else if (link && usb.handFromWeb()) { s = "使用網頁錄的軌跡"; t = hand == null ? "S3-B 正在照網頁錄的軌跡推輪盤。" : "S3-B 正在照網頁錄的軌跡推輪盤。點這裡改用 APP 這份。"; col = ui.good; }
+        if (link && !usb.handSupported()) { s = usb.name() + " 要更新"; t = "這版固件還不能用軌跡，點這裡到「燒錄」更新。"; col = ui.warn; }
+        else if (link && usb.handFromWeb()) { s = "使用網頁錄的軌跡"; t = hand == null ? usb.name() + " 正在照網頁錄的軌跡推輪盤。" : usb.name() + " 正在照網頁錄的軌跡推輪盤。點這裡改用 APP 這份。"; col = ui.good; }
         else if (hand == null) { s = "還沒採樣"; t = "目前用內建的輪盤動作。"; }
-        else if (!link) { s = "已採樣"; t = "接上 S3-B 就會自動寫入。"; }
-        else if (usb.handOnBoard(hand)) { s = "使用中"; t = "S3-B 正在照你的軌跡推輪盤。"; col = ui.good; }
-        else { s = "還沒寫入 S3-B"; t = "點這裡寫入。"; col = ui.warn; }
+        else if (!link) { s = "已採樣"; t = "接上板子就會自動寫入。"; }
+        else if (usb.handOnBoard(hand)) { s = "使用中"; t = usb.name() + " 正在照你的軌跡推輪盤。"; col = ui.good; }
+        else { s = "還沒寫入 " + usb.name(); t = "點這裡寫入。"; col = ui.warn; }
         if (!s.contentEquals(handState.getText())) handState.setText(s);
         if (!t.contentEquals(handHint.getText())) handHint.setText(t);
         ((android.graphics.drawable.GradientDrawable) handDot.getBackground()).setColor(col);
     }
 
     @Override public void onHandResult(int r) {
-        if (r == 0) toast("S3-B 拒收了這份軌跡");
-        else if (r == 2) toast("已套用，但 S3-B 存檔失敗，重新開機後會消失");
+        if (r == 0) toast(usb.name() + " 拒收了這份軌跡");
+        else if (r == 2) toast("已套用，但 " + usb.name() + " 存檔失敗，重新開機後會消失");
         updateHand();
     }
 
@@ -1037,6 +1038,8 @@ public class MainActivity extends Activity implements UsbLink.Listener {
             if (flash.state != Flash.IDLE) flash.reset();
             updateFlash();
         });
+        ui.row(g, R.drawable.ic_chip, BLUE, "板子").addView(ui.text("P4", 15, ui.sub, false));
+        flashBoards = g;
         LinearLayout ver = ui.row(g, R.drawable.ic_cloud, GREEN, "版本");
         flashVersion = ui.text("", 15, ui.sub, false);
         ver.addView(flashVersion);
@@ -1100,6 +1103,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         help(help, R.drawable.ic_book, PINK, "開始使用", "1. 上面選要燒的板子（S3-B 或 S3-A），方式保持「自動」。\n2. 接線：S3-B 照常接手機平常用的 USB 口；S3-A 接 COM 口。\n3. 狀態卡片顯示「已接上」後，滑動開始燒錄。第一次會跳出 USB 權限視窗，按「允許」。\n4. 等六個步驟都打勾（約半分鐘到一分半），板子會自己重新開機。燒錄時不要拔線、不要關掉 APP。\n\n燒完點滑塊右邊的勾收起進度。");
         help(help, R.drawable.ic_chip, BLUE, "S3-B 怎麼燒", "手機接 S3-B 平常接手機的那個 USB 口就好，APP 會讓 S3-B 自己進入下載模式，不用按按鍵。\n\n板子上的韌體是 2026-12-09 以前的版本時還不支援這樣做：這一次改接 S3-B 的 COM 口燒，之後就能直接用 USB 口。");
         help(help, R.drawable.ic_keyboard, ORANGE, "S3-A 怎麼燒", "手機接 S3-A 的 COM 口。不要接 S3-A 的 USB 口：那個口的焊盤短接過，會對外輸出 5V，接手機可能倒灌。\n\nAPP 會用 COM 口的自動下載電路讓板子進入下載模式；燒 A 時鍵盤滑鼠可以先拔掉。");
+        help(help, R.drawable.ic_chip, PINK, "P4 怎麼燒", "P4 單板還不能用手機燒。把 P4 的 FUSB 接到電腦，按住 BOOT 再按一下 RESET 進下載模式，用電腦燒錄。\n\n接著 P4 時這一頁只顯示 P4，不會把 S3 的固件寫進去。");
         help(help, R.drawable.ic_flip, INDIGO, "第一次燒錄還是更新", "選「自動」時，APP 連上板子後先比對板上的分區表和程式名稱：和要燒的固件是同一套，就只寫有變動的部分（通常只有程式），鍵位、Wi-Fi 密碼、iPhone 模式都留著；板上沒有韌體或是別的韌體，就整片寫入。板上已經是同一個版本時什麼都不寫，直接重開。");
         help(help, R.drawable.ic_cloud, GREEN, "固件從哪裡來", "和網頁燒錄器（chenhaoyue.top/flasher）用同一份固件，下載後會核對 SHA-256，對不上就不燒。下載過的固件留在手機上，下次不用再下載。");
         help(help, R.drawable.ic_eye, GRAY, "燒不進去時", "換一條能傳資料的線（有些線只能充電），確認手機支援 OTG。COM 口燒不進去時按住板子的 BOOT 鍵、按一下 RST，放開 BOOT 再試。燒到一半斷掉板子不會壞，重新燒一次就好。");
@@ -1107,6 +1111,11 @@ public class MainActivity extends Activity implements UsbLink.Listener {
     }
 
     private void startFlash(SlideToConfirm s) {
+        if (flash.attached() == Flash.BOARD_P4) {
+            toast("P4 要接電腦燒錄，手機燒不了");
+            h.postDelayed(s::unlock, 500);
+            return;
+        }
         Firmware fw = flash.firmware(flash.targetB);
         if (fw == null) {
             toast(flash.loading() ? "正在讀取伺服器上的固件，稍等一下" : "讀不到伺服器上的固件，請檢查網路");
@@ -1133,9 +1142,16 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         Flash f = flash;
         boolean b = f.targetB, running = f.state == Flash.RUNNING;
         int a = f.attached();
+        boolean p4 = a == Flash.BOARD_P4 && !running;
+        for (int i = 0; i < flashBoards.getChildCount(); i++) {       // 接著 P4：選板子、方式那幾列用不到，換成一列 P4
+            int vis = i == 2 || (i == 1) == p4 ? View.VISIBLE : View.GONE;
+            View row = flashBoards.getChildAt(i);
+            if (row.getVisibility() != vis) row.setVisibility(vis);
+        }
         String st, hint;
         int dot;
-        if (running) { st = "燒錄中"; hint = "請不要拔線，也不要關掉 APP"; dot = ui.accent; }
+        if (p4) { st = "已接上 P4"; hint = "P4 單板 · 更新固件要接電腦"; dot = ui.warn; }
+        else if (running) { st = "燒錄中"; hint = "請不要拔線，也不要關掉 APP"; dot = ui.accent; }
         else if (a == Flash.ROM) { st = "板子在下載模式"; hint = "可以直接燒錄"; dot = ui.good; }
         else if (a == Flash.BOARD_B || a == Flash.BOARD_B_IOS) {
             st = "已接上 S3-B";
@@ -1148,12 +1164,12 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         ((android.graphics.drawable.GradientDrawable) flashDot.getBackground()).setColor(dot);
 
         Firmware fw = f.firmware(b);
-        flashVersion.setText(fw != null ? fw.version : f.loading() ? "讀取中…" : f.listError != null ? "讀不到，點一下重試" : "伺服器上沒有");
-        flashVersion.setTextColor(fw == null && !f.loading() && f.listError != null ? ui.warn : ui.sub);
+        flashVersion.setText(p4 ? "接電腦更新" : fw != null ? fw.version : f.loading() ? "讀取中…" : f.listError != null ? "讀不到，點一下重試" : "伺服器上沒有");
+        flashVersion.setTextColor(!p4 && fw == null && !f.loading() && f.listError != null ? ui.warn : ui.sub);
         String[] how = {"自動：連上後先檢查板子。已經有這套韌體就只更新程式、保留鍵位；空板或原本是別的韌體就全量寫入。",
                 "更新：只寫有變動的部分，鍵位和設定保留。板上不是這套韌體時會改成全量。",
                 "全量：整片重寫，等於網頁燒錄器的完整燒錄，鍵位和設定會清空。"};
-        flashFoot.setText((b ? "S3-B 觸控輸出端，Android／iPhone 通用，單板、雙板都用這一個。"
+        flashFoot.setText(p4 ? "P4 一塊板取代 S3-A 和 S3-B。固件要用電腦燒：FUSB 接電腦，按住 BOOT 再按一下 RESET。這一頁的固件是給 S3-A、S3-B 的。" : (b ? "S3-B 觸控輸出端，Android／iPhone 通用，單板、雙板都用這一個。"
                 : "S3-A 鍵鼠輸入端（雙板方案），手機要接 S3-A 的 COM 口。") + "\n" + how[Math.max(0, Math.min(2, flash.mode))]);
 
         boolean show = f.state != Flash.IDLE;
@@ -1224,7 +1240,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
 
     private void showScreen() {
         StringBuilder s = new StringBuilder(Build.MANUFACTURER + " " + Build.MODEL + "，Android " + Build.VERSION.RELEASE + "\nAPP " + versionName()
-                + "，S3-B " + (usb.replying() ? "協議 " + usb.proto : "沒有連線") + "，懸浮球" + (OverlayService.running ? "開著" : "沒開") + "\n");
+                + "，" + usb.name() + " " + (usb.replying() ? "協議 " + usb.proto : "沒有連線") + "，懸浮球" + (OverlayService.running ? "開著" : "沒開") + "\n");
         for (android.view.Display d : ((android.hardware.display.DisplayManager) getSystemService(DISPLAY_SERVICE)).getDisplays()) {
             android.view.Display.Mode m = d.getMode();
             s.append("螢幕 ").append(d.getDisplayId()).append("：").append(m.getPhysicalWidth()).append("×").append(m.getPhysicalHeight())
@@ -1403,16 +1419,16 @@ public class MainActivity extends Activity implements UsbLink.Listener {
     }
 
     private void send() {
-        if (!usb.connected()) { usb.connect(true); toast("S3-B 還沒連接"); return; }
+        if (!usb.connected()) { usb.connect(true); toast("板子還沒連接"); return; }
         waiting = true;
         usb.sendProfile(store.current());
-        h.postDelayed(() -> { if (waiting) { waiting = false; toast("S3-B 沒有回應，請再試一次"); } }, 2000);
+        h.postDelayed(() -> { if (waiting) { waiting = false; toast(usb.name() + " 沒有回應，請再試一次"); } }, 2000);
     }
 
     /** 網頁改過 S3-B 的鍵位時，把板子上的那份拿回目前的遊戲。名稱和按鍵大小留著手機的。 */
     private void readBack() {
         byte[] b = usb.board();
-        if (b == null || !store.current().adopt(b)) { toast("讀不懂 S3-B 上的鍵位"); return; }
+        if (b == null || !store.current().adopt(b)) { toast("讀不懂 " + usb.name() + " 上的鍵位"); return; }
         store.save();
         build();
         toast("已讀回網頁改過的鍵位");
@@ -1421,12 +1437,12 @@ public class MainActivity extends Activity implements UsbLink.Listener {
     @Override public void onProfileResult(int r) {
         if (!waiting) return;
         waiting = false;
-        if (r != 1) toast(r == 2 ? "已套用，但 S3-B 存檔失敗，斷電後會丟失" : rejected());
+        if (r != 1) toast(r == 2 ? "已套用，但 " + usb.name() + " 存檔失敗，斷電後會丟失" : rejected());
     }
 
     /** S3-B 拒絕鍵位：有背包鍵時多半是固件太舊 */
     private String rejected() {
-        return store.current().hasBag() ? "S3-B 固件太舊，不認得背包鍵：請到「燒錄」更新 B 的固件" : "S3-B 拒絕了這份鍵位";
+        return store.current().hasBag() ? usb.name() + " 固件太舊，不認得背包鍵：請到「燒錄」更新 B 的固件" : usb.name() + " 拒絕了這份鍵位";
     }
 
     @Override public void onStatus() {
@@ -1445,7 +1461,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         if (stateDetail.getVisibility() != vis) stateDetail.setVisibility(vis);
         int links = usb.links();
         ((android.graphics.drawable.GradientDrawable) statusDot.getBackground()).setColor(links >= 3 ? ui.good : links > 0 ? ui.warn : ui.sub);
-        chain.set(usb.links(), "連線狀況：" + s);
+        chain.set(links, usb.p4(), "連線狀況：" + s);
         boolean same = usb.onBoard(store.current());
         boolean want = usb.boardKnown() && !same || usb.connected() && !usb.boardKnown();
         if (want != syncOn) {                            // 玻璃膠囊從下方浮現，消失時縮回去
@@ -1454,7 +1470,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
             else syncShow.then(() -> sync.setVisibility(View.GONE)).to(0);
         }
         boolean web = usb.webChanged(store.current());
-        String st = web ? "網頁改過 S3-B 的鍵位" : usb.boardKnown() ? "鍵位還沒寫入 S3-B" : "正在讀取 S3-B";
+        String st = web ? "網頁改過 " + usb.name() + " 的鍵位" : usb.boardKnown() ? "鍵位還沒寫入 " + usb.name() : "正在讀取 " + usb.name();
         if (!st.contentEquals(syncText.getText())) syncText.setText(st);
         int rv = web ? View.VISIBLE : View.GONE;
         if (read.getVisibility() != rv) read.setVisibility(rv);

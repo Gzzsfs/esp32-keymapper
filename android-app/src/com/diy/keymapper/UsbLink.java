@@ -102,6 +102,12 @@ final class UsbLink {
 
     boolean present() { return find() != null; }
 
+    /** P4 單板（一塊取代 S3-A＋S3-B）：VID／PID 和 S3-B 相同，靠產品名稱「Input Bridge P4」分辨，不用權限就讀得到。 */
+    static boolean isP4(UsbDevice d) { return d != null && d.getVendorId() == VID && d.getProductName() != null && d.getProductName().endsWith(" P4"); }
+    boolean p4() { UsbDevice d = find(); return isP4(d != null ? d : findIos()); }
+    /** 畫面上怎麼稱呼接著手機的那塊板；沒接板子時當 S3-B。 */
+    String name() { return p4() ? "P4" : "S3-B"; }
+
     private UsbDevice findIos() {
         for (UsbDevice d : devices()) if (d.getVendorId() == VID && d.getProductId() == PID_IOS) return d;
         return null;
@@ -122,8 +128,9 @@ final class UsbLink {
         int r = c.controlTransfer(UsbConstants.USB_DIR_OUT | UsbConstants.USB_TYPE_VENDOR, REQ_SET_MODE, 0, 0, null, 0, 1000);
         c.close();
         switchFailed = r < 0;
-        String msg = r >= 0 ? "S3-B 原本是 iPhone 模式，已自動切回 Android 模式，板子重新開機中…"
-                            : "S3-B 是 iPhone 模式，但韌體太舊不能自動切換：請在板子的網頁「手機系統」選 Android，或更新 S3-B 韌體";
+        String n = isP4(d) ? "P4" : "S3-B";
+        String msg = r >= 0 ? n + " 原本是 iPhone 模式，已自動切回 Android 模式，板子重新開機中…"
+                            : n + " 是 iPhone 模式，但韌體太舊不能自動切換：請在板子的網頁「手機系統」選 Android，或更新韌體";
         main.post(() -> android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_LONG).show());
     }
 
@@ -171,7 +178,7 @@ final class UsbLink {
         if (s.conn == null || s.in == null || s.out == null) return;
         if (!s.conn.claimInterface(s.itf, true)) { s.conn.close(); return; }
         session = s;
-        try { Flash.rememberB(ctx, d.getSerialNumber()); } catch (SecurityException ignored) { }   // 燒錄時認得出這塊是 S3-B
+        if (!isP4(d)) try { Flash.rememberB(ctx, d.getSerialNumber()); } catch (SecurityException ignored) { }   // 燒錄時認得出這塊是 S3-B
         new Thread(() -> readLoop(s), "usb-read").start();
         send(PING);
         send(GET_PROFILE);
@@ -325,14 +332,15 @@ final class UsbLink {
         else if (cmd == 0x90 && d.length >= 2) for (Listener l : listeners) l.onKey(d[0] & 0xFF, d[1] != 0);
     }
 
-    /** 訊號鏈從手機端數起通了幾段：1 = S3-B，2 = S3-A，3 = 鍵盤或鼠標。 */
-    int links() { return !replying() ? 0 : (flags & 1) == 0 ? 1 : (flags & 6) == 0 ? 2 : 3; }
+    /** 訊號鏈從手機端數起通了幾段：1 = S3-B，2 = S3-A，3 = 鍵盤或鼠標。P4 沒有 S3-A 那段，只有 0、1、3。 */
+    int links() { return !replying() ? 0 : (flags & 1) != 0 && (flags & 6) != 0 ? 3 : (flags & 1) == 0 || p4() ? 1 : 2; }
 
     /** 現在的狀況，以及斷線時該做什麼。 */
     String describe() {
-        if (!present()) return "找不到 S3-B。檢查 USB 線，並打開手機的 OTG。";
-        if (!connected()) return "找到 S3-B，等待 USB 授權。請在彈出的視窗按允許。";
-        if (!replying()) return "S3-B 沒有回應。重新插拔 USB 線。";
+        if (!present()) return "找不到板子。檢查 USB 線，並打開手機的 OTG。";
+        if (!connected()) return "找到 " + name() + "，等待 USB 授權。請在彈出的視窗按允許。";
+        if (!replying()) return name() + " 沒有回應。重新插拔 USB 線。";
+        if (links() < 3 && p4()) return "P4 正常，沒偵測到鍵盤和鼠標。檢查 HUSB 上的擴展塢：充電器和鍵鼠有沒有插好。";
         if ((flags & 1) == 0) return "S3-B 正常，收不到 S3-A。檢查 S3-A 的供電和兩板連線。";
         if ((flags & 6) == 0) return "兩塊板正常，沒偵測到鍵盤和鼠標。檢查 S3-A 的 USB 口。";
         String mode = (flags & 8) != 0 ? "編輯中" : (flags & 16) != 0 ? "遊戲模式" : "普通鼠標模式";

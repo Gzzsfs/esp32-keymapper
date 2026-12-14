@@ -181,6 +181,28 @@ UI 參數調節網頁：`android-app/design/glass-tuner.html`，用瀏覽器打�
 - 開啟時在偏好設定 `boot` 記下 `starting`，畫面跑滿 3 秒才清掉（用獨立的 Handler，`onPause` 清不到）。主執行緒或繪圖卡住時清不掉，下次開啟自動打開「簡化畫面」（`Ui.safe`：玻璃不用 RenderEffect、著色器，手風琴和懸浮窗不模糊、不用水滴），並跳出說明。設定 → 外觀可以關掉。
 - 未處理的例外存進 `boot/crash`（含 APP 與 Android 版本、機型），下次開啟顯示，可按「複製」。
 
+## P4 單板（2026-12-13，feature/p4 分支；APP 2.8.0）
+一塊 ESP32-P4（WT9932P4-TINY，晶片 v3.2）取代 S3-A 和 S3-B。程式在 `p4-single/`，映射、手機 USB、APP 通訊沿用 `touch-side/main`，讀鍵鼠沿用 `input-side/components/kminput`。
+
+- 接線：鍵鼠和充電器 → 帶充電口的擴展塢 → HUSB；手機 → FUSB。HUSB 不對外供電，擴展塢一定要接充電器。
+- 編譯要 ESP-IDF 5.5.6：`cd p4-single && idf.py build`。`idf.py -B build-test -DKM_NO_PHONE=1 build` 是不接手機、從 FUSB 看日誌的測試版。
+- 燒錄：FUSB 接電腦，按住 BOOT 再按一下 RESET 進下載模式；還不能用手機 APP 燒。
+- 板載 RGB 燈：紫 = 手機沒接上，紅 = HUSB 沒有設備，黃 = 還沒認到鍵鼠，藍 = 只認到其中一個，綠 = 正常，白 = 正在按鍵或移動滑鼠。
+- APP 靠 USB 產品名稱「Input Bridge P4」認出 P4：連線圖變成「鍵鼠 → P4 → 手機」，燒錄頁顯示 P4 並擋下 S3 的固件。
+- 滑鼠最高 1000 次/秒。
+- **網頁調鍵位（2026-12-13 在 USB-C iPhone 實測可用）**：P4 沒有 Wi-Fi，按一下 BOOT 會重新開機變成 USB 有線網卡（CDC-NCM，303A:4016），燈亮青色（閃 = 手機還沒認到）；手機打開 `http://192.168.4.1/CHY.html`，調好按「完成」或再按 BOOT，重新開機變回觸控裝置。5 分鐘沒人用、斷電或異常重開也會回到觸控。
+  - 網卡不給閘道和 DNS，手機上網仍走原本的 Wi-Fi 或行動網路。兩種 USB 身分不會同時存在，打遊戲時沒有網卡。
+  - 網卡在 `p4-single/main/usb_net.c`，伺服器和 S3-B 共用 `touch-side/main/web.c`。網頁也是同一份 `touch-side/web/CHY.html`，`p4-single/web_p4.py` 在編譯時換成 P4 的說法，有句子對不上就編譯失敗。
+  - 主頁「遊戲游標」可以改呼出按鍵和呼出方式（S3-B 的網頁也有）。iPhone 用系統指標，要打開 AssistiveTouch。
+- **微雪 ESP32-P4-Module-DEV-KIT（2026-12-14 實測按鍵正常）**：晶片 v3.1 以上可直接用同一份固件（v1.x 不行）。鍵鼠插板上的 USB-A（跳線帽撥 DEVICE 側，板子自己供 5V，不用擴展塢），手機接印「USB」的 Type-C，充電器接印「USB TO UART」的 Type-C。
+- **高回報率滑鼠（實驗，預設不開）**：一般版把高速口鎖在全速，滑鼠最多 1000 次/秒。`idf.py -B build-8k -DKM_8K=1 build` 改用 TinyUSB 當主機（`p4-single/main/input_8k.c`），高速滑鼠和普通鍵盤可以接在同一個集線器上。
+  - 2026-12-14 在微雪板實測：4000 Hz 滑鼠連續晃動多在 3700～3977 次/秒，USB 錯誤 0，鍵盤沒有卡鍵。8000 Hz 沒有滑鼠可測；BOOT 調鍵位模式、使用中拔插、長時間、啟明板都還沒測。
+  - 送到手機仍是全速口，最多 1000 次/秒，多出來的滑鼠位移會加在一起，所以手感差別很小。
+  - 樂鑫元件附的 TinyUSB 0.21.0 會讓滑鼠讀取停住，所以這一版用 `p4-single/tinyusb_8k/` 裡較新的官方版；一般版不受影響。
+  - 從「USB TO UART」看（2 Mbps）：`#KM8K 滑鼠 N 次/秒`，讀取停住時會印出控制器暫存器。
+  - 從「USB TO UART」燒錄，不用按 BOOT；用 115200，460800 在 Mac 上會出錯。開機後日誌是 2 Mbps。
+  - 沒有 RGB 燈；GPIO51 在這塊板上是網口晶片的復位腳，不影響映射。
+
 ## HDMI 投屏時觸控錯位（2026-12-14，APP 2.7.7 與配套 S3-B 韌體）
 
 Android 接上 HDMI 顯示器後，會把外接的 USB 觸控螢幕從「手機螢幕」改對應到「外接顯示器」（AOSP `TouchInputMapper::findViewport`，Android 13、15、16 都一樣）。鏡像畫面在顯示器上等比例置中、有黑邊，也不跟著手機旋轉，照手機方向送的座標就會錯位、亂跳。

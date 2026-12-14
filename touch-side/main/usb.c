@@ -108,6 +108,7 @@ typedef struct __attribute__((packed)) {
 _Static_assert(sizeof(pad_report_t) == 38, "觸控板報告長度要和描述符一致");
 
 static bool ios;
+static bool net;               // P4 的調鍵位模式：USB 是網卡，觸點只給網頁顯示，不送出去
 
 typedef struct __attribute__((packed)) { uint8_t buttons; int16_t x, y; int8_t wheel; } mouse_report_out_t;
 
@@ -120,7 +121,12 @@ static tusb_desc_device_t device_desc = {
     .iManufacturer = 1, .iProduct = 2, .iSerialNumber = 3, .bNumConfigurations = 1,
 };
 static char serial[13];         // 晶片 MAC，12 位大寫十六進位，usb_init 開頭填入
-static const char *strings[] = {(const char[]){0x09, 0x04}, "CHY Lab", "Input Bridge", serial, "Config"};
+#if CONFIG_IDF_TARGET_ESP32P4
+#define USB_PRODUCT "Input Bridge P4"       // APP 靠結尾的「 P4」認出單板（UsbLink.isP4），VID／PID 和 S3-B 相同
+#else
+#define USB_PRODUCT "Input Bridge"
+#endif
+static const char *strings[] = {(const char[]){0x09, 0x04}, "CHY Lab", USB_PRODUCT, serial, "Config"};
 
 #define CFG_LEN (TUD_CONFIG_DESC_LEN + 2 * TUD_HID_DESC_LEN + TUD_VENDOR_DESC_LEN)
 static const uint8_t config_desc[] = {
@@ -136,6 +142,25 @@ static const uint8_t ios_config_desc[] = {
     TUD_CONFIG_DESCRIPTOR(1, 1, 0, TUD_CONFIG_DESC_LEN + TUD_HID_DESC_LEN, 0, 100),
     TUD_HID_DESCRIPTOR(0, 0, HID_ITF_PROTOCOL_NONE, sizeof(ios_desc), 0x81, 64, 1),
 };
+
+#if TUD_OPT_HIGH_SPEED
+// P4 的 USB 2.0 高速口（2026-12 起，P4 單板）：中斷端點的間隔單位變成 125 µs 微幀，2^(4-1) = 8 微幀 = 1 ms，
+// 和 S3 全速口的回報節奏相同；高速口的 bulk 端點必須是 512 byte。手機若只支援全速，TinyUSB 會改用上面那兩份。
+static const uint8_t config_desc_hs[] = {
+    TUD_CONFIG_DESCRIPTOR(1, ITF_COUNT, 0, CFG_LEN, 0, 250),
+    TUD_HID_DESCRIPTOR(ITF_TOUCH, 0, HID_ITF_PROTOCOL_NONE, sizeof(touch_desc), 0x81, 64, 4),
+    TUD_HID_DESCRIPTOR(ITF_MOUSE, 0, HID_ITF_PROTOCOL_NONE, sizeof(mouse_desc), 0x82, 16, 4),
+    TUD_VENDOR_DESCRIPTOR(ITF_APP, 4, 0x03, 0x83, 512),
+};
+static const uint8_t ios_config_desc_hs[] = {
+    TUD_CONFIG_DESCRIPTOR(1, 1, 0, TUD_CONFIG_DESC_LEN + TUD_HID_DESC_LEN, 0, 100),
+    TUD_HID_DESCRIPTOR(0, 0, HID_ITF_PROTOCOL_NONE, sizeof(ios_desc), 0x81, 64, 4),
+};
+static const tusb_desc_device_qualifier_t qualifier = {
+    .bLength = sizeof(tusb_desc_device_qualifier_t), .bDescriptorType = TUSB_DESC_DEVICE_QUALIFIER, .bcdUSB = 0x0200,
+    .bMaxPacketSize0 = CFG_TUD_ENDPOINT0_SIZE, .bNumConfigurations = 1,
+};
+#endif
 
 uint8_t const *tud_hid_descriptor_report_cb(uint8_t itf)
 {
@@ -193,11 +218,16 @@ void usb_init(bool ios_mode)
         .string_descriptor = strings,
         .string_descriptor_count = sizeof(strings) / sizeof(strings[0]),
         .configuration_descriptor = ios ? ios_config_desc : config_desc,
+#if TUD_OPT_HIGH_SPEED
+        .hs_configuration_descriptor = ios ? ios_config_desc_hs : config_desc_hs,
+        .qualifier_descriptor = &qualifier,
+#endif
     };
     ESP_ERROR_CHECK(tinyusb_driver_install(&cfg));
 }
 
-bool usb_mounted(void) { return tud_mounted(); }
+void usb_net_mode(bool ios_mode) { ios = ios_mode; net = true; }
+bool usb_mounted(void) { return !net && tud_mounted(); }
 bool usb_ios(void) { return ios; }
 
 void usb_disconnect(void)
@@ -314,6 +344,7 @@ static bool send_pad(const touch_t t[MAPPER_SLOTS], uint32_t now, uint8_t min_ms
 
 bool usb_send_touch(const touch_t t[MAPPER_SLOTS], uint32_t now, uint8_t min_ms)
 {
+    if (net) return true;
     if (ios) return send_pad(t, now, min_ms);
     static bool reported[MAPPER_SLOTS];
     static touch_report_t prev;
@@ -358,6 +389,7 @@ static int32_t clamp(int32_t v, int32_t m) { return v < -m ? -m : v > m ? m : v;
 bool usb_send_mouse(uint8_t buttons, int32_t dx, int32_t dy, int32_t wheel)
 {
     static uint8_t prev;
+    if (net) return true;
     if (ios) {                                  // iOS：遊戲游標用系統指標（AssistiveTouch），和觸控板同一個介面；送不出去的位移留到下次
         static int32_t ax, ay;
         ax += dx; ay += dy;

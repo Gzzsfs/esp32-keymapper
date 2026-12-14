@@ -1,0 +1,272 @@
+// USB Host 讀取鍵鼠（可經 Hub），整理成 kmlink_state_t；S3-A 和 P4 單板共用。
+// 骨架來自 ESP-IDF 官方範例 examples/peripherals/usb/host/hid（Unlicense / CC0-1.0）。
+#include "kminput.h"
+#include <inttypes.h>
+#include <string.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+#include "esp_log.h"
+#include "usb/hid_host.h"
+#include "usb/hid_usage_keyboard.h"
+#include "usb/usb_host.h"
+#include "mouse_parser.h"
+
+static const char *TAG = "input";
+
+#define MAX_IFACES  4            // S3 只有 8 個 USB 通道，接 Hub 後最多也就夠開這些介面
+
+typedef struct {
+    hid_host_device_handle_t handle;   // NULL = 空位
+    uint8_t proto;                     // HID_PROTOCOL_KEYBOARD / HID_PROTOCOL_MOUSE
+    mouse_layout_t layout;
+    uint8_t mods, keys[6], buttons;
+} iface_t;
+
+typedef struct {
+    enum { EV_CONNECTED, EV_RECOVER } type;
+    hid_host_device_handle_t handle;
+} event_t;
+
+static QueueHandle_t events;
+static void (*changed)(void);
+static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;   // 保護以下狀態
+static iface_t ifaces[MAX_IFACES];
+static uint16_t acc_x, acc_y, acc_wheel;
+static uint32_t mouse_reports;
+static uint8_t transfer_errors;              // 診斷：USB 傳輸錯誤次數，經 flags 高 6 位送給 S3-B
+
+// ---------------------------------------------------------------- HID 報告
+
+// 診斷（2026-12-09 iOS 測試：按住兩鍵時手指一起放開又按下）：鍵盤原始報告有變化、或 USB 傳輸出錯時，
+// 從 COM 口印一行。內容只有按鍵碼。查完把 KBD_TRACE 改成 0。
+#define KBD_TRACE 0
+#if KBD_TRACE
+static uint8_t trace_last[MAX_IFACES][8];
+static uint32_t trace_same[MAX_IFACES];
+#endif
+
+static void on_keyboard(iface_t *f, const uint8_t *d, size_t len)
+{
+#if KBD_TRACE
+    const int fi = f - ifaces;
+    if (len >= 8 && memcmp(trace_last[fi], d, 8)) {
+        ESP_LOGI(TAG, "RAW 介面%d len=%u 重複%" PRIu32 " | %02X %02X | %02X %02X %02X %02X %02X %02X", fi, (unsigned)len,
+                 trace_same[fi], d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]);
+        memcpy(trace_last[fi], d, 8);
+        trace_same[fi] = 0;
+    } else if (len >= 8) trace_same[fi]++;
+    else ESP_LOGI(TAG, "RAW 介面%d 太短 len=%u", fi, (unsigned)len);
+#endif
+    if (len < 8) return;
+    portENTER_CRITICAL(&lock);
+    f->mods = d[0];
+    if (d[2] != HID_KEY_ROLLOVER) memcpy(f->keys, &d[2], 6);   // 按太多鍵時保留上一次狀態
+    portEXIT_CRITICAL(&lock);
+}
+
+static void on_mouse(iface_t *f, const uint8_t *d, size_t len)
+{
+    mouse_report_t r;
+    if (!mouse_decode(&f->layout, d, len, &r)) return;
+    portENTER_CRITICAL(&lock);
+    f->buttons = r.buttons;
+    acc_x += r.dx;
+    acc_y += r.dy;
+    acc_wheel += r.wheel;
+    mouse_reports++;
+    portEXIT_CRITICAL(&lock);
+}
+
+static void release_keys(iface_t *f)
+{
+    portENTER_CRITICAL(&lock);
+    f->mods = f->buttons = 0;
+    memset(f->keys, 0, sizeof f->keys);
+    portEXIT_CRITICAL(&lock);
+}
+
+// 在 HID 驅動的任務裡執行，不能在這裡發 USB 控制請求
+static void interface_cb(hid_host_device_handle_t h, const hid_host_interface_event_t event, void *arg)
+{
+    iface_t *f = arg;
+    switch (event) {
+    case HID_HOST_INTERFACE_EVENT_INPUT_REPORT: {
+        uint8_t data[64];
+        size_t len = 0;
+        if (hid_host_device_get_raw_input_report_data(h, data, sizeof data, &len) != ESP_OK) return;
+        if (f->proto == HID_PROTOCOL_KEYBOARD) on_keyboard(f, data, len);
+        else on_mouse(f, data, len);
+        break;
+    }
+    case HID_HOST_INTERFACE_EVENT_TRANSFER_ERROR: {
+        // 先當成全部放開（避免卡鍵）；鍵盤設了 SET_IDLE 會定時重送目前狀態，按著的鍵約 100 ms 內自己回來
+#if KBD_TRACE
+        ESP_LOGW(TAG, "ERR 介面%d 傳輸錯誤，先全部放開", (int)(f - ifaces));
+        memset(trace_last[f - ifaces], 0, 8);
+#endif
+        release_keys(f);
+        portENTER_CRITICAL(&lock);
+        transfer_errors++;
+        portEXIT_CRITICAL(&lock);
+        const event_t ev = {EV_RECOVER, h};
+        xQueueSend(events, &ev, 0);
+        break;
+    }
+    case HID_HOST_INTERFACE_EVENT_DISCONNECTED:
+        ESP_LOGI(TAG, "%s已拔出", f->proto == HID_PROTOCOL_KEYBOARD ? "鍵盤" : "鼠標");
+        release_keys(f);
+        hid_host_device_close(h);
+        portENTER_CRITICAL(&lock);
+        f->handle = NULL;
+        portEXIT_CRITICAL(&lock);
+        break;
+    default:
+        return;
+    }
+    if (changed) changed();
+}
+
+// ---------------------------------------------------------------- 設備連接
+
+static void setup_mouse(hid_host_device_handle_t h, iface_t *f)
+{
+    size_t len = 0;
+    const uint8_t *desc = hid_host_get_report_descriptor(h, &len);
+    if (desc && mouse_parse_descriptor(desc, len, &f->layout)) {
+        hid_class_request_set_protocol(h, HID_REPORT_PROTOCOL_REPORT);
+        ESP_LOGI(TAG, "鼠標：%u 鍵，X/Y %u 位，滾輪%s", f->layout.buttons.size, f->layout.x.size,
+                 f->layout.wheel.size ? "有" : "無");
+        return;
+    }
+    ESP_LOGW(TAG, "看不懂鼠標描述符，改用 Boot 格式（側鍵不可用）");
+    hid_class_request_set_protocol(h, HID_REPORT_PROTOCOL_BOOT);
+    f->layout = (mouse_layout_t){.buttons = {0, 3}, .x = {8, 8}, .y = {16, 8}};
+}
+
+static void on_connected(hid_host_device_handle_t h)
+{
+    hid_host_dev_params_t p;
+    if (hid_host_device_get_params(h, &p) != ESP_OK) return;
+
+    // 電競鍵鼠常帶多個額外介面（燈光、驅動、媒體鍵），每開一個就佔一個 USB 通道，所以略過
+    if (p.sub_class != HID_SUBCLASS_BOOT_INTERFACE ||
+        (p.proto != HID_PROTOCOL_KEYBOARD && p.proto != HID_PROTOCOL_MOUSE)) {
+        ESP_LOGI(TAG, "設備 %u 介面 %u：非鍵鼠主介面，略過", p.addr, p.iface_num);
+        return;
+    }
+
+    iface_t *f = NULL;
+    portENTER_CRITICAL(&lock);
+    for (int i = 0; i < MAX_IFACES && !f; i++) if (!ifaces[i].handle) f = &ifaces[i];
+    if (f) *f = (iface_t){.handle = h, .proto = p.proto};
+    portEXIT_CRITICAL(&lock);
+    if (!f) { ESP_LOGW(TAG, "介面太多，略過"); return; }
+
+    const hid_host_device_config_t cfg = {.callback = interface_cb, .callback_arg = f};
+    esp_err_t err = hid_host_device_open(h, &cfg);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "設備 %u 介面 %u 打不開：%s（可能 USB 通道不足，請拔掉多餘設備）",
+                 p.addr, p.iface_num, esp_err_to_name(err));
+        portENTER_CRITICAL(&lock);
+        f->handle = NULL;
+        portEXIT_CRITICAL(&lock);
+        return;
+    }
+
+    if (p.proto == HID_PROTOCOL_KEYBOARD) {
+        if (hid_class_request_set_protocol(h, HID_REPORT_PROTOCOL_BOOT) != ESP_OK)
+            ESP_LOGW(TAG, "鍵盤不接受 Boot 協議，按鍵可能不正確");
+        // 每 100 ms（25 × 4 ms）重送一次目前狀態，不只在按鍵改變時才送：傳輸出錯被清掉的按鍵會自己恢復，
+        // 不用放開重按。不支援的鍵盤會回錯誤，那就維持只在改變時送。
+        if (hid_class_request_set_idle(h, 25, 0) != ESP_OK) hid_class_request_set_idle(h, 0, 0);
+    } else {
+        setup_mouse(h, f);
+    }
+
+    err = hid_host_device_start(h);
+    ESP_LOGI(TAG, "設備 %u 介面 %u：%s %s", p.addr, p.iface_num,
+             p.proto == HID_PROTOCOL_KEYBOARD ? "鍵盤" : "鼠標", err == ESP_OK ? "就緒" : esp_err_to_name(err));
+}
+
+static void device_cb(hid_host_device_handle_t h, const hid_host_driver_event_t event, void *arg)
+{
+    const event_t ev = {EV_CONNECTED, h};
+    if (event == HID_HOST_DRIVER_EVENT_CONNECTED) xQueueSend(events, &ev, 0);
+}
+
+static unsigned periph_map;
+
+static void usb_lib_task(void *arg)
+{
+    const usb_host_config_t cfg = {.intr_flags = ESP_INTR_FLAG_LEVEL1, .peripheral_map = periph_map};
+    ESP_ERROR_CHECK(usb_host_install(&cfg));
+    xTaskNotifyGive(arg);
+    while (true) {
+        uint32_t flags;
+        usb_host_lib_handle_events(portMAX_DELAY, &flags);
+    }
+}
+
+// ---------------------------------------------------------------- 發送
+
+void kminput_snapshot(kmlink_state_t *s)
+{
+    int n = 0;
+    s->mods = s->buttons = s->flags = 0;
+    memset(s->keys, 0, sizeof s->keys);
+    portENTER_CRITICAL(&lock);
+    for (int i = 0; i < MAX_IFACES; i++) {
+        const iface_t *f = &ifaces[i];
+        if (!f->handle) continue;
+        s->flags |= f->proto == HID_PROTOCOL_KEYBOARD ? KMLINK_F_KEYBOARD : KMLINK_F_MOUSE;
+        s->mods |= f->mods;
+        s->buttons |= f->buttons;
+        for (int k = 0; k < 6 && n < 6; k++) if (f->keys[k]) s->keys[n++] = f->keys[k];
+    }
+    s->flags |= transfer_errors << KMLINK_F_ERR_SHIFT;
+    s->x = acc_x;
+    s->y = acc_y;
+    s->wheel = acc_wheel;
+    portEXIT_CRITICAL(&lock);
+}
+
+uint32_t kminput_mouse_reports(void) { return mouse_reports; }
+
+static void event_task(void *arg)
+{
+    event_t ev;
+    while (xQueueReceive(events, &ev, portMAX_DELAY)) {
+        if (ev.type == EV_CONNECTED) {
+            on_connected(ev.handle);
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(10));
+            hid_host_dev_params_t p;
+            if (hid_host_device_get_params(ev.handle, &p) != ESP_OK) continue;   // 已拔出
+            ESP_LOGW(TAG, "設備 %u 傳輸錯誤，重新啟動", p.addr);
+            if (hid_host_device_stop(ev.handle) == ESP_OK) hid_host_device_start(ev.handle);
+        }
+    }
+}
+
+void kminput_start(unsigned peripheral_map, int core, void (*on_change)(void))
+{
+    changed = on_change;
+    periph_map = peripheral_map;
+    events = xQueueCreate(16, sizeof(event_t));
+    assert(events);
+    xTaskCreatePinnedToCore(usb_lib_task, "usb_lib", 4096, xTaskGetCurrentTaskHandle(), 9, NULL, core);
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+
+    const hid_host_driver_config_t hid = {
+        .create_background_task = true,
+        .task_priority = 10,
+        .stack_size = 4096,
+        .core_id = core,
+        .callback = device_cb,
+    };
+    ESP_ERROR_CHECK(hid_host_install(&hid));
+    // 插入後的設定（SET_PROTOCOL、SET_IDLE）是控制請求，不能在 HID 驅動的回呼裡做，交給這個任務
+    xTaskCreatePinnedToCore(event_task, "kminput", 4096, NULL, 8, NULL, core);
+    ESP_LOGI(TAG, "等待鍵鼠接入");
+}

@@ -6,6 +6,7 @@
 #include "mapper.h"
 
 void usb_init(bool ios);                    // 開機時決定一次，換模式要重新開機
+void usb_net_mode(bool ios);                // 代替 usb_init：不當觸控裝置，只記住輸出模式（P4 調鍵位時 USB 是網卡）。網頁換模式時再呼叫一次
 bool usb_ios(void);
 void usb_disconnect(void);                  // 重新開機前先讓手機知道板子拔掉了
 void usb_pad_dump(void);

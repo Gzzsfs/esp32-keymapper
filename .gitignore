@@ -1,5 +1,7 @@
 .tools/
 build/
+build-test/
+build-8k/
 managed_components/
 sdkconfig
 sdkconfig.old

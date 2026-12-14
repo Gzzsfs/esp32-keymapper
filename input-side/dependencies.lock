@@ -29,6 +29,6 @@ dependencies:
     version: 5.5.1
 direct_dependencies:
 - espressif/usb_host_hid
-manifest_hash: 19e14b222f2bd69c01033a49ef11bb40d5d6e88b7a469eca88669f61c6e29f6c
+manifest_hash: a6d63ec2bbd162aa028ce9dd15c4a3d198e12081194cf24659ac589a13c6b1fb
 target: esp32s3
 version: 2.0.0

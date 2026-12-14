@@ -33,7 +33,7 @@ final class EspRom {
     private static final int RTC = 0x60008000, WDT_CONFIG0 = RTC + 0x98, WDT_CONFIG1 = RTC + 0x9C, WDT_PROTECT = RTC + 0xB0,
             SWD_CONF = RTC + 0xB4, SWD_PROTECT = RTC + 0xB8, OPTION1 = 0x6000812C, MAC_EFUSE = 0x60007044;
     private static final int WDT_KEY = 0x50D83AA1, SWD_KEY = 0x8F1D312A;
-    static final int CHIP_S3 = 9;
+    static final int CHIP_S3 = 9, CHIP_P4 = 18;
 
     private final Port port;
     private final byte[] rx = new byte[4096];

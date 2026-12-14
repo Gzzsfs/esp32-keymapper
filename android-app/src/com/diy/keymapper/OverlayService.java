@@ -184,7 +184,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
         }
         if (!usb.panelSupported()) {                      // 舊固件只懂方向，維持原本的做法
             usb.send(UsbLink.SET_ROTATION, (byte) rot);
-            if (usb.proto > 0 && wired(ext) && !toldOld) { toldOld = true; toast("接了外接顯示器，觸控位置會錯開。請到 APP「燒錄」更新 S3-B 固件"); }
+            if (usb.proto > 0 && wired(ext) && !toldOld) { toldOld = true; toast("接了外接顯示器，觸控位置會錯開。" + (usb.p4() ? "請接電腦更新 P4 固件" : "請到 APP「燒錄」更新 S3-B 固件")); }
             return;
         }
         if (screenMap.kind == Panel.PHONE) usb.send(UsbLink.SET_ROTATION, (byte) rot);
@@ -398,7 +398,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
         // 狀態列和導航列在懸浮窗上層，會搶走觸控，所以按鈕要避開
         int top = systemSize("status_bar_height"), bottom = systemSize("navigation_bar_height");
         if (editSize.x < editSize.y) toast("目前是直屏。橫屏遊戲請先進入遊戲畫面再編輯");
-        else if (usb.webChanged(p)) toast("S3-B 的鍵位在網頁改過，和這裡不同。要用網頁的版本，先在 APP 控制頁按「讀回」");
+        else if (usb.webChanged(p)) toast(usb.name() + " 的鍵位在網頁改過，和這裡不同。要用網頁的版本，先在 APP 控制頁按「讀回」");
 
         history.clear();
         last = snapshot(p);
@@ -531,7 +531,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
         if (editor == null) return;
         if (closing != null) { if (!animate) finishClose(false); return; }
         store.save();
-        if (usb.boardKnown() && !usb.onBoard(store.current())) toast("修改已存在手機，還沒寫入 S3-B。按「保存」才會生效");
+        if (usb.boardKnown() && !usb.onBoard(store.current())) toast("修改已存在手機，還沒寫入 " + usb.name() + "。按「保存」才會生效");
         usb.send(UsbLink.SET_EDIT, (byte) 0);
         capture = null;
         closing = editor;
@@ -743,17 +743,17 @@ public class OverlayService extends Service implements UsbLink.Listener {
         p.rotation = display.getRotation();
         last = snapshot(p);                              // 螢幕方向不算一步可復原的修改
         store.save();
-        if (!usb.connected()) { toast("鍵位已存在手機，但 S3-B 未連接，還沒寫入"); return; }
+        if (!usb.connected()) { toast("鍵位已存在手機，但 " + usb.name() + " 未連接，還沒寫入"); return; }
         waitingResult = true;
         usb.sendProfile(p);
-        h.postDelayed(() -> { if (waitingResult) { waitingResult = false; toast("S3-B 沒有回應，請再按一次保存"); } }, 2000);
+        h.postDelayed(() -> { if (waitingResult) { waitingResult = false; toast(usb.name() + " 沒有回應，請再按一次保存"); } }, 2000);
     }
 
     @Override public void onProfileResult(int r) {
         if (!waitingResult) return;
         waitingResult = false;
-        toast(r == 1 ? "已寫入 S3-B" : r == 2 ? "已套用，但 S3-B 存檔失敗，斷電後會丟失"
-                : store.current().hasBag() ? "S3-B 固件太舊，不認得背包鍵：請到 APP「燒錄」更新 B 的固件" : "S3-B 拒絕了這份鍵位");
+        toast(r == 1 ? "已寫入 " + usb.name() : r == 2 ? "已套用，但 " + usb.name() + " 存檔失敗，斷電後會丟失"
+                : store.current().hasBag() ? usb.name() + " 固件太舊，不認得背包鍵：請到 APP「燒錄」更新 B 的固件" : usb.name() + " 拒絕了這份鍵位");
     }
 
     private void addNode(int type) {
@@ -987,7 +987,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
 
     private void showStatus() {
         boolean unsaved = usb.boardKnown() && !usb.onBoard(store.current());
-        String t = (usb.links() < 3 ? usb.describe() : "") + (unsaved ? (usb.links() < 3 ? "\n" : "") + "有修改還沒保存到 S3-B" : "");
+        String t = (usb.links() < 3 ? usb.describe() : "") + (unsaved ? (usb.links() < 3 ? "\n" : "") + "有修改還沒保存到 " + usb.name() : "");
         status.setText(t);
         status.setVisibility(t.isEmpty() ? View.GONE : View.VISIBLE);
     }

@@ -4,7 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../common/kmlink/kmlink.h"
-#include "../input-side/main/mouse_parser.h"
+#include "../input-side/components/kminput/mouse_parser.h"
 
 static size_t unhex(const char *h, uint8_t *o)
 {

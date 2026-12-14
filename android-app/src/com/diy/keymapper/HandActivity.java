@@ -314,7 +314,7 @@ public final class HandActivity extends Activity implements UsbLink.Listener {
         LinearLayout[] pn = panel();
         LinearLayout b = pn[0];
         add(b, "錄製你的輪盤軌跡", 22, WHITE, true, 0);
-        add(b, "S3-B 推輪盤時會照你的手勢走：每次從你錄的軌跡裡挑兩條混合，速度、弧度都像你自己推的。", 14, SUB, false, 8);
+        add(b, "板子推輪盤時會照你的手勢走：每次從你錄的軌跡裡挑兩條混合，速度、弧度都像你自己推的。", 14, SUB, false, 8);
         String[] steps = {"左邊是你遊戲裡輪盤的位置和大小", "像玩遊戲一樣往發光的圓點推，推出圈外也沒關係，按住到圓點變綠再放開",
                 "共 " + Hand.TOTAL + " 次：" + Hand.N_PUSH + " 次推出、" + Hand.TURNS.length + " 次轉向，大約 2 分鐘。推到圓點會輕震，完成會重震"};
         for (int i = 0; i < steps.length; i++) {
@@ -485,7 +485,7 @@ public final class HandActivity extends Activity implements UsbLink.Listener {
         gap(foot, ui);
         writeBtn = ui.pane("", true, () -> {
             if (usb.handOnBoard(hand)) { finish(); return; }
-            if (!usb.handSupported()) { say(usb.replying() ? "S3-B 固件太舊，先到「燒錄」更新" : "沒連接 S3-B", WARN); return; }
+            if (!usb.handSupported()) { say(usb.replying() ? usb.name() + " 固件太舊，先到「燒錄」更新" : "沒連接板子", WARN); return; }
             usb.sendHand(hand); writing = -1;
             updateStatus();
         });
@@ -522,19 +522,19 @@ public final class HandActivity extends Activity implements UsbLink.Listener {
         if (statusText == null || hand == null) return;
         String s; int col;
         boolean on = usb.handOnBoard(hand);
-        if (!usb.present()) { s = "沒連接 S3-B"; col = TER; }
-        else if (!usb.replying() || usb.proto < 0) { s = "正在連接 S3-B…"; col = TER; }
-        else if (!usb.handSupported()) { s = "S3-B 固件太舊，要更新才能用"; col = WARN; }
-        else if (writing == 0) { s = "S3-B 拒收了這份軌跡"; col = BAD; }
-        else if (writing == 2) { s = "已套用，但 S3-B 存檔失敗"; col = WARN; }
-        else if (on) { s = "S3-B 正在用這份軌跡"; col = GOOD; }
-        else if (usb.handFromWeb()) { s = "S3-B 正在用網頁錄的軌跡"; col = WARN; }
-        else { s = "S3-B 還沒有這份軌跡"; col = WARN; }
+        if (!usb.present()) { s = "沒連接板子"; col = TER; }
+        else if (!usb.replying() || usb.proto < 0) { s = "正在連接 " + usb.name() + "…"; col = TER; }
+        else if (!usb.handSupported()) { s = usb.name() + " 固件太舊，要更新才能用"; col = WARN; }
+        else if (writing == 0) { s = usb.name() + " 拒收了這份軌跡"; col = BAD; }
+        else if (writing == 2) { s = "已套用，但 " + usb.name() + " 存檔失敗"; col = WARN; }
+        else if (on) { s = usb.name() + " 正在用這份軌跡"; col = GOOD; }
+        else if (usb.handFromWeb()) { s = usb.name() + " 正在用網頁錄的軌跡"; col = WARN; }
+        else { s = usb.name() + " 還沒有這份軌跡"; col = WARN; }
         if (!s.contentEquals(statusText.getText())) {
             statusText.setText(s);
             ((android.graphics.drawable.GradientDrawable) statusDot.getBackground()).setColor(col);
         }
-        String w = on ? "完成" : writing == -1 ? "寫入中…" : "寫入 S3-B";
+        String w = on ? "完成" : writing == -1 ? "寫入中…" : "寫入 " + usb.name();
         if (!w.contentEquals(writeBtn.getText())) writeBtn.setText(w);
     }
 

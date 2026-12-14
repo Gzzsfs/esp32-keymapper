@@ -1,6 +1,7 @@
 // S3-B：從 S3-A 接收鍵鼠狀態，按鍵位設定轉成觸控，經 USB 送給手機。
 // 接線：B GPIO18(RX) <- A GPIO17(TX)，B GPIO17(TX) -> A GPIO18(RX)，GND 相連
 // COM 口（2 Mbps）也接受同樣的 kmlink 幀：Windows 版從這裡送鍵鼠，不用 S3-A。S3-A 在線時優先。
+// P4 單板（p4-single/，定義 KM_SINGLE）：沒有 S3-A，鍵鼠接在同一顆晶片的高速 USB 口（HUSB），手機接全速口（FUSB）。
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,9 +12,15 @@
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_system.h"
+#if CONFIG_IDF_TARGET_ESP32S3
 #include "hal/usb_wrap_ll.h"
 #include "soc/rtc_cntl_reg.h"
 #include "soc/usb_serial_jtag_reg.h"
+#endif
+#ifdef KM_SINGLE
+#include "kminput.h"
+#include "usb_net.h"
+#endif
 #include "esp_timer.h"
 #include "nvs_flash.h"
 #include "applink.h"
@@ -33,7 +40,7 @@ typedef struct {
     bool seen;
 } source_t;
 
-// 0 = S3-A（GPIO18），1 = COM 口（電腦程式，或測試時用電腦模擬輸入）。兩邊都有資料時用 A。
+// 0 = S3-A（GPIO18；P4 單板是本機 USB 鍵鼠），1 = COM 口（電腦程式，或測試時用電腦模擬輸入）。兩邊都有資料時用 0。
 static source_t sources[2] = {{.port = UART_NUM_1}, {.port = UART_NUM_0}};
 static volatile int8_t active_src = -1;     // 目前用哪個來源，-1 = 都沒有
 static portMUX_TYPE src_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -205,6 +212,12 @@ void app_request_download(void) { want_download = true; }
 // 設「強制下載開機」再軟重啟，ROM 就從同一個 USB 口提供下載（作法同 Arduino 的 usb_persist_restart）
 static void enter_download(void)
 {
+#if !CONFIG_IDF_TARGET_ESP32S3
+    // P4：還沒做經手機進下載模式，先用電腦燒（按住 BOOT 再按 RESET）
+    want_download = false;
+    ESP_LOGW(TAG, "這塊板子不支援經手機燒錄，請用電腦燒");
+    return;
+#endif
     ESP_LOGI(TAG, "APP 要求燒錄，重新開機進下載模式");
     xSemaphoreTake(lock, portMAX_DELAY);
     mapper_release(&mapper);
@@ -212,6 +225,7 @@ static void enter_download(void)
     vTaskDelay(pdMS_TO_TICKS(50));
     usb_disconnect();
     vTaskDelay(pdMS_TO_TICKS(200));
+#if CONFIG_IDF_TARGET_ESP32S3
     _usb_wrap_ll_enable_bus_clock(false);      // 關掉 USB-OTG 並保持重置（Arduino 的 periph_ll_disable_clk_set_rst）
     SYSTEM.perip_rst_en0.usb_rst = 1;
     CLEAR_PERI_REG_MASK(RTC_CNTL_USB_CONF_REG, RTC_CNTL_SW_HW_USB_PHY_SEL | RTC_CNTL_SW_USB_PHY_SEL | RTC_CNTL_USB_PAD_ENABLE);
@@ -219,6 +233,7 @@ static void enter_download(void)
     SET_PERI_REG_MASK(USB_SERIAL_JTAG_CONF0_REG, USB_SERIAL_JTAG_USB_PAD_ENABLE);
     REG_WRITE(RTC_CNTL_OPTION1_REG, RTC_CNTL_FORCE_DOWNLOAD_BOOT);
     esp_restart();
+#endif
 }
 
 static void apply_mode_request(void)
@@ -485,6 +500,19 @@ static void open_uart(source_t *s, int baud, int tx, int rx)
 static bool get_input(kmlink_state_t *out, uint32_t now)
 {
     bool ok = false;
+#ifdef KM_SINGLE
+    // 本機鍵鼠：插著鍵盤或滑鼠才算有輸入，沒插時讓 COM 口（Windows 程式）接手
+    kmlink_state_t local;
+    kminput_snapshot(&local);
+    local.session = 1;
+    if (local.flags & (KMLINK_F_KEYBOARD | KMLINK_F_MOUSE)) {
+        portENTER_CRITICAL(&src_lock);
+        sources[0].state = local;
+        sources[0].last_ms = now;
+        sources[0].seen = true;
+        portEXIT_CRITICAL(&src_lock);
+    }
+#endif
     portENTER_CRITICAL(&src_lock);
     for (int i = 0; i < 2 && !ok; i++) {
         // rx_task 可能剛更新過時間，用有號數比較避免回繞
@@ -636,8 +664,8 @@ void app_main(void)
     load_profile();
     load_hand();
     const bool ios = load_ios();
+    load_dummy();                           // 只有 iOS 用；P4 的網頁可以先改成 iPhone 再拖墊底位置，所以都要讀
     if (ios) {
-        load_dummy();
         mapper.slot_limit = 6;              // iOS 觸控板 7 指，最後一格留給墊底手指（usb.c）
         // 接力交接拉長：iOS 新指的按下晚到，舊指太早放開時遊戲會短暫沒有視角手指，轉動一頓一頓（2026-12-09 實測黏手）
         mapper.relay_min = 20;
@@ -649,10 +677,37 @@ void app_main(void)
         mapper.catchup_window = 3;          // 起步、換手累積的位移 3 步補完（原本 12 步，iOS 起步慢半拍）
         mapper.cursor_system = true;        // 遊戲游標用 AssistiveTouch 的系統指標（iPhone 上沒有 APP 畫游標）
     }
-    usb_init(ios);
-    ESP_LOGI(TAG, "輸出模式：%s", ios ? "iOS（滑鼠+觸控板，手機要開「輔助使用 → 縮放」）" : "Android（觸控螢幕）");
-    applink_start();
+#ifdef KM_NO_PHONE
+    // P4 單板上板測試：不開手機 USB，FUSB 留給電腦看日誌（p4-single/main/hosttest.c）
+    extern void p4_hosttest_start(void);
+    p4_hosttest_start();
+    ESP_LOGW(TAG, "測試模式：不接手機，只讀鍵鼠（鍵鼠接 HUSB）");
+#else
+#ifdef KM_SINGLE
+    extern void p4_fusb_to_phone(void);
+    p4_fusb_to_phone();                     // 手機輸出切到 FUSB 那組腳位（p4-single/main/fusb_phone.c）
+#endif
+#ifdef KM_SINGLE
+    if (p4_net_mode()) usb_net_mode(ios);   // 調鍵位模式：USB 網卡和網頁在 web_start 裡啟動
+    else
+#endif
+    {
+        usb_init(ios);
+        ESP_LOGI(TAG, "輸出模式：%s", ios ? "iOS（滑鼠+觸控板，手機要開「輔助使用 → 縮放」）" : "Android（觸控螢幕）");
+        applink_start();
+    }
+#endif
+#ifdef KM_SINGLE
+    kminput_start(BIT0, 0, NULL);           // 高速口（HUSB）當主機讀鍵鼠；映射每 1 ms 主動讀一次狀態，不用通知
+    extern void p4_led_start(bool phone);
+#ifdef KM_NO_PHONE
+    p4_led_start(false);
+#else
+    p4_led_start(true);
+#endif
+#else
     open_uart(&sources[0], KMLINK_BAUD, 17, 18);
+#endif
     // COM 口和 A 板線路一樣用 2 Mbps：Windows 程式從這裡送鍵鼠。開機前的 ROM、bootloader 訊息仍是 115200，
     // 之後的日誌（含下面的狀態行）都變成 2 Mbps，看日誌要用 idf.py monitor -b 2000000
     open_uart(&sources[1], KMLINK_BAUD, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);

@@ -246,6 +246,7 @@ button.row:active, label.row:active { background: var(--press); transition: none
     <div class="st"><i id="dot"></i><h1 id="state">正在連線…</h1></div>
     <p id="detail"></p>
     <div class="chain" id="chain"></div>
+    <button class="btn main wide" id="doneBtn" style="margin-top:16px" hidden><svg class="i" data-i="check"></svg>完成，回到遊戲</button>
   </section>
 
   <div class="hdr">鍵位</div>
@@ -299,6 +300,7 @@ button.row:active, label.row:active { background: var(--press); transition: none
   <div class="hdr">說明</div>
   <section class="group acc" id="help"></section>
 
+  <!-- wifi -->
   <div class="hdr">Wi-Fi</div>
   <section class="group">
     <div class="row"><span class="tile" style="background:#0A84FF"><svg class="i" data-i="wifi"></svg></span><span class="t">熱點</span><span class="v" id="ssid">CHY-…</span></div>
@@ -308,6 +310,7 @@ button.row:active, label.row:active { background: var(--press); transition: none
     <button class="row danger" id="offBtn"><span class="tile" style="background:#FF453A"><svg class="i" data-i="power"></svg></span><span class="t">關閉 Wi-Fi</span></button>
   </section>
   <p class="foot">網址 http://192.168.4.1/CHY.html。S3-B 開機時熱點是關的：按一下板上的 BOOT 鍵打開，燈會亮藍色；再按一次、按「關閉 Wi-Fi」，或 5 分鐘沒人用這個網頁就會關閉。打遊戲時熱點關著，不影響延遲。</p>
+  <!-- /wifi -->
   <p class="foot" id="diag" hidden></p>
 
   <div class="hdr">備份</div>
@@ -351,6 +354,7 @@ button.row:active, label.row:active { background: var(--press); transition: none
 <script src="/hand.js"></script>
 <script>
 'use strict';
+const P4 = false;                                     // P4 單板編譯時由 p4-single/web_p4.py 改成 true：沒有 S3-A 和 Wi-Fi，經 USB 網卡打開
 const P = Profile, $ = s => document.querySelector(s), $$ = s => document.querySelectorAll(s);
 const COLORS = { 1: '#ef5350', 2: '#ffa726', 3: '#ab47bc', 4: '#26c6da', 5: '#8d6e63' };
 const JOY = 'joy', LOOK = 'look', CURSOR = 'cursor', DUMMY = 'dummy';
@@ -458,8 +462,9 @@ function commit() {                                   // 每次改動後記一�
   dirty();
   draw();
 }
+const unsaved = () => hex(P.toBytes(p)) !== board;
 function dirty() {
-  $('#sync').classList.toggle('show', (appChanged || hex(P.toBytes(p)) !== board) && flags >= 0 && !(edOpen && sel));
+  $('#sync').classList.toggle('show', (appChanged || unsaved()) && flags >= 0 && !(edOpen && sel));
   $('#syncText').textContent = appChanged ? 'APP 改過 S3-B 的鍵位' : '鍵位還沒寫入 S3-B';
   $('#readBtn').hidden = !appChanged;
   cursorUI();
@@ -1184,7 +1189,7 @@ async function poll() {
   if (polling) { pollTimer = setTimeout(poll, 50); return; }
   polling = true;
   try {
-    const r = await (await fetch(`/api/poll?since=${since}&edit=${capture ? 1 : 0}`, { cache: 'no-store' })).json();
+    const r = await (await fetch(`/api/poll?since=${since}&edit=${capture ? 1 : 0}`, { cache: 'no-store', signal: P4 && AbortSignal.timeout ? AbortSignal.timeout(2500) : undefined })).json();
     if (flags < 0) dirty();
     since = r.s;
     if (r.r !== undefined && rev >= 0 && r.r !== rev && !saving) {      // 別人（APP）寫入了新的鍵位
@@ -1200,17 +1205,28 @@ async function poll() {
   polling = false;
   pollTimer = setTimeout(poll, document.hidden ? 2000 : capture || test ? 100 : 400);
 }
+function node(name, ic, lit) { const n = el('div', { className: 'n' + (lit ? ' on' : '') }); n.innerHTML = `<b>${icon(ic)}</b>`; n.append(name); return n; }
+function seg(s) { return el('div', { className: 's' + (s === 1 ? ' ok' : s === 2 ? ' bad' : '') }, el('i')); }
+/** P4 單板：鍵鼠 → P4 → 網頁，調鍵位時不會點手機 */
+function statusP4(on, kb, ms, edit) {
+  const km = kb || ms;
+  $('#state').textContent = !on ? '連不到板子' : edit ? '等你按鍵' : km ? '調鍵位中' : '沒偵測到鍵鼠';
+  $('#detail').textContent = !on ? '按一下板上的 BOOT，燈變青色後這裡會自動連上。' : !km ? '檢查 HUSB 上的擴展塢：充電器和鍵鼠有沒有插好。'
+    : '現在是有線網卡，不會點到手機。調好後按「完成」，約 3 秒後變回觸控，就能進遊戲。';
+  $('#dot').style.background = on && km ? 'var(--good)' : 'var(--warn)';
+  $('#doneBtn').hidden = !on;
+  $('#chain').replaceChildren(node(kb && !ms ? '鍵盤' : ms && !kb ? '鼠標' : '鍵鼠', 'keyboard', km), seg(!on ? 0 : km ? 1 : 2), node('P4', 'chip', on), seg(on ? 1 : 2), node('網頁', 'globe', on));
+}
 function status(f) {
   const changed = f !== flags;
   flags = f;
   if (!changed && $('#chain').childElementCount) return;
   const on = f >= 0, a = on && f & 1, kb = on && f & 2, ms = on && f & 4, edit = on && f & 8, game = on && f & 16;
+  if (P4) { statusP4(on, !!kb, !!ms, edit); return; }
   $('#state').textContent = !on ? '連不到 S3-B' : edit ? '編輯中，觸控暫停' : !a ? '找不到 S3-A' : game ? '映射中' : '沒有鍵位';
   $('#detail').textContent = !on ? '連上 S3-B 的 Wi-Fi 後重新整理。' : !a ? '檢查兩塊板之間的連線和 S3-A 的電源。' : !(kb || ms) ? '鍵盤和鼠標都沒接上 S3-A。'
     : edit ? '綁定按鍵時手機上的觸控會暫停，綁好自動恢復。' : '鍵盤滑鼠的操作正在送到手機。';
   $('#dot').style.background = !on || !a || !(kb || ms) ? 'var(--warn)' : 'var(--good)';
-  const node = (name, ic, lit) => { const n = el('div', { className: 'n' + (lit ? ' on' : '') }); n.innerHTML = `<b>${icon(ic)}</b>`; n.append(name); return n; };
-  const seg = s => el('div', { className: 's' + (s === 1 ? ' ok' : s === 2 ? ' bad' : '') }, el('i'));
   const s0 = !on ? 0 : kb || ms ? 1 : 2, s1 = !on ? 0 : a ? 1 : 2, s2 = on ? 1 : 2;
   $('#chain').replaceChildren(node(kb && !ms ? '鍵盤' : ms && !kb ? '鼠標' : '鍵鼠', 'keyboard', s0 === 1), seg(s0), node('S3-A', 'chip', s1 === 1), seg(s1),
     node('S3-B', 'chip', on), seg(s2), node('網頁', 'globe', on));
@@ -1516,7 +1532,7 @@ hc.addEventListener('pointerup', e => {
 hc.addEventListener('pointercancel', e => { if (R.cur && e.pointerId === R.pid) { R.cur = null; R.near = 0; R.switched = false; recSay('被系統手勢打斷了，再推一次', BAD); } });
 
 // ------------------------------------------------------------ 設定
-$('#passBtn').onclick = async () => {
+if (!P4) $('#passBtn').onclick = async () => {
   const s = $('#pass').value;
   if (!/^[\x20-\x7e]{8,63}$/.test(s)) { toast('密碼要 8 到 63 個英文、數字或符號'); return; }
   try {
@@ -1525,10 +1541,16 @@ $('#passBtn').onclick = async () => {
     if (r.ok) $('#pass').value = '';
   } catch (e) { toast('更改失敗'); }
 };
-$('#offBtn').onclick = async () => {
+if (!P4) $('#offBtn').onclick = async () => {
   if (!await ask('關閉 Wi-Fi？', '這個網頁會斷線。要再調整時，按一下 S3-B 的 BOOT 鍵打開熱點。', '關閉')) return;
   try { await fetch('/api/wifi/off', { method: 'POST' }); } catch (e) {}
   toast('Wi-Fi 已關閉，要再調整時按一下 S3-B 的 BOOT 鍵');
+};
+$('#doneBtn').onclick = async () => {                  // P4：板子重新開機，從網卡變回觸控裝置
+  if (unsaved() && !await ask('還有修改沒保存', '現在回遊戲，沒保存的修改不會生效。', '不保存，回遊戲')) return;
+  try { await fetch('/api/wifi/off', { method: 'POST' }); } catch (e) {}
+  status(-1);                                         // 網頁留著：再按 BOOT 進調鍵位模式時會自己連上
+  toast('已回遊戲模式，燈變綠就能進遊戲');
 };
 $('#dlBtn').onclick = () => {
   const a = el('a', { href: URL.createObjectURL(new Blob([P.toBytes(p)], { type: 'application/octet-stream' })), download: 'keymap.bin' });
@@ -1558,15 +1580,16 @@ accordion($('#help'), [
 const IOS_NOTE = 'iPhone／iPad 要打開「設定 → 輔助使用 → 縮放」，畫面保持 1 倍（被放大時三指點兩下回到 1 倍）。' +
   '最多同時 6 根手指，截圖上的橙色菱形「墊底」要拖到遊戲裡的空白處。iPhone 不會告訴 S3-B 手機怎麼放，上面的「手機橫放方向」要自己選對。iPhone 上沒有 APP，鍵位都在這個網頁調。' +
   '遊戲游標用系統的圓形指標：要打開「輔助使用 → 觸控 → AssistiveTouch」，按游標鍵後鼠標移動指標、左鍵點擊，再按一次回到遊戲。';
-const AND_NOTE = '切換後 S3-B 會重新開機，熱點會自動打開，等幾秒再回到這個網頁。';
+const AND_NOTE = P4 ? '選這塊板接的手機，按「完成」回遊戲後生效。' : '切換後 S3-B 會重新開機，熱點會自動打開，等幾秒再回到這個網頁。';
 let osNow = 0;
 const osTabs = tabs(['Android', 'iPhone／iPad'], 0, async k => {
   const ios = k === 1;
-  if (!await ask(`改成「${ios ? 'iPhone／iPad' : 'Android'}」？`, 'S3-B 會重新開機，手機要重新接上。鍵位會保留。', '切換')) { osTabs.select(osNow); return; }
+  if (!P4 && !await ask(`改成「${ios ? 'iPhone／iPad' : 'Android'}」？`, 'S3-B 會重新開機，手機要重新接上。鍵位會保留。', '切換')) { osTabs.select(osNow); return; }
   try {
     const r = await (await fetch('/api/output', { method: 'POST', body: ios ? '1' : '0' })).json();
     if (!r.ok) { toast('切換失敗'); osTabs.select(osNow); return; }
     showOs(ios);
+    if (P4) { iosMode = ios; cursorUI(); draw(true); toast(`已改成 ${ios ? 'iPhone／iPad' : 'Android'}，按「完成」回遊戲後生效`); return; }
     toast('S3-B 重新開機中，約 10 秒後重新整理這個網頁');
     setTimeout(() => location.reload(), 10000);
   } catch (e) { toast('切換失敗'); osTabs.select(osNow); }
@@ -1576,7 +1599,7 @@ function showOs(ios) { osNow = ios ? 1 : 0; osTabs.select(osNow); $('#osNote').t
 showOs(false);
 
 fetch('/api/info').then(r => r.json()).then(i => {
-  $('#ssid').textContent = i.ssid;
+  if (!P4) $('#ssid').textContent = i.ssid;
   if (i.ios === undefined) $('#osSec').hidden = true;   // 舊韌體不能切換
   else showOs(i.ios);
   iosMode = !!i.ios;
@@ -1586,7 +1609,7 @@ fetch('/api/info').then(r => r.json()).then(i => {
   if (i.up === undefined) return;                       // 舊韌體沒有診斷
   const d = $('#diag');
   d.textContent = `連線診斷（開機 ${Math.round(i.up / 60)} 分鐘）：鍵鼠輸入斷線 ${i.drops} 次` + (i.drops ? `（最長 ${i.longest} ms）` : '') +
-    `，S3-A 重新開機 ${i.aboots} 次，S3-A 讀鍵鼠出錯 ${i.aerr} 次，懸浮窗心跳中斷 ${i.appgaps} 次，傳輸校驗錯誤 ${i.crc} 次。`;
+    (P4 ? `，讀鍵鼠出錯 ${i.aerr} 次。` : `，S3-A 重新開機 ${i.aboots} 次，S3-A 讀鍵鼠出錯 ${i.aerr} 次，懸浮窗心跳中斷 ${i.appgaps} 次，傳輸校驗錯誤 ${i.crc} 次。`);
   d.hidden = false;
 }).catch(() => {});
 const saved = localStorage.getItem('shot');

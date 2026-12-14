@@ -144,6 +144,7 @@ void applink_start(void)
 
 void applink_key_event(uint8_t code, bool down)
 {
+    if (!key_events) return;                // 沒有 APP 通道（P4 調鍵位模式）
     const uint8_t ev[2] = {code, down};
     xQueueSend(key_events, ev, 0);
 }

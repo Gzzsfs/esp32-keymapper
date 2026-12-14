@@ -2,6 +2,7 @@
 // 開機時熱點關閉；按一下 BOOT 打開（板上的燈亮藍色），再按一下或 5 分鐘沒人用網頁就關閉。
 // 手機或電腦連上熱點 CHY-xxxx，打開 http://192.168.4.1/CHY.html。網頁、Wi-Fi 和 lwIP 都在核心 0，
 // 映射迴圈和 USB 在核心 1。
+// P4 單板（KM_SINGLE）沒有 Wi-Fi：按 BOOT 重新開機變成 USB 網卡（p4-single/main/usb_net.c），網頁和 API 相同。
 #include "web.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,7 +10,6 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/gpio.h"
-#include "driver/rmt_tx.h"
 #include "esp_event.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
@@ -18,7 +18,12 @@
 #include "esp_system.h"
 #include "esp_netif.h"
 #include "esp_timer.h"
+#ifdef KM_SINGLE
+#include "usb_net.h"
+#else
+#include "driver/rmt_tx.h"
 #include "esp_wifi.h"
+#endif
 #include "nvs.h"
 #include "applink.h"
 #include "hand.h"
@@ -28,9 +33,15 @@
 #define DEFAULT_PASS "chylab123"
 #define TX_POWER     34          // 單位 0.25 dBm = 8.5 dBm：同一個房間夠用，少耗手機的電、少發熱
 #define KEY_RING     64
+#ifdef KM_SINGLE
+#define BOOT_GPIO    35          // WT9932P4-TINY 的 BOOT 鍵
+#else
 #define BOOT_GPIO    0           // 開發板的 BOOT 鍵；開機後可當普通按鍵，只有插電時按住才會進燒錄模式
+#endif
 #define IDLE_OFF_MS  (5 * 60 * 1000)
+#ifndef KM_SINGLE
 static const int LED_GPIO[] = {38, 48};   // 開發板的 RGB 燈：DevKitC-1 v1.1 在 38，v1.0 在 48，兩個都驅動
+#endif
 
 static const char *TAG = "web";
 
@@ -41,13 +52,19 @@ extern const char js_end[] asm("_binary_profile_js_end");
 extern const char hand_js_start[] asm("_binary_hand_js_start");
 extern const char hand_js_end[] asm("_binary_hand_js_end");
 
-static char ssid[16], pass[64];
+static char ssid[16];             // 網頁上顯示的名稱：Wi-Fi 熱點，或 P4 的編號
+#ifndef KM_SINGLE
+static char pass[64];
+#endif
 static volatile uint32_t last_use_ms;      // 最後一次有人用網頁（或連上熱點）
-static volatile bool want_off, want_config, want_restart, want_on;
+static volatile bool want_off;
+#ifndef KM_SINGLE
+static volatile bool want_config, want_restart, want_on;
 // 網頁切換輸出模式要重新開機；開機後熱點預設是關的，用這個記號讓熱點自動打開，網頁重新連上就能繼續
 #define RESUME_MAGIC 0x57494649u
 static RTC_NOINIT_ATTR uint32_t wifi_resume;
 static bool wifi_on;
+#endif
 
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 static void used(void) { last_use_ms = now_ms(); }
@@ -210,6 +227,7 @@ static esp_err_t get_info(httpd_req_t *r)
     return send_json(r, out);
 }
 
+#ifndef KM_SINGLE
 // ---------------------------------------------------------------- Wi-Fi
 
 static void apply_wifi(void)
@@ -245,6 +263,7 @@ static esp_err_t post_wifi(httpd_req_t *r)
     }
     return send_json(r, ok ? "{\"ok\":1}" : "{\"ok\":0}");
 }
+#endif
 
 // 輸出模式：內容 "0" = Android、"1" = iOS。存好後回覆，稍後在 wifi_task 重新開機
 static esp_err_t post_output(httpd_req_t *r)
@@ -254,7 +273,11 @@ static esp_err_t post_output(httpd_req_t *r)
     bool ok = n == 1 && (buf[0] == '0' || buf[0] == '1');
     if (ok && (buf[0] == '1') != usb_ios()) {
         ok = app_set_ios(buf[0] == '1');
+#ifdef KM_SINGLE
+        if (ok) usb_net_mode(buf[0] == '1');        // 現在是網卡，不用馬上重開；回遊戲時本來就會重新開機
+#else
         if (ok) want_restart = true;
+#endif
     }
     return send_json(r, ok ? "{\"ok\":1}" : "{\"ok\":0}");
 }
@@ -277,6 +300,73 @@ static esp_err_t post_off(httpd_req_t *r)
     return send_json(r, "{\"ok\":1}");
 }
 
+#define TRY(x) do { esp_err_t e_ = (x); if (e_ != ESP_OK) { ESP_LOGE(TAG, "%s：%s", #x, esp_err_to_name(e_)); return false; } } while (0)
+
+static bool http_start(void)
+{
+    httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+    cfg.core_id = 0;
+    cfg.stack_size = 6144;
+    cfg.max_uri_handlers = 16;              // 目前用 13 個
+    cfg.max_open_sockets = 5;
+    cfg.lru_purge_enable = true;
+    httpd_handle_t srv;
+    TRY(httpd_start(&srv, &cfg));
+    const httpd_uri_t uris[] = {
+        {.uri = "/CHY.html", .method = HTTP_GET, .handler = get_html},
+        {.uri = "/profile.js", .method = HTTP_GET, .handler = get_js},
+        {.uri = "/hand.js", .method = HTTP_GET, .handler = get_hand_js},
+        {.uri = "/api/hand", .method = HTTP_GET, .handler = get_hand},
+        {.uri = "/api/hand", .method = HTTP_POST, .handler = post_hand},
+        {.uri = "/api/profile", .method = HTTP_GET, .handler = get_profile},
+        {.uri = "/api/profile", .method = HTTP_POST, .handler = post_profile},
+        {.uri = "/api/poll", .method = HTTP_GET, .handler = get_poll},
+        {.uri = "/api/info", .method = HTTP_GET, .handler = get_info},
+#ifndef KM_SINGLE
+        {.uri = "/api/wifi", .method = HTTP_POST, .handler = post_wifi},
+#endif
+        {.uri = "/api/wifi/off", .method = HTTP_POST, .handler = post_off},
+        {.uri = "/api/output", .method = HTTP_POST, .handler = post_output},
+        {.uri = "/api/dummy", .method = HTTP_POST, .handler = post_dummy},
+    };
+    for (size_t i = 0; i < sizeof uris / sizeof uris[0]; i++) httpd_register_uri_handler(srv, &uris[i]);
+    httpd_register_err_handler(srv, HTTPD_404_NOT_FOUND, not_found);
+    return true;
+}
+
+#ifdef KM_SINGLE
+// ---------------------------------------------------------------- P4：BOOT 鍵切換遊戲／調鍵位
+
+// BOOT 放開時才重新開機：按著重開，晶片可能以為要進燒錄模式
+static void button_task(void *arg)
+{
+    int low = 0;
+    while (true) {
+        vTaskDelay(pdMS_TO_TICKS(20));
+        if (gpio_get_level(BOOT_GPIO) == 0) { if (low < 1000) low++; continue; }
+        const bool pressed = low >= 2;                     // 按住 40ms 才算，避免彈跳
+        low = 0;
+        if (pressed) p4_net_reboot(!p4_net_mode());
+        if (want_off) { vTaskDelay(pdMS_TO_TICKS(400)); p4_net_reboot(false); }       // 網頁按「完成」：先讓回覆送出去
+        if (p4_net_mode() && (int32_t)(now_ms() - last_use_ms) > IDLE_OFF_MS) { ESP_LOGI(TAG, "5 分鐘沒人用網頁"); p4_net_reboot(false); }
+    }
+}
+
+void web_start(void)
+{
+    uint8_t mac[6];
+    esp_efuse_mac_get_default(mac);
+    snprintf(ssid, sizeof ssid, "P4-%02X%02X", mac[4], mac[5]);
+    const gpio_config_t boot = {.pin_bit_mask = 1ULL << BOOT_GPIO, .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE};
+    gpio_config(&boot);
+    if (p4_net_mode()) {
+        used();
+        if (esp_event_loop_create_default() != ESP_OK || !p4_net_start() || !http_start()) ESP_LOGE(TAG, "網頁打不開，按 BOOT 回遊戲模式");
+    }
+    xTaskCreatePinnedToCore(button_task, "boot_btn", 4096, NULL, 3, NULL, 0);
+}
+
+#else
 // ---------------------------------------------------------------- 燈和 BOOT 鍵
 
 static rmt_channel_handle_t led_ch[2];
@@ -350,8 +440,6 @@ static void wifi_task(void *arg)
     }
 }
 
-#define TRY(x) do { esp_err_t e_ = (x); if (e_ != ESP_OK) { ESP_LOGE(TAG, "%s：%s", #x, esp_err_to_name(e_)); return false; } } while (0)
-
 // 第一次按 BOOT 才啟動 Wi-Fi 和網頁伺服器：平常打遊戲時 Wi-Fi 驅動完全不載入
 static bool net_init(void)
 {
@@ -368,31 +456,7 @@ static bool net_init(void)
     apply_wifi();
     esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_AP_STACONNECTED, on_wifi_event, NULL);
 
-    httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.core_id = 0;
-    cfg.stack_size = 6144;
-    cfg.max_uri_handlers = 16;              // 目前用 13 個
-    cfg.max_open_sockets = 5;
-    cfg.lru_purge_enable = true;
-    httpd_handle_t srv;
-    TRY(httpd_start(&srv, &cfg));
-    const httpd_uri_t uris[] = {
-        {.uri = "/CHY.html", .method = HTTP_GET, .handler = get_html},
-        {.uri = "/profile.js", .method = HTTP_GET, .handler = get_js},
-        {.uri = "/hand.js", .method = HTTP_GET, .handler = get_hand_js},
-        {.uri = "/api/hand", .method = HTTP_GET, .handler = get_hand},
-        {.uri = "/api/hand", .method = HTTP_POST, .handler = post_hand},
-        {.uri = "/api/profile", .method = HTTP_GET, .handler = get_profile},
-        {.uri = "/api/profile", .method = HTTP_POST, .handler = post_profile},
-        {.uri = "/api/poll", .method = HTTP_GET, .handler = get_poll},
-        {.uri = "/api/info", .method = HTTP_GET, .handler = get_info},
-        {.uri = "/api/wifi", .method = HTTP_POST, .handler = post_wifi},
-        {.uri = "/api/wifi/off", .method = HTTP_POST, .handler = post_off},
-        {.uri = "/api/output", .method = HTTP_POST, .handler = post_output},
-        {.uri = "/api/dummy", .method = HTTP_POST, .handler = post_dummy},
-    };
-    for (size_t i = 0; i < sizeof uris / sizeof uris[0]; i++) httpd_register_uri_handler(srv, &uris[i]);
-    httpd_register_err_handler(srv, HTTPD_404_NOT_FOUND, not_found);
+    TRY(http_start() ? ESP_OK : ESP_FAIL);
     failed = false;
     ready = true;
     return true;
@@ -421,3 +485,4 @@ void web_start(void)
     if (resume) want_on = true;
     ESP_LOGI(TAG, "按 BOOT 打開 Wi-Fi 熱點 %s 調整鍵位", ssid);
 }
+#endif
