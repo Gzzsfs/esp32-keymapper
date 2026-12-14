@@ -13,8 +13,8 @@
 #include <string>
 #include <vector>
 
-#define APP_VERSION L"1.3.1"
-#define APP_BUILD 10301             // 主×10000＋次×100＋修，和伺服器 update.json 的 code、min 比
+#define APP_VERSION L"1.3.2"
+#define APP_BUILD 10302             // 主×10000＋次×100＋修，和伺服器 update.json 的 code、min 比
 #define NEED_FW 2026121402          // 這版程式需要的 S3-B 固件（touch-side/main/version.h 的 FW_BUILD）
 #define APP_NOTICE L"本軟件為抖音（我是學生）閒魚（我是學生）QQ（陈皓月）開發，如果你是通過購買得來那麼恭喜妳被騙了"
 

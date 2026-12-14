@@ -100,8 +100,8 @@ bool apply(const std::vector<uint8_t> &raw)      // 回傳簽名對不對、看�
     if (m["seq"].n < seq) { trace("更新清單是舊的，不理它"); return false; }
     seq = m["seq"].n;
     rollout = w["rollout"].t == Json::NUM ? (int)w["rollout"].n : 100;
-    quark = m["quark"].s.compare(0, 21, "https://pan.quark.cn/") ? "" : m["quark"].s;
-    quark_code = m["quarkCode"].s;
+    quark = m["quarkWin"].s.compare(0, 21, "https://pan.quark.cn/") ? "" : m["quarkWin"].s;      // quark 是 APP 的資料夾
+    quark_code = m["quarkWinCode"].s;
     fw_latest = (int)m["firmware"]["b"]["build"].n;     // 固件庫裡最新的 S3-B 固件
     code = (int)w["code"].n;
     min_code = (int)w["min"].n;

@@ -8,7 +8,7 @@
   出事了，馬上解除強制：
     python3 tools/app_release.py --relax android|windows|both
   放量：--rollout N 單獨用 = 把目前這版改成推給百分之 N
-  夸克網盤資料夾：--quark https://pan.quark.cn/s/… [--quark-code 提取碼]，設一次就一直沿用；沒設過不能發佈新版
+  夸克網盤資料夾：--quark（APP 的）、--quark-windows（Windows 版的）https://pan.quark.cn/s/…?pwd=提取碼，設一次就一直沿用；沒設過不能發佈那一端的新版
   只換了板子固件：不帶參數執行一次
   --out 換輸出資料夾（試跑用）
 
@@ -124,7 +124,7 @@ def main():
     ap.add_argument("--force", choices=("android", "windows", "both"))
     ap.add_argument("--relax", choices=("android", "windows", "both"))
     ap.add_argument("--quark")
-    ap.add_argument("--quark-code")
+    ap.add_argument("--quark-windows")
     ap.add_argument("--out", type=Path, default=OUT)
     ap.add_argument("--key", type=Path, default=update_sign.KEYS / "main.pem", help="主金鑰丟了就用 backup.pem")
     o = ap.parse_args()
@@ -141,12 +141,16 @@ def main():
     data = json.loads(update_sign.unseal(signed.read_bytes(), keys)) if signed.exists() else json.loads(plain.read_text("utf-8")) if plain.exists() else {}
     old_plain = json.loads(plain.read_text("utf-8")) if plain.exists() else {}
 
-    if o.quark:
-        if not re.fullmatch(r"https://pan\.quark\.cn/s/[0-9A-Za-z]+(\?pwd=\w+)?(#\S*)?", o.quark):
+    for link, name in ((o.quark, "quark"), (o.quark_windows, "quarkWin")):     # APP 2.9.7 讀 quark，Windows 1.3.2 起讀 quarkWin
+        if not link:
+            continue
+        m = re.fullmatch(r"https://pan\.quark\.cn/s/[0-9A-Za-z]+(?:\?pwd=(\w+))?", link)
+        if not m:
             sys.exit("夸克鏈接要是 https://pan.quark.cn/s/… 的分享鏈接")
-        data["quark"], data["quarkCode"] = o.quark, o.quark_code or ""
-    if not data.get("quark"):
-        sys.exit("還沒有夸克網盤的資料夾鏈接，請先向用戶要，用 --quark 設定（設一次就好）")
+        data[name], data[name + "Code"] = link, m[1] or ""
+    for key, name in (("android", "quark"), ("windows", "quarkWin")):
+        if key in new and not data.get(name):
+            sys.exit(f"還沒有{NAMES[key]}的夸克網盤資料夾鏈接，請先向用戶要，用 --{'quark' if key == 'android' else 'quark-windows'} 設定（設一次就好）")
 
     data["firmware"] = lib = firmware(data.get("firmware", {}))
     for key, src in new.items():
@@ -207,7 +211,9 @@ def main():
             legacy[key] = {**old_plain[key], "min": min(old_plain[key]["min"], d["min"] if d else 0)}
     plain.write_text(json.dumps(legacy, ensure_ascii=False, indent=2) + "\n", "utf-8")
 
-    print(f"第 {data['seq']} 份清單，夸克：{data['quark']}" + (f"（提取碼 {data['quarkCode']}）" if data.get("quarkCode") else ""))
+    print(f"第 {data['seq']} 份清單")
+    for key, name in (("android", "quark"), ("windows", "quarkWin")):
+        print(f"{NAMES[key]}的夸克：{data.get(name) or '還沒有'}")
     for key in ("android", "windows"):
         if key in data:
             d = data[key]

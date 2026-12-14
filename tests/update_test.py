@@ -156,13 +156,14 @@ out.mkdir()
 app = int(__import__("re").search(r"#define FW_APP_MIN (\d+)", (ROOT / "touch-side/main/version.h").read_text()).group(1))
 now = int(__import__("re").search(r"#define FW_BUILD (\d+)", (ROOT / "touch-side/main/version.h").read_text()).group(1))
 (lib / "manifest.json").write_text('{"firmwares": []}')
-QUARK = "https://pan.quark.cn/s/abc123"
+QUARK = "https://pan.quark.cn/s/abc123?pwd=Ab1c"
 new = ("--android", T / "x.apk", "--notes", "n")
 assert "夸克" in release(*new)                                                      # 沒有夸克鏈接不給發
 assert "夸克" in release(*new, "--quark", "https://example.com/s/1")
 assert not (out / "update.signed").exists()
 assert release(*new, "--quark", QUARK, "--rollout", 10) is None
 s, p = lists()
+assert s["quarkCode"] == "Ab1c" and "quarkWin" not in s
 assert s["seq"] == 1 and s["quark"] == QUARK and s["android"]["rollout"] == 10 and s["android"]["min"] == 42 and s["android"]["sdk"] == 26
 assert p["android"]["code"] == 42                                                   # 舊版看不懂放量：先不給
 assert release("--force", "android") is None
@@ -170,6 +171,7 @@ s, p = lists()
 assert s["seq"] == 2 and s["quark"] == QUARK and s["android"]["min"] == 48 == p["android"]["min"] and s["android"]["rollout"] == 100
 (T / "x.apk").write_bytes(b"apk two")
 assert "加版本號" in release(*new)
+assert "Windows 版的夸克" in release("--windows", T / "x.apk", "--notes", "n")           # 兩端各用自己的資料夾
 assert release("--relax", "both") is None
 s, p = lists()
 assert s["seq"] == 3 and s["android"]["min"] == 0 == p["android"]["min"]
