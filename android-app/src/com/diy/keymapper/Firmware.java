@@ -114,11 +114,13 @@ final class Firmware {
         return d;
     }
 
-    private static byte[] get(String url, Progress p, int expect) throws IOException {
+    /** expect = 應該有多大，0 = 不知道（讀清單，最多 4 MB）。伺服器給得太多就中止。 */
+    static byte[] get(String url, Progress p, int expect) throws IOException {
         HttpURLConnection h = (HttpURLConnection) new URL(url).openConnection();
         h.setConnectTimeout(10000);
         h.setReadTimeout(15000);
         h.setUseCaches(false);
+        h.setRequestProperty("User-Agent", "CHY-keymapper");   // 預設會帶手機型號
         try {
             int code = h.getResponseCode();
             if (code != 200) throw new IOException("伺服器回應 " + code);
@@ -128,6 +130,7 @@ final class Firmware {
             try (InputStream in = h.getInputStream()) {
                 for (int n; (n = in.read(buf)) > 0; ) {
                     o.write(buf, 0, n);
+                    if (o.size() > (expect > 0 ? expect : 4 << 20)) throw new IOException("下載的檔案大小不對，請再試一次");
                     if (p != null) p.set(o.size(), total);
                 }
             }

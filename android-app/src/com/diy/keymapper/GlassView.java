@@ -180,9 +180,9 @@ final class GlassView extends FrameLayout {
             nested = outer != null;
             if (nested && !keep) level = 0;
             if (!lens && source != null && !ui.overGame) {   // 投影：用系統的高度陰影，越上層越高、陰影越大越深；透明玻璃不投影
-                v.setElevation(clear ? 0 : (ui.flat ? 8 : level == 2 ? 14 : level == 1 ? 4 : 3) * ui.dp);
+                v.setElevation(clear ? 0 : (source instanceof Veil ? 6 : ui.flat ? 8 : level == 2 ? 14 : level == 1 ? 4 : 3) * ui.dp);
                 if (Build.VERSION.SDK_INT >= 28) {           // 主題的 spotShadowAlpha 是 1，深淺由顏色的透明度決定
-                    float k = ui.flat ? (ui.dark ? .5f : .2f) : level == 2 ? FLOAT_SHADOW : CARD_SHADOW;   // 素色頁面上投影要淡
+                    float k = source instanceof Veil ? (ui.dark ? .3f : .15f) : ui.flat ? (ui.dark ? .5f : .2f) : level == 2 ? FLOAT_SHADOW : CARD_SHADOW;   // 素色頁面上投影要淡
                     v.setOutlineSpotShadowColor(Color.argb(Math.round(255 * k), 0, 0, 0));
                     v.setOutlineAmbientShadowColor(Color.argb(Math.round(255 * Math.min(1, k * 2)), 0, 0, 0));
                 }
@@ -322,7 +322,7 @@ final class GlassView extends FrameLayout {
             // 自己被放大時以中心對齊，底下的內容跟著放大，像透鏡一樣
             float ox = there[0] - here[0] + host.getWidth() * (1 - host.getScaleX()) / 2, oy = there[1] - here[1] + host.getHeight() * (1 - host.getScaleY()) / 2;
             float k = source.getScaleX();
-            int v = source instanceof HandSky ? ((HandSky) source).version : -1;
+            int v = source instanceof HandSky ? ((HandSky) source).version : source instanceof Veil ? ((Veil) source).version : -1;
             if (v >= 0 && node.hasDisplayList() && v == lastV && ox == lastX && oy == lastY && k == lastK) return;   // 底圖靜止、自己也沒動：沿用上次的
             lastX = ox; lastY = oy; lastK = k; lastV = v;
             RecordingCanvas c = node.beginRecording();

@@ -17,9 +17,11 @@
 #include "esp_timer.h"
 #include "nvs_flash.h"
 #include "applink.h"
+#include "version.h"
 #include "kmlink.h"
 #include "mapper.h"
 #include "usb.h"
+#include "usbid.h"
 #include "web.h"
 
 static const char *TAG = "touch";
@@ -54,7 +56,7 @@ static bool edit_mode;
 static uint8_t edit_src;                    // EDIT_APP | EDIT_WEB
 static uint32_t web_edit_ms;                // 網頁最後一次要求保持編輯的時間
 static volatile bool link_up;
-static volatile uint8_t link_flags;
+static volatile uint8_t link_flags, link_diag;
 
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
@@ -179,6 +181,41 @@ static bool load_ios(void)
         nvs_close(h);
     }
     return v == 1;
+}
+
+// 沿用 fresh 和 rename 的設定。新開關未設定時預設開，不在啟動時寫入 NVS。
+static const char *const option_keys[ID_COUNT] = {
+    [ID_SERIAL]="fresh", [ID_PRODUCT]="rename", [ID_MAKER]="maker",
+    [ID_INTERFACE]="iface", [ID_REVISION]="revision", [ID_PAIR]="pair"
+};
+
+unsigned app_usb_options(void)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("usb", NVS_READONLY, &h);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return ID_BIT(ID_COUNT) - 1;
+    if (err != ESP_OK) return 0;
+    unsigned mask = 0;
+    for (unsigned i = 0; i < ID_COUNT; ++i) {
+        uint8_t v = 0;
+        err = nvs_get_u8(h, option_keys[i], &v);
+        if (err == ESP_ERR_NVS_NOT_FOUND || (err == ESP_OK && v == 1)) mask |= ID_BIT(i);
+    }
+    nvs_close(h);
+    return mask;
+}
+
+bool app_set_usb_option(unsigned option, bool on)
+{
+    if (option >= ID_COUNT) return false;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("usb", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_u8(h, option_keys[option], on);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    return err == ESP_OK;
 }
 
 bool app_set_ios(bool on)
@@ -415,6 +452,8 @@ uint8_t app_on_flags(void)
            edit_mode << 3 | mapper.game_mode << 4 | (raw_len ? 32 : 0);
 }
 
+uint8_t app_on_diag(void) { return link_diag; }
+
 // 懸浮窗在線時才能顯示游標。USB 傳輸在鎖外執行。
 static bool cursor_requested;
 static uint32_t cursor_request_ms;
@@ -573,6 +612,7 @@ static void map_task(void *arg)
         else if (up && have_session) diag_a_errors += (uint8_t)(errs - a_errs) & 0x3F;
         if (up) { session = in.session; have_session = true; a_errs = errs; }
         link_flags = up ? in.flags : 0;
+        link_diag = up ? in.diag : 0;
         if (!up) {
             bool on = mapper.cursor_on;                  // 短暫斷線後游標還在，不用重按切換鍵
             mapper_release(&mapper);
@@ -616,12 +656,13 @@ static void map_task(void *arg)
         if (probe.n) { probe_step(now, panel); min_ms = 0; }
         xSemaphoreGive(lock);
         usb_send_touch(panel, now, min_ms);
-        if (usb_ios()) usb_send_mouse(mb, mdx, mdy, 0);
+        if (usb_ios()) usb_send_mouse(mb, mdx, mdy);
     }
 }
 
 void app_main(void)
 {
+    puts(FW_TAG);
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
@@ -649,7 +690,8 @@ void app_main(void)
         mapper.catchup_window = 3;          // 起步、換手累積的位移 3 步補完（原本 12 步，iOS 起步慢半拍）
         mapper.cursor_system = true;        // 遊戲游標用 AssistiveTouch 的系統指標（iPhone 上沒有 APP 畫游標）
     }
-    usb_init(ios);
+    usb_init(ios, app_usb_options());
+    if (usb_fresh_serial()) ESP_LOGI(TAG, "USB 序號每次插電更換，這次是 %s（重啟原因 %d）", usb_fresh_serial(), esp_reset_reason());
     ESP_LOGI(TAG, "輸出模式：%s", ios ? "iOS（滑鼠+觸控板，手機要開「輔助使用 → 縮放」）" : "Android（觸控螢幕）");
     applink_start();
     open_uart(&sources[0], KMLINK_BAUD, 17, 18);
@@ -668,7 +710,8 @@ void app_main(void)
         bool app = cursor_requested && now_ms() - cursor_request_ms < 3000;
         xSemaphoreGive(lock);
         // ios=（2026-12 起）：輸出模式 0 Android、1 iOS，Windows 程式的「手機系統」按鈕用；舊版 Windows 程式只讀前四個欄位
-        printf("#KM phone=%d app=%d src=%d flags=%u ios=%d\n", usb_mounted(), app, active_src, app_on_flags(), usb_ios());
+        // fw=（2026-12-14 第 2 版起）：固件版本，見 version.h
+        printf("#KM phone=%d app=%d src=%d flags=%u ios=%d fw=%lu\n", usb_mounted(), app, active_src, app_on_flags(), usb_ios(), (unsigned long)FW_BUILD);
         if (usb_ios()) usb_pad_dump();
         if (tick & 1) continue;
         uint32_t n = usb_touch_reports(), busy, gap, downs;

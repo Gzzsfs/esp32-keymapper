@@ -13,7 +13,10 @@
 #include <string>
 #include <vector>
 
-#define APP_VERSION L"1.2.1"
+#define APP_VERSION L"1.3.1"
+#define APP_BUILD 10301             // 主×10000＋次×100＋修，和伺服器 update.json 的 code、min 比
+#define NEED_FW 2026121402          // 這版程式需要的 S3-B 固件（touch-side/main/version.h 的 FW_BUILD）
+#define APP_NOTICE L"本軟件為抖音（我是學生）閒魚（我是學生）QQ（陈皓月）開發，如果你是通過購買得來那麼恭喜妳被騙了"
 
 // 啟動和錯誤記錄，寫在 %TEMP%\keymapper-pc.log（main.cpp）
 void trace(const char *fmt, ...);
@@ -35,6 +38,7 @@ struct BoardStatus {
     int src = -1;                   // 板子目前用的輸入：0 = S3-A，1 = 電腦，-1 = 都沒有
     unsigned flags = 0;
     int ios = -1;                   // 板子的輸出模式：0 Android、1 iPhone／iPad、-1 = 不知道（舊版韌體不回報）
+    int fw = 0;                     // 板子的固件版本（年月日＋當天第幾版），0 = 舊固件不會回報
     std::wstring port;
 };
 
@@ -89,6 +93,33 @@ void start(HWND notify, const Firmware &fw, bool target_b, int mode, const std::
 State state();
 float overall(const State &s);              // 0–1，各步驟加權
 void reset();                               // 完成／失敗後回到平常
+}
+
+// ================================================================ update.cpp：程式更新
+
+#define WM_UPDATE    (WM_APP + 4)   // 更新的狀態變了
+
+namespace update {
+enum { IDLE, LOADING, FAILED, RESTART };    // RESTART = 已經換成新版，等主視窗重新打開
+struct State {
+    int state = IDLE;
+    float fraction = 0;
+    bool available = false, forced = false, checking = false, check_failed = false;
+    bool quark = false;                     // 有夸克網盤可以下載
+    std::wstring version, notes, error;
+};
+bool after_restart(const wchar_t *cmd);     // 程式一開始：剛換成新版就等舊的程式放手。回傳 true = 新版打不開，剛換回這一版
+void start(HWND notify);                    // 讀上次存的清單，再問伺服器
+void check(bool now = false);               // now = 使用者自己按的
+void tick();                                // 定時呼叫：讀到過就每 6 小時、沒讀到就每分鐘再問一次；新版跑起來後告訴舊的程式、刪掉舊檔
+void download();                            // 下載、核對、換掉自己
+bool relaunch();                            // 打開新的程式；成功後這一個要關視窗，最後呼叫 watch
+void watch();                               // 程式要結束時：等新版真的跑起來，跑不起來就換回舊版再打開
+void revert();
+State state();
+std::wstring url();                         // 自己下載的網址：夸克網盤，沒有就是伺服器上的檔案
+std::wstring url_code();                    // 夸克的提取碼，可能是空的
+int want_fw();                              // S3-B 應該有的固件版本：這版程式需要的、伺服器上最新的，取新的那個
 }
 
 // ================================================================ gfx.cpp：彈簧、玻璃、文字、圖示

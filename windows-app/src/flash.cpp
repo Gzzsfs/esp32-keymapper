@@ -4,23 +4,13 @@
 // 已經在下載模式的 USB-Serial-JTAG（303A:1001，按住 BOOT 插 USB 口）也能燒。
 // Windows 沒有內建 zlib，用不壓縮的 FLASH_BEGIN／FLASH_DATA；固件本身只能壓到七成，差別不大。
 #include "app.h"
-#include <winhttp.h>
-#include <bcrypt.h>
-#include <shlobj.h>
-#include <map>
+#include "net.h"
 
 namespace {
 
-// ================================================================ 小工具
+const std::wstring BASE = L"/flasher/firmware/";
 
-std::wstring wide(const std::string &s)
-{
-    if (s.empty()) return L"";
-    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
-    std::wstring w(n, 0);
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), &w[0], n);
-    return w;
-}
+// ================================================================ 小工具
 
 std::wstring kb(long long n)
 {
@@ -30,146 +20,8 @@ std::wstring kb(long long n)
     return b;
 }
 
-struct Fail { std::wstring msg; };
-[[noreturn]] void fail(const std::wstring &m) { throw Fail{m}; }
-
-std::string hash_hex(const wchar_t *alg, const uint8_t *d, size_t n)
-{
-    BCRYPT_ALG_HANDLE a = nullptr;
-    BCRYPT_HASH_HANDLE h = nullptr;
-    uint8_t out[32];
-    DWORD len = 0, got = 0;
-    std::string hex;
-    if (BCryptOpenAlgorithmProvider(&a, alg, nullptr, 0) == 0) {
-        BCryptGetProperty(a, BCRYPT_HASH_LENGTH, (PUCHAR)&len, sizeof len, &got, 0);
-        if (len <= sizeof out && BCryptCreateHash(a, &h, nullptr, 0, nullptr, 0, 0) == 0) {
-            BCryptHashData(h, (PUCHAR)d, (ULONG)n, 0);
-            BCryptFinishHash(h, out, len, 0);
-            BCryptDestroyHash(h);
-            char b[3];
-            for (DWORD i = 0; i < len; i++) { snprintf(b, 3, "%02x", out[i]); hex += b; }
-        }
-        BCryptCloseAlgorithmProvider(a, 0);
-    }
-    return hex;
-}
-
-std::string md5(const uint8_t *d, size_t n) { return hash_hex(BCRYPT_MD5_ALGORITHM, d, n); }
-std::string sha256(const std::vector<uint8_t> &d) { return hash_hex(BCRYPT_SHA256_ALGORITHM, d.data(), d.size()); }
-
 uint32_t u32(const uint8_t *b) { return b[0] | b[1] << 8 | b[2] << 16 | (uint32_t)b[3] << 24; }
 void put32(std::vector<uint8_t> &v, uint32_t x) { for (int i = 0; i < 4; i++) v.push_back((uint8_t)(x >> (8 * i))); }
-
-// ================================================================ HTTPS
-
-const wchar_t *HOST = L"chenhaoyue.top";
-const std::wstring BASE = L"/flasher/firmware/";
-
-std::vector<uint8_t> http_get(const std::wstring &path, std::function<void(long long, long long)> progress, long long expect)
-{
-    HINTERNET s = WinHttpOpen(L"CHY-keymapper-pc/" APP_VERSION, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, nullptr, nullptr, 0);
-    if (!s) fail(L"網路初始化失敗");
-    WinHttpSetTimeouts(s, 10000, 10000, 15000, 20000);
-    HINTERNET c = WinHttpConnect(s, HOST, INTERNET_DEFAULT_HTTPS_PORT, 0);
-    HINTERNET r = c ? WinHttpOpenRequest(c, L"GET", path.c_str(), nullptr, nullptr, nullptr, WINHTTP_FLAG_SECURE | WINHTTP_FLAG_REFRESH) : nullptr;
-    std::vector<uint8_t> out;
-    bool ok = r && WinHttpSendRequest(r, nullptr, 0, nullptr, 0, 0, 0) && WinHttpReceiveResponse(r, nullptr);
-    DWORD code = 0, sz = sizeof code;
-    if (ok) WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &code, &sz, nullptr);
-    if (ok && code == 200) {
-        long long total = expect;
-        wchar_t lenbuf[32];
-        DWORD lb = sizeof lenbuf;
-        if (WinHttpQueryHeaders(r, WINHTTP_QUERY_CONTENT_LENGTH, nullptr, lenbuf, &lb, nullptr)) total = _wtoi64(lenbuf);
-        uint8_t buf[16384];
-        for (DWORD n = 0;;) {
-            if (!WinHttpReadData(r, buf, sizeof buf, &n)) { ok = false; break; }
-            if (!n) break;
-            out.insert(out.end(), buf, buf + n);
-            if (progress) progress((long long)out.size(), total);
-        }
-    }
-    for (HINTERNET x : {r, c, s}) if (x) WinHttpCloseHandle(x);
-    if (!ok) fail(L"連不上伺服器，請檢查網路");
-    if (code != 200) fail(L"伺服器回應 " + std::to_wstring(code));
-    return out;
-}
-
-// ================================================================ 最小的 JSON（只為了讀 manifest.json）
-
-struct Json {
-    enum { NUL, NUM, STR, ARR, OBJ, BOOL } t = NUL;
-    double n = 0;
-    std::string s;
-    std::vector<Json> a;
-    std::map<std::string, Json> o;
-    const Json &operator[](const char *k) const { static Json none; auto it = o.find(k); return it == o.end() ? none : it->second; }
-};
-
-struct Parser {
-    const char *p, *e;
-    void ws() { while (p < e && (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t')) p++; }
-    std::string str() {
-        std::string out;
-        p++;
-        while (p < e && *p != '"') {
-            if (*p == '\\' && p + 1 < e) {
-                p++;
-                char c = *p++;
-                if (c == 'n') out += '\n';
-                else if (c == 't') out += '\t';
-                else if (c == 'u' && p + 4 <= e) {
-                    unsigned v = (unsigned)strtoul(std::string(p, 4).c_str(), nullptr, 16);
-                    p += 4;
-                    if (v < 0x80) out += (char)v;
-                    else if (v < 0x800) { out += (char)(0xC0 | v >> 6); out += (char)(0x80 | (v & 63)); }
-                    else { out += (char)(0xE0 | v >> 12); out += (char)(0x80 | ((v >> 6) & 63)); out += (char)(0x80 | (v & 63)); }
-                } else out += c;
-            } else out += *p++;
-        }
-        p++;
-        return out;
-    }
-    Json val(int depth = 0) {
-        Json j;
-        ws();
-        if (p >= e || depth > 32) return j;
-        if (*p == '{') {
-            j.t = Json::OBJ;
-            p++;
-            for (ws(); p < e && *p != '}'; ws()) {
-                if (*p == ',') { p++; continue; }
-                if (*p != '"') { p = e; break; }
-                std::string k = str();
-                ws();
-                if (p < e && *p == ':') p++;
-                j.o[k] = val(depth + 1);
-            }
-            p++;
-        } else if (*p == '[') {
-            j.t = Json::ARR;
-            p++;
-            for (ws(); p < e && *p != ']'; ws()) {
-                if (*p == ',') { p++; continue; }
-                j.a.push_back(val(depth + 1));
-            }
-            p++;
-        } else if (*p == '"') {
-            j.t = Json::STR;
-            j.s = str();
-        } else if (*p == 't' || *p == 'f' || *p == 'n') {
-            j.t = *p == 'n' ? Json::NUL : Json::BOOL;
-            j.n = *p == 't';
-            while (p < e && isalpha((unsigned char)*p)) p++;
-        } else {
-            j.t = Json::NUM;
-            char *end;
-            j.n = strtod(p, &end);
-            p = end > p ? end : p + 1;
-        }
-        return j;
-    }
-};
 
 // ================================================================ 串口
 
@@ -443,15 +295,6 @@ void progress(float f, const std::wstring *detail = nullptr)
     post(false);
 }
 
-std::wstring cache_dir()
-{
-    wchar_t base[MAX_PATH];
-    if (FAILED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, base))) GetTempPathW(MAX_PATH, base);
-    std::wstring d = std::wstring(base) + L"\\CHY-keymapper";
-    CreateDirectoryW(d.c_str(), nullptr);
-    return d;
-}
-
 std::vector<uint8_t> fetch(const flash::Firmware &fw)
 {
     std::wstring file = cache_dir() + L"\\fw-" + wide(fw.sha256) + L".bin";
@@ -629,9 +472,7 @@ void flash::load_list(HWND n, bool force)
         std::vector<Firmware> out;
         std::wstring err;
         try {
-            std::vector<uint8_t> raw = http_get(BASE + L"manifest.json", nullptr, 0);
-            Parser p = {(const char *)raw.data(), (const char *)raw.data() + raw.size()};
-            Json m = p.val();
+            Json m = parse_json(http_get(BASE + L"manifest.json", nullptr, 0));
             for (const Json &f : m["firmwares"].a)
                 for (const Json &b : f["builds"].a) {
                     if (b["chipFamily"].s != "ESP32-S3" || b["parts"].a.size() != 1) continue;

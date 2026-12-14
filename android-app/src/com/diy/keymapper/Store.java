@@ -93,7 +93,7 @@ final class Store {
         for (Profile.Node n : p.nodes)
             ns.put(new JSONObject().put("type", n.type).put("code", n.code).put("x", n.x).put("y", n.y).put("x2", n.x2).put("y2", n.y2)
                     .put("size", n.size).put("menuR", n.menuR).put("menuSens", n.menuSens)
-                    .put("mode", n.mode).put("holdMs", n.holdMs).put("repeatMs", n.repeatMs).put("radius", n.radius).put("bagHold", n.bagHold));
+                    .put("mode", n.mode).put("holdMs", n.holdMs).put("repeatMs", n.repeatMs).put("radius", n.radius).put("bagHold", n.bagHold).put("stopRun", n.stopRun));
         return o.put("nodes", ns);
     }
 
@@ -131,6 +131,7 @@ final class Store {
             n.repeatMs = Math.max(Profile.REPEAT_MIN, Math.min(5000, j.optInt("repeatMs", 100)));
             n.radius = Math.max(1, Math.min(255, j.optInt("radius", Profile.RADIUS)));
             n.bagHold = j.optBoolean("bagHold", false);           // APP 2.6.5 新增
+            n.stopRun = j.optBoolean("stopRun", false);           // APP 2.9.1 新增
             p.nodes.add(n);
         }
         return p;

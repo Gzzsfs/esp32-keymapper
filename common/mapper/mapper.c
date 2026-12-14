@@ -478,6 +478,9 @@ static bool press_node(mapper_t *m, const profile_t *p, int i, uint32_t now)
     m->node[i].start_ms = now;
     m->node[i].latched = true;
     m->node[i].mx = m->node[i].my = 0;
+    // 遊戲會因為這個鍵停止奔跑（蹲、趴、開鏡）：跟著回到走路，下一次按 Shift 就是重新奔跑。
+    // 放在真的按下手指的地方：長按才生效的鍵提早放開、手指用完沒按到，都不會誤取消
+    if (n->flags & NF_STOP_RUN) m->sprint_latched = false;
     float x = frac(n->x), y = frac(n->y), dx, dy;
     if (n->type == NODE_BAG) {                          // 背包：打開、關閉輪流點兩個位置
         uint64_t bit = (uint64_t)1 << i;

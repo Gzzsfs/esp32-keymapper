@@ -181,6 +181,21 @@ UI 參數調節網頁：`android-app/design/glass-tuner.html`，用瀏覽器打�
 - 開啟時在偏好設定 `boot` 記下 `starting`，畫面跑滿 3 秒才清掉（用獨立的 Handler，`onPause` 清不到）。主執行緒或繪圖卡住時清不掉，下次開啟自動打開「簡化畫面」（`Ui.safe`：玻璃不用 RenderEffect、著色器，手風琴和懸浮窗不模糊、不用水滴），並跳出說明。設定 → 外觀可以關掉。
 - 未處理的例外存進 `boot/crash`（含 APP 與 Android 版本、機型），下次開啟顯示，可按「複製」。
 
+## 偵測不到鍵鼠：自動重試與原因（2026-12-15，S3-A、S3-B 2026121509、APP 2.9.7，待實測）
+
+- ESP-IDF 的 USB 主機識別鍵鼠失敗後會把口停用，等人拔插。S3-A 現在看著 USB 口：有東西接著約 4 秒還認不到，就讓口斷開再連一次，之後隔 4、10、30 秒再試（`input-side/main/usb_watch.c`）。只接鍵盤不會觸發；一個能用、另一個識別失敗時，閒著才重試，最多兩次。
+- 沒有 Boot 介面的鍵鼠、無線接收器也會試：讀報告描述符找按鍵位置（`kbd_parser.c`、`mouse_parser.c`）。
+- 原因放在 kmlink 幀的第 19 byte（原本保留），經 S3-B 的 PING 回覆第 9 byte 給 APP、`/api/poll` 的 `a` 給網頁。代號在 `kmlink.h` 的 `KMLINK_D_*`，文字在 APP `UsbLink.WHY` 和網頁 `WHY`，要一起改。新舊版本混用沒關係，只是看不到原因。
+- S3 只有 8 個 USB 通道：每個設備 1 個、Hub 再加 1 個、每個開著的介面 1 個。普通 Hub＋鍵盤＋鼠標用 6 個，多功能擴展塢容易不夠。
+- 固件修不了的：USB-OTG 焊盤沒短接、擴展塢沒插充電器、轉接頭不通。
+
+## 更新機制（APP 2.9.7、Windows 1.3.1 起）
+
+- 更新清單 `update.signed` 用 ECDSA P-256 簽名（`tools/update_sign.py`），公鑰寫在 `Update.java` 和 `update.cpp`，私鑰不在倉庫。自己編譯發佈的話要換成自己的公鑰和網址。序號比看過的舊就不理。
+- 下載可續傳、自動重試，安裝前核對 SHA-256；APP 另外核對簽名。Windows 換成新版後若打不開，會自動換回舊版。
+- `tools/app_release.py` 寫清單，`tools/app_check.py` 在部署後從網站下載回來核對。測試在 `tests/update_test.py`。
+- 清單裡寫明固件要哪一版 APP 才認得（`version.h` 的 `FW_APP_MIN`），APP 太舊時不讓燒。
+
 ## HDMI 投屏時觸控錯位（2026-12-14，APP 2.7.7 與配套 S3-B 韌體）
 
 Android 接上 HDMI 顯示器後，會把外接的 USB 觸控螢幕從「手機螢幕」改對應到「外接顯示器」（AOSP `TouchInputMapper::findViewport`，Android 13、15、16 都一樣）。鏡像畫面在顯示器上等比例置中、有黑邊，也不跟著手機旋轉，照手機方向送的座標就會錯位、亂跳。

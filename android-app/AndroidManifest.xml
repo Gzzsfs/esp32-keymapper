@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.diy.keymapper"
-    android:versionCode="39" android:versionName="2.7.7">
+    android:versionCode="48" android:versionName="2.9.7">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33" />
     <uses-feature android:name="android.hardware.usb.host" />
     <uses-permission android:name="android.permission.INTERNET" />
@@ -8,7 +8,8 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <application android:label="鍵鼠映射" android:icon="@drawable/icon" android:allowBackup="true"
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <application android:label="HYA" android:icon="@drawable/icon" android:allowBackup="true"
         android:theme="@style/App">
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask">
             <intent-filter>
@@ -23,5 +24,6 @@
         <activity android:name=".HandActivity" android:exported="false" android:screenOrientation="sensorLandscape"
             android:theme="@style/Hand" android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
         <service android:name=".OverlayService" android:exported="false" />
+        <provider android:name=".ApkProvider" android:authorities="com.diy.keymapper.apk" android:exported="false" android:grantUriPermissions="true" />
     </application>
 </manifest>

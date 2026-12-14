@@ -111,8 +111,8 @@ final class Flash {
         int best = NONE;
         for (UsbDevice d : usb.getDeviceList().values()) {
             if (UsbSerial.isEspRom(d)) return ROM;
-            if (d.getVendorId() == UsbLink.VID && d.getProductId() == UsbLink.PID) best = BOARD_B;
-            else if (d.getVendorId() == UsbLink.VID && d.getProductId() == UsbLink.PID_IOS && best != BOARD_B) best = BOARD_B_IOS;
+            if (UsbLink.candidate(d) == 0) best = BOARD_B;
+            else if (UsbLink.candidate(d) == 1 && best != BOARD_B) best = BOARD_B_IOS;
             else if (best == NONE && UsbSerial.isSerial(d)) best = SERIAL;
         }
         return best;
@@ -122,21 +122,32 @@ final class Flash {
         for (UsbDevice d : usb.getDeviceList().values()) {
             boolean rom = UsbSerial.isEspRom(d);
             if (kind == ROM && rom) return d;
-            if (kind == SERIAL && !rom && d.getVendorId() != UsbLink.VID && UsbSerial.isSerial(d)) return d;
-            if (kind == BOARD_B && d.getVendorId() == UsbLink.VID && (d.getProductId() == UsbLink.PID || d.getProductId() == UsbLink.PID_IOS)) return d;
+            if (kind == SERIAL && !rom && UsbLink.candidate(d) < 0 && d.getVendorId() != UsbLink.VID && UsbSerial.isSerial(d)) return d;
+            if (kind == BOARD_B && UsbLink.candidate(d) >= 0) return d;
         }
         return null;
     }
 
     /** 記住的 S3-B（APP 連過的 S3-B 的 MAC），用來認出接在 COM 口上的是哪塊板。 */
     static void rememberB(Context c, String mac) {
-        if (mac == null || mac.length() != 12) return;
+        if (BoardId.of(mac) == null) return;               // 不是 MAC：序號設成每次更換的板子，見 rememberId
         android.content.SharedPreferences p = c.getSharedPreferences(PREFS, 0);
         java.util.Set<String> s = new java.util.HashSet<>(p.getStringSet("b", java.util.Collections.emptySet()));
         if (s.add(mac.toUpperCase())) p.edit().putStringSet("b", s).apply();
     }
 
-    private boolean knownB(String mac) { return ctx.getSharedPreferences(PREFS, 0).getStringSet("b", java.util.Collections.emptySet()).contains(mac); }
+    /** 序號每次插電都換的 S3-B：記板號（{@link BoardId}）。同一塊只有一筆，不會越積越多。 */
+    static void rememberId(Context c, String id) {
+        if (id == null) return;
+        android.content.SharedPreferences p = c.getSharedPreferences(PREFS, 0);
+        java.util.Set<String> s = new java.util.HashSet<>(p.getStringSet("bid", java.util.Collections.emptySet()));
+        if (s.add(id)) p.edit().putStringSet("bid", s).apply();
+    }
+
+    private boolean knownB(String mac) {
+        android.content.SharedPreferences p = ctx.getSharedPreferences(PREFS, 0);
+        return p.getStringSet("b", java.util.Collections.emptySet()).contains(mac) || p.getStringSet("bid", java.util.Collections.emptySet()).contains(String.valueOf(BoardId.of(mac)));
+    }
 
     // ------------------------------------------------------------ 燒錄
 
@@ -181,13 +192,21 @@ final class Flash {
                 throw new IOException("這個固件不是給 ESP32-S3 的");
 
             set(S_CONNECT, 0, "正在連接板子", "");
+            int targets = 0;
+            for (UsbDevice d : usb.getDeviceList().values())
+                if (UsbSerial.isEspRom(d) || UsbLink.candidate(d) >= 0) targets++;
+            if (targetB && targets > 1) throw new IOException("偵測到多個目標，請只接要更新的 B 板");
             UsbDevice dev = find(ROM);
             boolean viaRequest = false;
+            String want = null;                              // 送進下載模式的那塊板的板號，等下核對連到的是不是它
             if (dev == null && targetB && find(BOARD_B) != null) {
                 UsbDevice b = find(BOARD_B);
                 progress(.2f, "讓 S3-B 重新開機進入下載模式");
                 if (!permit(b)) throw new IOException("沒有得到 USB 權限");
-                int r = UsbLink.get(ctx).requestDownload(b);
+                want = UsbLink.get(ctx).boardId(b);
+                if (want == null) throw new IOException("無法核對 B 板，請檢查連線或使用 COM 口");
+                int r = UsbLink.get(ctx).requestDownload(b, want);
+                if (r == 0) throw new IOException("未能確認原來的 B 板，已停止更新");
                 if (r < 0) throw new IOException("這塊 S3-B 的韌體太舊，還不能從 APP 進入燒錄。這次請改用 COM 口：手機接 S3-B 的 COM 口再燒一次，之後就能直接用 USB 口燒。");
                 dev = waitFor(ROM, 8000);
                 if (dev == null) throw new IOException("S3-B 沒有進入下載模式。拔掉重插後再試一次");
@@ -220,6 +239,10 @@ final class Flash {
             int chip = rom.chipId();
             if (chip >= 0 && chip != EspRom.CHIP_S3) throw new IOException("這塊板子不是 ESP32-S3");
             String mac = rom.mac();
+            if (want != null && !want.equals(BoardId.of(mac))) {
+                reboot(rom, native_);
+                throw new IOException("連到的不是剛才那塊 S3-B，板子沒有被改動。只接一塊板子再試一次");
+            }
             boolean isB = viaRequest || knownB(mac);
             if (viaRequest) rememberB(ctx, mac);
             if (isB && !targetB) {

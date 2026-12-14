@@ -40,8 +40,9 @@ final class UsbLink {
     private boolean asking;
     private long lastReply, lastSwitch;
     private boolean switchFailed;                        // 這次插著的 iPhone 模式板子不支援切換（舊版韌體），拔掉前不再試
-    int flags;
+    int flags, diag;                                     // diag：沒偵測到鍵鼠的原因（kmlink.h 的 KMLINK_D_*），舊固件為 0
     int proto = -1;                                      // S3-B 的協議版本（PING 回覆），-1 = 還不知道；2 起有輪盤手勢，3 起能配合外接顯示器
+    int fw = -1;                                         // 板子的固件版本（年月日＋當天第幾版），-1 = 還不知道，0 = 舊固件，不會回報
     long handId = -1;                                    // S3-B 上的手勢模型 id，0 = 沒有，-1 = 還不知道
     private boolean handSynced;                          // 這次連線已經自動補送過手勢
     private byte[] handPending;
@@ -49,6 +50,7 @@ final class UsbLink {
     private byte[] board, pending;                       // S3-B 上的鍵位（null = 還不知道）、正在寫入的鍵位
 
     private static final class Session {
+        UsbDevice device;
         UsbDeviceConnection conn;
         UsbInterface itf;
         UsbEndpoint in, out;
@@ -74,7 +76,7 @@ final class UsbLink {
                     if (i.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)) connect(false);
                 } else if (UsbManager.ACTION_USB_DEVICE_DETACHED.equals(i.getAction())) {
                     if (findIos() == null) switchFailed = false;
-                    if (find() == null) close();
+                    if (session != null && !session.device.equals(find())) close();
                 } else connect(false);
             }
         }, f);
@@ -95,15 +97,41 @@ final class UsbLink {
         return v;
     }
 
+    static int candidate(UsbDevice d) {
+        int mode = UsbPairs.mode(d.getVendorId(), d.getProductId());
+        if (mode < 0 || (d.getVendorId()==VID && (d.getProductId()==PID || d.getProductId()==PID_IOS))) return mode;
+        // 同 VID/PID 可能還有一般觸控螢幕。取得權限前先篩名稱與介面，連線後再核對 0x4E。
+        String name = d.getProductName();
+        if (!"Input Bridge".equals(name) && (name == null || !name.matches("HYA[0-9A-F]{4}"))) return -1;
+        // 跨列重複的 PID 以介面配置初判，askId 再查 CHYB 回覆。
+        if (mode == 3) mode = d.getInterfaceCount() == 2 ? 0 : 1;
+        if (d.getInterfaceCount() != (mode == 0 ? 2 : 1) ||
+                d.getInterface(0).getInterfaceClass() != UsbConstants.USB_CLASS_HID) return -1;
+        if (mode == 0 && d.getInterface(1).getInterfaceClass() != UsbConstants.USB_CLASS_VENDOR_SPEC) return -1;
+        return mode;
+    }
+
+    boolean isLinkedInput(int vid, int pid) {
+        Session s = session;
+        return s != null && !s.closed && s.device.getVendorId() == vid && s.device.getProductId() == pid;
+    }
+
     private UsbDevice find() {
-        for (UsbDevice d : devices()) if (d.getVendorId() == VID && d.getProductId() == PID) return d;
+        for (UsbDevice d : devices()) if (candidate(d) == 0) return d;
         return null;
+    }
+
+    // 只供狀態列顯示，認板及燒錄仍使用原有判斷。
+    String productLabel() {
+        UsbDevice d = find();
+        String label = d == null ? null : d.getProductName();
+        return label != null && label.matches("HYA[0-9A-F]{4}") ? label : "";
     }
 
     boolean present() { return find() != null; }
 
     private UsbDevice findIos() {
-        for (UsbDevice d : devices()) if (d.getVendorId() == VID && d.getProductId() == PID_IOS) return d;
+        for (UsbDevice d : devices()) if (candidate(d) == 1) return d;
         return null;
     }
 
@@ -119,6 +147,7 @@ final class UsbLink {
         lastSwitch = now;
         UsbDeviceConnection c = usb.openDevice(d);
         if (c == null) return;
+        if (!isLegacyP4(d) && askId(c, d) == null) { c.close(); switchFailed = true; return; }
         int r = c.controlTransfer(UsbConstants.USB_DIR_OUT | UsbConstants.USB_TYPE_VENDOR, REQ_SET_MODE, 0, 0, null, 0, 1000);
         c.close();
         switchFailed = r < 0;
@@ -128,14 +157,43 @@ final class UsbLink {
     }
 
     /** 讓 S3-B 重開進 ROM 下載模式（APP 燒錄用）。1 = 板子收到了，-1 = 板子拒絕（舊韌體），0 = 打不開。 */
-    int requestDownload(UsbDevice d) {
+    int requestDownload(UsbDevice d, String expected) {
         Session s = session;
-        boolean own = s == null || s.closed;
+        boolean own = s == null || s.closed || !d.equals(s.device);
         UsbDeviceConnection c = own ? usb.openDevice(d) : s.conn;
         if (c == null) return 0;
+        if (expected == null || !expected.equals(askId(c,d))) { if (own) c.close(); return 0; }
         int r = c.controlTransfer(UsbConstants.USB_DIR_OUT | UsbConstants.USB_TYPE_VENDOR, REQ_DOWNLOAD, 0, 0, null, 0, 1000);
         if (own) c.close();
         return r >= 0 ? 1 : -1;
+    }
+
+    private static String serial(UsbDevice d) {
+        try { return d.getSerialNumber(); } catch (SecurityException e) { return null; }
+    }
+
+    private static boolean isLegacyP4(UsbDevice d) {
+        return false;
+    }
+
+    // 優先唯讀確認板型和模式。只對原始配對、原始產品名、MAC 序號的舊板保留相容路徑。
+    private static String askId(UsbDeviceConnection c, UsbDevice target) {
+        byte[] data = new byte[BoardId.LEN];
+        int n = c.controlTransfer(UsbConstants.USB_DIR_IN | UsbConstants.USB_TYPE_VENDOR, BoardId.REQ, 0, 0, data, data.length, 300);
+        String macId = BoardId.of(serial(target));
+        if (n < 0 && target.getVendorId() == VID && (target.getProductId()==PID || target.getProductId()==PID_IOS)
+                && "Input Bridge".equals(target.getProductName())) return macId;
+        String id = BoardId.parse(data,n);
+        if (id == null || data[7] != candidate(target) || (macId != null && !id.equals(macId))) return null;
+        return id;
+    }
+
+    String boardId(UsbDevice d) {
+        Session s = session;
+        boolean own = s == null || s.closed || !d.equals(s.device);
+        UsbDeviceConnection c = own ? usb.openDevice(d) : s.conn;
+        if (c == null) return null;
+        try { return askId(c,d); } finally { if (own) c.close(); }
     }
 
     private void ask(UsbDevice d) {
@@ -167,11 +225,31 @@ final class UsbLink {
             UsbEndpoint e = s.itf.getEndpoint(i);
             if (e.getDirection() == UsbConstants.USB_DIR_IN) s.in = e; else s.out = e;
         }
-        s.conn = usb.openDevice(d);
-        if (s.conn == null || s.in == null || s.out == null) return;
-        if (!s.conn.claimInterface(s.itf, true)) { s.conn.close(); return; }
+        if (s.in == null || s.out == null || checking) return;
+        s.device = d;
+        checking = true;
+        writer.execute(() -> {
+            String result = null;
+            try {
+                s.conn = usb.openDevice(d);
+                if (s.conn != null) result = isLegacyP4(d) ? "P4" : askId(s.conn,d);
+            } catch (SecurityException ignored) { }
+            final String id = result;
+            main.post(() -> finishConnect(s, id));
+        });
+    }
+
+    private boolean checking;
+    private void finishConnect(Session s, String id) {
+        checking = false;
+        if (s.conn == null) return;
+        if (id == null || session != null || !s.device.equals(find()) ||
+                Flash.get(ctx).state == Flash.RUNNING || !s.conn.claimInterface(s.itf, true)) {
+            s.conn.close();
+            return;
+        }
         session = s;
-        try { Flash.rememberB(ctx, d.getSerialNumber()); } catch (SecurityException ignored) { }   // 燒錄時認得出這塊是 S3-B
+        if (!"P4".equals(id)) Flash.rememberId(ctx, id);
         new Thread(() -> readLoop(s), "usb-read").start();
         send(PING);
         send(GET_PROFILE);
@@ -181,9 +259,9 @@ final class UsbLink {
     private void close() {
         Session s = session;
         session = null;
-        flags = 0;
+        flags = diag = 0;
         rev = -1; lastWriter = 0;
-        proto = -1; handId = -1; handSynced = false; handPending = null;
+        proto = -1; fw = -1; handId = -1; handSynced = false; handPending = null;
         board = pending = null;
         if (s != null) s.closed = true;             // 讀取執行緒負責釋放
         status();
@@ -286,6 +364,8 @@ final class UsbLink {
         if (cmd == 0x84 && d.length >= 2) {
             flags = d[1] & 0xFF;
             proto = d[0] & 0xFF;
+            diag = d.length >= 9 ? d[8] & 0xFF : 0;
+            fw = d.length >= 8 ? (d[4] & 255) | (d[5] & 255) << 8 | (d[6] & 255) << 16 | (d[7] & 255) << 24 : 0;
             if (proto >= 2 && handId < 0) send(GET_HAND);
             if (d.length >= 4) {                        // 舊韌體只回兩個 byte
                 lastWriter = d[3] & 0xFF;
@@ -328,14 +408,27 @@ final class UsbLink {
     /** 訊號鏈從手機端數起通了幾段：1 = S3-B，2 = S3-A，3 = 鍵盤或鼠標。 */
     int links() { return !replying() ? 0 : (flags & 1) == 0 ? 1 : (flags & 6) == 0 ? 2 : 3; }
 
+    // 鍵盤和鼠標都沒偵測到時說什麼，順序同 kmlink.h 的 KMLINK_D_*，和網頁 CHY.html 的 WHY 一起改。第一個句號前是標題
+    private static final String[] WHY = {
+        "兩塊板正常，沒偵測到鍵盤和鼠標。鍵盤燈不亮：檢查供電和轉接頭。燈亮：先插好鍵鼠，再把 S3-A 斷電重插。更新 S3-A 固件後，這裡會說出具體原因。",
+        "S3-A 沒有偵測到任何設備。鍵盤燈不亮就是沒有電，檢查擴展塢的充電器和 S3-A 的供電。燈亮就換一個轉接頭或線。",
+        "正在識別鍵鼠。請等幾秒。",
+        "鍵鼠識別失敗，正在自動重試。一直不行就換一個轉接頭或線，或先只插一個有線鍵盤。",
+        "只偵測到 Hub，沒有認到鍵鼠。把鍵鼠插緊，三模鍵鼠撥到有線，帶供電口的擴展塢要插充電器。",
+        "插上的設備不是鍵盤或鼠標。三模鍵鼠要撥到有線，或換一套鍵鼠試試。",
+        "插的設備太多，S3-A 接不下。換成簡單的 USB 2.0 Hub，只接鍵盤和鼠標。",
+        "鍵鼠耗電太大，S3-A 已限流。拔掉多餘的設備，或用帶電源的 Hub。",
+    };
+
     /** 現在的狀況，以及斷線時該做什麼。 */
     String describe() {
         if (!present()) return "找不到 S3-B。檢查 USB 線，並打開手機的 OTG。";
         if (!connected()) return "找到 S3-B，等待 USB 授權。請在彈出的視窗按允許。";
         if (!replying()) return "S3-B 沒有回應。重新插拔 USB 線。";
         if ((flags & 1) == 0) return "S3-B 正常，收不到 S3-A。檢查 S3-A 的供電和兩板連線。";
-        if ((flags & 6) == 0) return "兩塊板正常，沒偵測到鍵盤和鼠標。檢查 S3-A 的 USB 口。";
+        if ((flags & 6) == 0) return WHY[diag < WHY.length ? diag : 0];
         String mode = (flags & 8) != 0 ? "編輯中" : (flags & 16) != 0 ? "遊戲模式" : "普通鼠標模式";
-        return ((flags & 2) == 0 ? "沒偵測到鍵盤，鼠標正常" : (flags & 4) == 0 ? "沒偵測到鼠標，鍵盤正常" : "全部連線正常") + "・" + mode;
+        return ((flags & 2) == 0 ? "沒偵測到鍵盤，鼠標正常" : (flags & 4) == 0 ? "沒偵測到鼠標，鍵盤正常" : "全部連線正常") + "・" + mode
+                + ((flags & 6) == 6 ? "" : diag == 6 ? "。設備太多，S3-A 接不下。換成簡單的 USB 2.0 Hub，只接鍵盤和鼠標。" : diag == 3 ? "。另一個設備插上了但識別失敗，把它拔掉重插，或換一個 Hub。" : "");
     }
 }

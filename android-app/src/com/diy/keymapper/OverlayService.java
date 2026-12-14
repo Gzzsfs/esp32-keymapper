@@ -202,7 +202,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
         View v = probeView = new View(this);
         v.setOnTouchListener((view, e) -> {
             InputDevice dev = e.getDevice();
-            boolean ours = dev != null && dev.getVendorId() == UsbLink.VID;   // 手指剛好碰到螢幕不算
+            boolean ours = dev != null && usb.isLinkedInput(dev.getVendorId(), dev.getProductId());   // 手指剛好碰到螢幕不算
             if (ours && e.getActionMasked() == MotionEvent.ACTION_DOWN && seenCount < seen.length) {
                 int[] at = new int[2];
                 view.getLocationOnScreen(at);
@@ -269,8 +269,8 @@ public class OverlayService extends Service implements UsbLink.Listener {
         usb = UsbLink.get(this);
         store = Store.get(this);
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        nm.createNotificationChannel(new NotificationChannel("run", "鍵鼠映射", NotificationManager.IMPORTANCE_LOW));
-        startForeground(1, new Notification.Builder(this, "run").setSmallIcon(R.drawable.icon).setContentTitle("鍵鼠映射執行中")
+        nm.createNotificationChannel(new NotificationChannel("run", "HYA", NotificationManager.IMPORTANCE_LOW));
+        startForeground(1, new Notification.Builder(this, "run").setSmallIcon(R.drawable.icon).setContentTitle("HYA 執行中")
                 .addAction(action("打開/關閉編輯", EDIT, 1)).addAction(action("停止", STOP, 2)).build());
         showBubble();
         usb.add(this);
@@ -845,6 +845,8 @@ public class OverlayService extends Service implements UsbLink.Listener {
                     ui.note(panel, "按住超過這個時間才開始動作，提早放開就不算。0 = 立刻。", ui.sub);
                 }
             }
+            if (p.joyOn && p.sprintOn && p.sprintToggle)
+                ui.toggle(panel, "按下時取消奔跑", "蹲下、趴下、開鏡這類會讓遊戲停止奔跑的按鍵打開它。按了這個鍵之後，再按一下 Shift 就會重新奔跑。", n.stopRun, v -> { n.stopRun = v; commit(); });
             float shortSide = Math.min(editSize.x, editSize.y);
             ui.slider(panel, "按鍵大小", "%.0f dp", n.size * shortSide * 2 / dp, 16, 120, false,
                     v -> { n.size = v * dp / 2 / shortSide; canvas.invalidate(); }, this::commit);
@@ -868,6 +870,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
             if (p.sprintOn) {
                 ui.segments(panel, "奔跑方式", new String[]{"按住 Shift", "按一下切換"}, p.sprintToggle ? 1 : 0,
                         k -> { p.sprintToggle = k == 1; commit(); h.post(() -> { if (canvas != null) showPanel(EditorView.JOYSTICK); }); });
+                if (p.sprintToggle) ui.note(panel, p.stopRunNote(), ui.sub);
                 ui.slider(panel, "奔跑鈕大小", "%.0f dp", p.sprintR() * screenH * 2 / dp, 20, 240, false,
                         v -> { p.sprintSize = Math.max(.012f, Math.min(.3f, v * dp / 2 / screenH)); canvas.invalidate(); }, this::commit);
                 ui.note(panel, "輪盤和奔跑鈕分開調大小，也可以拖兩個圓右邊的藍點。只用來對準遊戲圖示，奔跑時手指一樣推到奔跑鈕中心。", ui.sub);

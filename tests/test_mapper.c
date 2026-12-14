@@ -303,6 +303,26 @@ int main(void)
     S.mods = 2; step(300); assert(joy_at(0, -2.8f));                             // 按住 Shift 等於按一下
     S.mods = 0; step(300); assert(joy_at(0, -2.8f));
     S.mods = 0x20; step(1); S.mods = 0; step(300); assert(joy_at(0, -1));       // 右 Shift 也能取消
+    // 會打斷奔跑的鍵（蹲、趴）：按下後回到走路，再按「一下」Shift 就重新奔跑；沒設定的鍵不影響
+    #define SHIFT() (S.mods = 2, step(1), S.mods = 0, step(400))
+    #define TAP(k, ms) (S.keys[1] = (k), step(ms), S.keys[1] = 0, step(400))
+    SHIFT(); assert(joy_at(0, -2.8f));
+    TAP(0x2C, 60); assert(joy_at(0, -2.8f));                                     // 沒設定
+    P.nodes[2].flags = NF_STOP_RUN;
+    S.keys[1] = 0x2C; step(1); assert(downs() == 2); S.keys[1] = 0; step(30); assert(downs() == 1);   // 按鍵本身照常點，觸發方式不變
+    step(400); assert(joy_at(0, -1));
+    SHIFT(); assert(joy_at(0, -2.8f));                                           // 一下就跑
+    TAP(0x2C, 500); assert(joy_at(0, -1)); TAP(0x2C, 60); assert(joy_at(0, -1)); // 再站起來：仍是走路，不會反過來變成奔跑
+    SHIFT(); assert(joy_at(0, -2.8f));
+    P.nodes[2].flags = NF_STOP_RUN | NF_HOLD_FIRST; P.nodes[2].hold_ms = 200;    // 長按才趴下：提早放開不算
+    TAP(0x2C, 100); assert(joy_at(0, -2.8f)); TAP(0x2C, 260); assert(joy_at(0, -1));
+    P.nodes[2].flags = 0; P.nodes[2].hold_ms = 0;
+    P.nodes[1].flags = NF_STOP_RUN; SHIFT(); S.buttons = 2; step(60); S.buttons = 0; step(400);       // 切換類型（開鏡）
+    assert(M.touch[0].down && downs() == 2 && joy_at(0, -1));
+    SHIFT(); S.buttons = 2; step(60); S.buttons = 0; step(400); assert(downs() == 1 && joy_at(0, -2.8f));   // 收鏡是放開手指，不取消
+    P.nodes[1].flags = 0; SHIFT(); assert(joy_at(0, -1));
+    P.sprint_toggle = false; P.nodes[2].flags = NF_STOP_RUN; S.mods = 2; step(400);                    // 按住 Shift 的方式不受影響
+    TAP(0x2C, 60); assert(joy_at(0, -2.8f)); S.mods = 0; P.nodes[2].flags = 0; step(400);
     S.keys[0] = 0; step(150); P.sprint_toggle = false;
     P.sprint_percent = 0; S.mods = 0; S.keys[0] = 0;
 

@@ -70,6 +70,21 @@ public class MainActivity extends Activity implements UsbLink.Listener {
     private SlideToConfirm flashSlide;
     private Spring flashShow;
     private boolean flashShown;
+    private View fwCard;                                 // 控制頁：板子固件太舊的提醒
+    private TextView fwTitle, fwDetail, fwBoard;         // fwBoard：燒錄頁「板上固件」那列
+    // 更新
+    private Update update;
+    private FrameLayout updateCover;                     // 更新頁：一層玻璃蒙住整個 APP，一定要更新時關不掉
+    private Veil veil;
+    private View updateBody;                             // 玻璃上的內容
+    private long updateAt;                               // 什麼時候開始蒙：先讓人看到 APP，再蒙上去
+    private boolean updateStill;                         // 重建更新頁（轉屏、邊界改變）時不重播動畫
+    private TextView updateTitle, updateSub, updateNotes, updateHint, aboutVersion;
+    private Button updateGo, updateWeb, updateLater;
+    private Veil.Rim updateRim;                          // 沿著圓圈邊緣走的下載進度
+    private ImageView updateIcon;
+    private TextView updatePct;                          // 圓圈裡的百分比，下載時代替圖示
+    private boolean updateOpen;                          // 不強制的更新：使用者自己點開的
 
     private final Runnable tick = new Runnable() {
         @Override public void run() {
@@ -77,6 +92,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
             if (keyWait != null && usb.connected()) usb.send(UsbLink.SET_EDIT, (byte) 1);   // 板子 3 秒沒收到會自己退出
             onStatus();
             updateFlash();                               // 接上、拔掉板子時更新燒錄頁的狀態卡片
+            showUpdate();                                // 燒錄中不蓋，燒完才蓋
             h.postDelayed(this, 1000);
         }
     };
@@ -87,7 +103,9 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         usb = UsbLink.get(this);
         flash = Flash.get(this);
         store = Store.get(this);
+        update = Update.get(this);
         ui = new Ui(this, Ui.night(this), true);          // iOS 設定 App 樣式：素色背景、分組清單，跟隨系統深淺色
+        updateStill = b != null && b.getBoolean("veil");
         tab = b == null ? 0 : Math.max(0, Math.min(TABS - 1, b.getInt("tab")));
         setContentView(layout());
         int f = View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
@@ -160,12 +178,13 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         catch (Exception e) { return "?"; }
     }
 
-    @Override protected void onSaveInstanceState(Bundle b) { super.onSaveInstanceState(b); b.putInt("tab", tab); }
-    @Override protected void onResume() { super.onResume(); build(); if (grow != null) shrinkSoon(); usb.add(this); flash.add(flashListener); usb.connect(true); h.post(tick); }
-    @Override protected void onPause() { if (!grown) dropGrow(); h.removeCallbacksAndMessages(null); usb.remove(this); flash.remove(flashListener); waiting = false; super.onPause(); }
+    @Override protected void onSaveInstanceState(Bundle b) { super.onSaveInstanceState(b); b.putInt("tab", tab); b.putBoolean("veil", updateCover != null); }
+    @Override protected void onResume() { super.onResume(); build(); if (veil != null) veil.refresh(); if (grow != null) shrinkSoon(); usb.add(this); flash.add(flashListener); usb.connect(true); update.changed = this::showUpdate; update.check(false); h.post(tick); }
+    @Override protected void onPause() { if (!grown) dropGrow(); h.removeCallbacksAndMessages(null); usb.remove(this); flash.remove(flashListener); update.changed = null; waiting = false; super.onPause(); }
     @Override public void onBackPressed() {
         if (grow != null) return;                        // 轉場中
-        if (sheet != null) closeSheet(0);
+        if (updateCover != null) { if (update.forced()) super.onBackPressed(); else closeUpdate(); }
+        else if (sheet != null) closeSheet(0);
         else if (cover != null) closeSwitcher();
         else if (tab != 0) show(0);
         else super.onBackPressed();
@@ -371,6 +390,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         for (ScrollView p : pages) { p.setPadding(ui.px(20) + l, 0, ui.px(20) + r, 0); if (p.getChildCount() > 0) pad(p.getChildAt(0)); }
         dock.setPadding(l, ui.px(12), r, Math.max(b, ui.px(8)) + ui.px(8));
         for (View bar : navBars) if (bar != null) bar.getLayoutParams().height = t + ui.px(44);
+        if (updateCover != null) h.post(() -> { dropUpdate(); updateStill = true; showUpdate(); });   // 邊界變了：重排
     }
 
     /** 上下留白放在內容裡，捲動時才會從狀態列和玻璃底下穿過。 */
@@ -484,6 +504,23 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         FrameLayout hero = tile(link);
         hero.setBackground(ui.round(ui.card, 26));
         l.addView(hero, Ui.lp(-1, -2, 0));
+
+        // 固件版本校驗：板子的固件比需要的舊才出現，點了到燒錄頁
+        LinearLayout old = ui.column();
+        fwTitle = ui.text("", 17, ui.warn, true);
+        old.addView(fwTitle);
+        fwDetail = ui.text("", 15, ui.sub, false);
+        fwDetail.setPadding(0, ui.px(4), 0, 0);
+        fwDetail.setLineSpacing(0, 1.2f);
+        old.addView(fwDetail);
+        FrameLayout oldTile = tile(old);
+        oldTile.setOnClickListener(v -> { if (flash.state != Flash.RUNNING) flash.targetB = true; show(T_FLASH); });
+        GlassView.springy(oldTile);
+        LinearLayout.LayoutParams op = Ui.lp(-1, -2, 0);
+        op.topMargin = ui.px(12);
+        l.addView(oldTile, op);
+        oldTile.setVisibility(View.GONE);
+        fwCard = oldTile;
         ui.header(l, "目前遊戲");
 
         gameSlot = new FrameLayout(this);               // 換遊戲時新舊卡片在這裡疊著做視差推入
@@ -516,6 +553,10 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         start.changed = say;
         say.run();
         l.addView(hint, Ui.lp(-1, -2, 0));
+        TextView notice = ui.text(Update.NOTICE, 13, ui.sub, false);
+        notice.setGravity(Gravity.CENTER);
+        notice.setPadding(ui.px(16), ui.px(28), ui.px(16), 0);
+        l.addView(notice, Ui.lp(-1, -2, 0));
     }
 
     // ------------------------------------------------------------ 遊戲卡片：控制頁一張，切換頁每個遊戲一張，版面相同
@@ -1041,12 +1082,15 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         flashVersion = ui.text("", 15, ui.sub, false);
         ver.addView(flashVersion);
         ui.pressable(ver, () -> { if (flash.firmware(flash.targetB) == null) { flash.loadList(true); updateFlash(); } });
+        fwBoard = ui.text("", 15, ui.sub, false);
+        ui.row(g, R.drawable.ic_chip, INDIGO, "S3-B 板上").addView(fwBoard);
         ui.choice(g, R.drawable.ic_keyboard, ORANGE, "方式", new String[]{"自動", "更新", "全量"}, flash.mode, k -> {
             if (flash.state == Flash.RUNNING) return;
             flash.mode = k;
             updateFlash();
         });
         flashFoot = ui.footer(l, "");
+        updateFw();
 
         // 滑動開始；完成後點勾收起進度
         SlideToConfirm start = new SlideToConfirm(ui, "滑動開始燒錄", "正在燒錄", "燒錄完成", flash.state == Flash.DONE, this::startFlash, () -> flash.reset());
@@ -1111,6 +1155,12 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         if (fw == null) {
             toast(flash.loading() ? "正在讀取伺服器上的固件，稍等一下" : "讀不到伺服器上的固件，請檢查網路");
             flash.loadList(true);
+            h.postDelayed(s::unlock, 500);
+            return;
+        }
+        if (update.tooNew(fw)) {                          // 燒了以後這版 APP 就連不上
+            toast("這份固件要先把 APP 更新到最新版才能用");
+            update.check(true);
             h.postDelayed(s::unlock, 500);
             return;
         }
@@ -1220,11 +1270,219 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         help(g2, R.drawable.ic_cursor, ORANGE, "遊戲游標", "按 " + key + " 顯示箭頭，再按一次隱藏。箭頭每次從同一個位置出現（預設畫面中心，可在編輯畫面拖動「游標」十字）。顯示時左鍵點擊或拖曳，移動輪盤和其他按鍵照常可用，視角暫停。按鍵可在「設定」更改。");
         help(g2, R.drawable.ic_game, PURPLE, "多功能按鍵", "在編輯畫面按「多功能」新增。短按：點一下按鍵位置。長按：手指按住不放，用鼠標拖向要選的東西（像 GTA 的武器輪盤），放開按鍵就選取。選單半徑和靈敏度在按鍵的設定裡調。");
         help(g2, R.drawable.ic_run, GREEN, "Shift 奔跑", "在遊戲的設定裡開啟，再到編輯畫面上下拖動奔跑鈕，對準遊戲的圖示。按住 Shift 和前進鍵奔跑。");
+
+        g = ui.group(l, "關於");
+        LinearLayout ver = ui.row(g, R.drawable.ic_cloud, BLUE, "版本 " + update.mineName);
+        aboutVersion = ui.text("", 15, ui.sub, false);
+        ver.addView(aboutVersion);
+        ui.pressable(ver, () -> {
+            if (update.available()) { updateOpen = true; showUpdate(); }
+            else update.check(true);
+        });
+        ui.footer(l, Update.NOTICE);
+        aboutText();
+    }
+
+    // ------------------------------------------------------------ 更新
+
+    private void aboutText() {
+        if (aboutVersion == null) return;
+        aboutVersion.setText(update.checking ? "檢查中…" : update.available() ? "有新版 " + update.version() : update.checkError != null ? update.checkError + "，點一下重試" : "已是最新版");
+        aboutVersion.setTextColor(update.available() ? ui.accent : ui.sub);
+    }
+
+    /** 依更新狀態打開、更新或收起更新頁。每秒和狀態變化時都會呼叫。 */
+    private void showUpdate() {
+        aboutText();
+        boolean auto = update.fresh() && sheet == null && cover == null && keyWait == null;   // 不強制的新版：每一版自動提醒一次
+        boolean want = update.available() && (update.forced() || updateOpen || auto) && flash.state != Flash.RUNNING;
+        if (!want) { updateAt = 0; if (updateCover != null) closeUpdate(); return; }
+        if (updateCover == null) {
+            long now = android.os.SystemClock.uptimeMillis();
+            if (root.getWidth() == 0 || !updateStill && !updateOpen) {
+                if (updateAt == 0) updateAt = now + 500;
+                if (root.getWidth() == 0 || now < updateAt) { h.postDelayed(this::showUpdate, 60); return; }
+            }
+            if (!update.forced()) updateOpen = true;
+            update.offered();
+            buildUpdate();
+        }
+        boolean loading = update.state == Update.LOADING, ready = update.state == Update.READY;
+        updateTitle.setText(update.forced() ? "請先更新 APP" : "有新版 APP");
+        updateSub.setText(update.mineName + "　→　" + update.version());
+        updateNotes.setText(update.notes());
+        ((View) updateNotes.getParent()).setVisibility(update.notes().isEmpty() ? View.GONE : View.VISIBLE);
+        updateRim.set(loading || ready, loading ? update.fraction : 1);
+        updatePct.setText(Math.round(update.fraction * 100) + "%");
+        updatePct.setVisibility(loading ? View.VISIBLE : View.GONE);
+        updateIcon.setVisibility(loading ? View.GONE : View.VISIBLE);
+        updateIcon.setImageResource(ready ? R.drawable.ic_check : R.drawable.ic_cloud);
+        String go = loading ? "下載中" : ready ? "安裝" : update.state == Update.FAILED ? "重試" : "下載並安裝";
+        if (!go.contentEquals(updateGo.getText())) updateGo.setText(go);
+        updateGo.setEnabled(!loading);
+        boolean quark = update.quark() != null;
+        String web = quark ? "用夸克網盤下載" : "用瀏覽器下載";
+        if (!web.contentEquals(updateWeb.getText())) updateWeb.setText(web);
+        String hint = update.state == Update.FAILED ? update.error + (quark ? "。\n也可以用夸克網盤下載，裡面永遠是最新版" : "")
+                : ready ? "系統詢問時，請允許「HYA」安裝應用程式。鍵位和設定都會保留。" : "從 chenhaoyue.top 下載。鍵位和設定都會保留。";
+        if (!hint.contentEquals(updateHint.getText())) updateHint.setText(hint);
+        updateHint.setTextColor(update.state == Update.FAILED ? ui.danger : veilSub());
+        updateLater.setVisibility(update.forced() ? View.GONE : View.VISIBLE);
+    }
+
+    /** 玻璃上的次要文字：底下是霧化的頁面，比素色底上的灰再深（淺）一點。 */
+    private int veilSub() { return ui.dark ? 0xFFC9CAD2 : 0xFF46474D; }
+
+    private void buildUpdate() {
+        FrameLayout box = updateCover = new FrameLayout(this);
+        box.setClickable(true);                          // 擋住底下的觸控
+        box.setElevation(ui.px(40));                      // 蓋過有投影的浮層玻璃
+        veil = new Veil(ui, root, box);
+        box.addView(veil, new FrameLayout.LayoutParams(-1, -1));
+        Ui g = new Ui(this, ui.dark, true);              // 這個 Ui 做出來的玻璃折射的是 veil
+        g.wall = veil;
+        int clear = ui.dark ? 0x0FFFFFFF : 0x1FFFFFFF;
+
+        ScrollView sc = scroller();
+        sc.setFillViewport(true);
+        LinearLayout l = ui.column();
+        l.setClipChildren(false);
+        l.setClipToPadding(false);                        // 玻璃和留白齊邊，投影會伸進左右留白
+        l.setGravity(Gravity.CENTER);
+        l.setPadding(ui.px(24), insetTop + ui.px(24), ui.px(24), insetBottom + ui.px(24));
+        FrameLayout drop = g.pane(new FrameLayout(this), -1, clear);
+        updateIcon = ui.icon(R.drawable.ic_cloud, ui.accent);
+        drop.addView(updateIcon, new FrameLayout.LayoutParams(ui.px(40), ui.px(40), Gravity.CENTER));
+        updatePct = ui.text("", 22, ui.accent, true);
+        updatePct.setGravity(Gravity.CENTER);
+        updatePct.setFontFeatureSettings("tnum");         // 數字等寬，跳動時不會左右晃
+        drop.addView(updatePct, new FrameLayout.LayoutParams(-1, -1));
+        updateRim = new Veil.Rim(ui);
+        drop.addView(updateRim, 0, new FrameLayout.LayoutParams(-1, -1));
+        l.addView(drop, Ui.lp(ui.px(84), ui.px(84), 0));
+        updateTitle = ui.text("", 28, ui.text, true);
+        updateTitle.setGravity(Gravity.CENTER);
+        updateTitle.setPadding(0, ui.px(22), 0, 0);
+        l.addView(updateTitle, Ui.lp(-1, -2, 0));
+        updateSub = ui.text("", 16, veilSub(), false);
+        updateSub.setGravity(Gravity.CENTER);
+        updateSub.setPadding(0, ui.px(6), 0, 0);
+        l.addView(updateSub, Ui.lp(-1, -2, 0));
+        LinearLayout notes = g.pane(ui.column(), 26, clear);
+        notes.setPadding(ui.px(20), ui.px(16), ui.px(20), ui.px(16));
+        updateNotes = ui.text("", 15, ui.text, false);
+        updateNotes.setLineSpacing(0, 1.3f);
+        notes.addView(updateNotes);
+        LinearLayout.LayoutParams np = Ui.lp(-1, -2, 0);
+        np.topMargin = ui.px(24);
+        l.addView(notes, np);
+        updateGo = g.pane("", true, () -> {
+            if (update.state == Update.READY) update.install(this);
+            else update.download(() -> { if (hasWindowFocus()) update.install(this); });   // 下載時切走了：回來自己按「安裝」
+        });
+        updateGo.setTextSize(17);
+        g.pane(updateGo, -1, ui.dark ? 0x593291FF : 0x4D3291FF);
+        LinearLayout.LayoutParams gp = Ui.lp(-1, ui.px(54), 0);
+        gp.topMargin = ui.px(20);
+        l.addView(updateGo, gp);
+        LinearLayout more = ui.line();
+        more.setClipChildren(false);
+        Button web = updateWeb = g.pane("", false, () -> {
+            String q = update.quark(), code = update.quarkCode();
+            if (q != null && !code.isEmpty()) {
+                ((android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE)).setPrimaryClip(android.content.ClipData.newPlainText("提取碼", code));
+                toast("提取碼 " + code + " 已複製");
+            }
+            try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(q != null ? q : update.url()))); }
+            catch (android.content.ActivityNotFoundException e) { toast("手機上沒有瀏覽器"); }
+        });
+        updateLater = g.pane("稍後", false, this::closeUpdate);
+        for (Button b : new Button[]{web, updateLater}) g.pane(b, -1, clear);
+        more.addView(web, Ui.lp(0, ui.px(48), 1));
+        LinearLayout.LayoutParams lp = Ui.lp(0, ui.px(48), 1);
+        lp.leftMargin = ui.px(12);
+        more.addView(updateLater, lp);
+        LinearLayout.LayoutParams mp = Ui.lp(-1, -2, 0);
+        mp.topMargin = ui.px(12);
+        l.addView(more, mp);
+        updateHint = ui.text("", 13, veilSub(), false);
+        updateHint.setGravity(Gravity.CENTER);
+        updateHint.setPadding(0, ui.px(16), 0, 0);
+        l.addView(updateHint, Ui.lp(-1, -2, 0));
+        TextView notice = ui.text(Update.NOTICE, 13, veilSub(), false);
+        notice.setGravity(Gravity.CENTER);
+        notice.setPadding(0, ui.px(18), 0, 0);
+        l.addView(notice, Ui.lp(-1, -2, 0));
+        sc.addView(l, new FrameLayout.LayoutParams(-1, -1));
+        box.addView(sc, new FrameLayout.LayoutParams(Math.min(getResources().getDisplayMetrics().widthPixels, ui.px(480)), -1, Gravity.CENTER_HORIZONTAL));
+
+        // 玻璃從雲朵的位置漫開，前緣經過誰，誰就浮上來
+        updateBody = sc;
+        View[] parts = new View[]{drop, updateTitle, updateSub, notes, updateGo, web, updateLater, updateHint, notice};
+        Spring[] rise = new Spring[parts.length], lift = new Spring[parts.length];
+        float[] high = new float[parts.length];
+        for (int i = 0; i < parts.length; i++) {
+            View v = parts[i];
+            v.setAlpha(0);
+            int k = i;
+            // 半透明的時候投影會從玻璃裡透出來，所以完全浮現之後投影才長出來
+            lift[i] = new Spring(.5f, 1, .002f, p -> v.setElevation(high[k] * p));
+            rise[i] = new Spring(.6f, .8f, .002f, p -> {
+                if (p >= .99f && lift[k].target == 0) lift[k].to(1);
+                v.setAlpha(lift[k].target == 1 ? 1 : Math.max(0, p));
+                v.setTranslationY(ui.px(30) * (1 - p));
+            });
+        }
+        boolean still = updateStill;
+        updateStill = false;
+        Veil glass = veil;
+        box.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override public void onLayoutChange(View b, int x0, int y0, int x1, int y1, int a0, int b0, int a1, int b1) {
+                if (x1 == x0) return;
+                b.removeOnLayoutChangeListener(this);
+                float[] top = new float[parts.length];
+                float ox = 0;
+                for (int i = 0; i < parts.length; i++) {
+                    float x = parts[i].getWidth() / 2f, y = parts[i].getHeight() / 2f;
+                    for (View v = parts[i]; v != b; v = (View) v.getParent()) { x += v.getLeft(); y += v.getTop(); }
+                    top[i] = y;
+                    if (i == 0) ox = x;
+                    high[i] = parts[i].getElevation();
+                    if (!still) parts[i].setElevation(0);
+                }
+                glass.open(ox, top[0], still, r -> {
+                    for (int i = 0; i < parts.length; i++)
+                        if (rise[i].target == 0 && r > top[i] - top[0] + ui.px(i == 0 ? 38 : 130)) { if (still) { lift[i].snap(1); rise[i].snap(1); } else rise[i].to(1); }
+                });
+            }
+        });
+        root.addView(box, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    /** 內容先淡掉，玻璃再收回一顆水滴消失。 */
+    private void closeUpdate() {
+        updateOpen = false;
+        FrameLayout box = updateCover;
+        if (box == null) return;
+        box.setClickable(false);
+        View body = updateBody;
+        Spring fade = new Spring(.28f, 1, .01f, p -> body.setAlpha(Math.max(0, p)));
+        fade.value = 1;
+        fade.then(() -> body.setVisibility(View.GONE)).to(0);
+        veil.close(() -> root.removeView(box));
+        updateCover = null;
+        veil = null;
+    }
+
+    private void dropUpdate() {
+        root.removeView(updateCover);
+        updateCover = null;
+        veil = null;
     }
 
     private void showScreen() {
         StringBuilder s = new StringBuilder(Build.MANUFACTURER + " " + Build.MODEL + "，Android " + Build.VERSION.RELEASE + "\nAPP " + versionName()
-                + "，S3-B " + (usb.replying() ? "協議 " + usb.proto : "沒有連線") + "，懸浮球" + (OverlayService.running ? "開著" : "沒開") + "\n");
+                + "，S3-B " + (usb.replying() ? "協議 " + usb.proto + " 鍵鼠 " + (usb.flags & 7) + "/" + usb.diag : "沒有連線") + "，懸浮球" + (OverlayService.running ? "開著" : "沒開") + "\n");
         for (android.view.Display d : ((android.hardware.display.DisplayManager) getSystemService(DISPLAY_SERVICE)).getDisplays()) {
             android.view.Display.Mode m = d.getMode();
             s.append("螢幕 ").append(d.getDisplayId()).append("：").append(m.getPhysicalWidth()).append("×").append(m.getPhysicalHeight())
@@ -1429,17 +1687,42 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         return store.current().hasBag() ? "S3-B 固件太舊，不認得背包鍵：請到「燒錄」更新 B 的固件" : "S3-B 拒絕了這份鍵位";
     }
 
+    /** 板子的固件比這版 APP 需要的、或伺服器上最新的舊。還沒收到板子回覆時不算。 */
+    private boolean fwOld() { return usb.replying() && usb.fw >= 0 && usb.fw < update.wantFw(false); }
+
+    private void updateFw() {
+        boolean old = fwOld();
+        if (fwCard != null) {
+            if (old) {
+                String t = "S3-B" + " 固件要更新", d = "板子上是" + (usb.fw > 0 ? " " : "") + Update.fwName(usb.fw) + "，需要 " + Update.fwName(update.wantFw(false)) + "。舊固件會讓部分設定沒有作用。"
+                        + ("點這裡到「燒錄」更新，鍵位會保留。");
+                if (!t.contentEquals(fwTitle.getText())) fwTitle.setText(t);
+                if (!d.contentEquals(fwDetail.getText())) fwDetail.setText(d);
+            }
+            int vis = old ? View.VISIBLE : View.GONE;
+            if (fwCard.getVisibility() != vis) fwCard.setVisibility(vis);
+        }
+        if (fwBoard != null) {
+            String s = !usb.replying() || usb.fw < 0 ? "沒接上" : old ? "要更新 · " + (usb.fw > 0 ? Update.fwName(usb.fw) : "舊版") : Update.fwName(usb.fw);
+            if (!s.contentEquals(fwBoard.getText())) fwBoard.setText(s);
+            fwBoard.setTextColor(old ? ui.warn : ui.sub);
+        }
+    }
+
     @Override public void onStatus() {
         if (chain == null) return;
         updateHand();
+        updateFw();
         String s = usb.describe();
         int cut = s.indexOf('。');
         String first = cut < 0 ? s : s.substring(0, cut), rest = cut < 0 ? "" : s.substring(cut + 1);
         int dot = first.lastIndexOf('・');
+        String m = dot < 0 ? "未連線" : first.substring(dot + 1);
         if (dot >= 0) first = first.substring(0, dot);
         if (!first.contentEquals(state.getText())) state.setText(first);
+        String product = usb.productLabel();
+        if (!product.isEmpty()) rest = rest.isEmpty() ? product : product + " · " + rest;
         if (!rest.contentEquals(stateDetail.getText())) stateDetail.setText(rest);
-        String m = dot < 0 ? "未連線" : s.substring(dot + 1);
         if (!m.contentEquals(mode.getText())) mode.setText(m);   // 每秒都會呼叫，文字沒變就不要觸發重新排版
         int vis = rest.isEmpty() ? View.GONE : View.VISIBLE;
         if (stateDetail.getVisibility() != vis) stateDetail.setVisibility(vis);

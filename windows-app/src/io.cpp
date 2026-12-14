@@ -349,6 +349,8 @@ static bool read_lines(HANDLE h, BoardStatus *s)
                 s->flags = flags;
                 const char *m = strstr(at, " ios=");
                 s->ios = m && (m[5] == '0' || m[5] == '1') ? m[5] - '0' : -1;
+                const char *v = strstr(at, " fw=");
+                s->fw = v ? atoi(v + 4) : 0;
                 last_status = GetTickCount();
             }
             line_len = 0;

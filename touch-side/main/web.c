@@ -24,6 +24,8 @@
 #include "hand.h"
 #include "profile.h"
 #include "usb.h"
+#include "usbid.h"
+#include "usb_pairs.h"
 
 #define DEFAULT_PASS "chylab123"
 #define TX_POWER     34          // 單位 0.25 dBm = 8.5 dBm：同一個房間夠用，少耗手機的電、少發熱
@@ -178,7 +180,7 @@ static esp_err_t get_poll(httpd_req_t *r)
     static char out[1024];
     uint8_t rev[2];
     app_profile_rev(rev);
-    int n = snprintf(out, sizeof out, "{\"f\":%u,\"r\":%u,\"w\":%u,\"s\":%lu,\"k\":[", app_on_flags(), rev[0], rev[1], (unsigned long)count);
+    int n = snprintf(out, sizeof out, "{\"f\":%u,\"a\":%u,\"r\":%u,\"w\":%u,\"s\":%lu,\"k\":[", app_on_flags(), app_on_diag(), rev[0], rev[1], (unsigned long)count);
     for (uint32_t i = 0; i < count - from; i++)
         n += snprintf(out + n, sizeof out - n, "%s[%u,%u]", i ? "," : "", keys[i][0], keys[i][1]);
     touch_t t[MAPPER_SLOTS];
@@ -199,13 +201,16 @@ static esp_err_t get_poll(httpd_req_t *r)
 
 static esp_err_t get_info(httpd_req_t *r)
 {
-    char out[224];
+    char out[640];
+    unsigned opts = app_usb_options();
     uint32_t d[6];
     uint16_t gx, gy;
     app_diag(d);
     app_get_dummy(&gx, &gy);
-    snprintf(out, sizeof out, "{\"ssid\":\"%s\",\"ios\":%d,\"dummy\":[%.4f,%.4f],\"format\":%d,\"drops\":%lu,\"aboots\":%lu,\"appgaps\":%lu,\"longest\":%lu,\"crc\":%lu,\"aerr\":%lu,\"up\":%lu}",
-             ssid, usb_ios(), gx / 65535.f, gy / 65535.f, PROFILE_VERSION, (unsigned long)d[0], (unsigned long)d[1], (unsigned long)d[2], (unsigned long)d[3], (unsigned long)d[4], (unsigned long)d[5],
+    snprintf(out, sizeof out, "{\"ssid\":\"%s\",\"pair\":%d,\"pairs\":%u,\"ids\":\"%04X:%04X\",\"maker\":%d,\"iface\":%d,\"revision\":%d,\"manufacturer\":\"%s\",\"interface\":\"%s\",\"bcd\":\"0x%04X\",\"rename\":%d,\"product\":\"%s\",\"fresh\":%d,\"sn\":\"%s\",\"ios\":%d,\"dummy\":[%.4f,%.4f],\"format\":%d,\"drops\":%lu,\"aboots\":%lu,\"appgaps\":%lu,\"longest\":%lu,\"crc\":%lu,\"aerr\":%lu,\"up\":%lu}",
+             ssid, !!(opts & ID_BIT(ID_PAIR)), (unsigned)USB_PAIR_COUNT, (unsigned)usb_vid(), (unsigned)usb_pid(), !!(opts & ID_BIT(ID_MAKER)), !!(opts & ID_BIT(ID_INTERFACE)), !!(opts & ID_BIT(ID_REVISION)),
+             usb_maker(), usb_interface_name(), (unsigned)usb_device_revision(),
+             !!(opts & ID_BIT(ID_PRODUCT)), usb_product(), !!(opts & ID_BIT(ID_SERIAL)), usb_fresh_serial() ? usb_fresh_serial() : "", usb_ios(), gx / 65535.f, gy / 65535.f, PROFILE_VERSION, (unsigned long)d[0], (unsigned long)d[1], (unsigned long)d[2], (unsigned long)d[3], (unsigned long)d[4], (unsigned long)d[5],
              (unsigned long)(now_ms() / 1000));
     return send_json(r, out);
 }
@@ -254,6 +259,21 @@ static esp_err_t post_output(httpd_req_t *r)
     bool ok = n == 1 && (buf[0] == '0' || buf[0] == '1');
     if (ok && (buf[0] == '1') != usb_ios()) {
         ok = app_set_ios(buf[0] == '1');
+        if (ok) want_restart = true;
+    }
+    return send_json(r, ok ? "{\"ok\":1}" : "{\"ok\":0}");
+}
+
+// USB 序號：內容 "0" = 固定、"1" = 每次插電換一個。存好後重新開機
+static esp_err_t post_fresh(httpd_req_t *r)
+{
+    unsigned option = (uintptr_t)r->user_ctx;
+    uint8_t buf[4];
+    int n = read_body(r, buf, sizeof buf);
+    bool ok = n == 1 && (buf[0] == '0' || buf[0] == '1');
+    if (option >= ID_COUNT) ok = false;
+    if (ok && (buf[0] == '1') != !!(app_usb_options() & ID_BIT(option))) {
+        ok = app_set_usb_option(option, buf[0] == '1');
         if (ok) want_restart = true;
     }
     return send_json(r, ok ? "{\"ok\":1}" : "{\"ok\":0}");
@@ -339,7 +359,7 @@ static void wifi_task(void *arg)
         if (want_off) { want_off = false; vTaskDelay(pdMS_TO_TICKS(300)); wifi_set(false); }   // 先讓回覆送出去
         if (want_config) { want_config = false; vTaskDelay(pdMS_TO_TICKS(300)); apply_wifi(); }
         if (want_restart) {
-            ESP_LOGI(TAG, "換輸出模式，重新開機（熱點會自動打開）");
+            ESP_LOGI(TAG, "設定改了，重新開機（熱點會自動打開）");
             vTaskDelay(pdMS_TO_TICKS(500));         // 先讓回覆送出去
             wifi_resume = RESUME_MAGIC;
             usb_disconnect();
@@ -371,7 +391,7 @@ static bool net_init(void)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.core_id = 0;
     cfg.stack_size = 6144;
-    cfg.max_uri_handlers = 16;              // 目前用 13 個
+    cfg.max_uri_handlers = 20;              // 目前用 19 個
     cfg.max_open_sockets = 5;
     cfg.lru_purge_enable = true;
     httpd_handle_t srv;
@@ -390,6 +410,12 @@ static bool net_init(void)
         {.uri = "/api/wifi/off", .method = HTTP_POST, .handler = post_off},
         {.uri = "/api/output", .method = HTTP_POST, .handler = post_output},
         {.uri = "/api/dummy", .method = HTTP_POST, .handler = post_dummy},
+        {.uri = "/api/pair", .method = HTTP_POST, .handler = post_fresh, .user_ctx = (void *)ID_PAIR},
+        {.uri = "/api/rename", .method = HTTP_POST, .handler = post_fresh, .user_ctx = (void *)ID_PRODUCT},
+        {.uri = "/api/fresh", .method = HTTP_POST, .handler = post_fresh, .user_ctx = (void *)ID_SERIAL},
+        {.uri = "/api/maker", .method = HTTP_POST, .handler = post_fresh, .user_ctx = (void *)ID_MAKER},
+        {.uri = "/api/iface", .method = HTTP_POST, .handler = post_fresh, .user_ctx = (void *)ID_INTERFACE},
+        {.uri = "/api/revision", .method = HTTP_POST, .handler = post_fresh, .user_ctx = (void *)ID_REVISION},
     };
     for (size_t i = 0; i < sizeof uris / sizeof uris[0]; i++) httpd_register_uri_handler(srv, &uris[i]);
     httpd_register_err_handler(srv, HTTPD_404_NOT_FOUND, not_found);
