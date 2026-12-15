@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "../common/kmlink/kmlink.h"
+#include "../input-side/main/hid_iface.h"
 #include "../input-side/main/kbd_parser.h"
 #include "../input-side/main/mouse_parser.h"
 #include "../input-side/main/usb_watch.h"
@@ -132,6 +133,85 @@ static void test_kbd(void)
     }
 }
 
+// 無線接收器（2026-12-15 很多用戶反饋無線鍵鼠用不了）：每個介面怎麼讀
+static void test_iface(void)
+{
+    uint8_t d[512]; hid_iface_t f; hid_state_t s;
+    // 1. 鍵鼠套裝：介面 0 標準 Boot 鍵盤，介面 1 非 Boot（鼠標 ID 1，16 位位移＋媒體鍵 ID 3＋電源鍵 ID 4）
+    size_t n = unhex("05010906a101050719e029e71500250195087501810295017508810395067508150026ff00050719002aff0081002501950575010508190129059102950175039103c0", d);
+    assert(hid_iface_boot_keyboard(&f, d, n) && f.kbd && f.fixed && !f.mouse);              // 一般鍵盤照舊切 Boot
+    s = (hid_state_t){0};
+    const uint8_t key[8] = {0x02, 0, 0x1A, 0, 0, 0, 0, 0};
+    assert(!hid_iface_input(&f, key, 8, &s) && s.mods == 2 && s.keys[0] == 0x1A);
+    const char *recv = "05010902a10185010901a1000509190129051500250195057501810295017503810105010930093116018026ff7f75109502810609381581257f750895018106c0c0"
+                       "050c0901a1018503150026ff0219002aff02751095018100c0"
+                       "05010980a10185041500250175019503098109820983810295058101c0";
+    n = unhex(recv, d);
+    assert(!hid_iface_other(&f, d, n, true, true));                                          // 鍵鼠都有了：不佔通道
+    assert(hid_iface_other(&f, d, n, true, false) && f.mouse && !f.kbd);                      // 舊版整個設備有 Boot 就跳過
+    assert(!hid_iface_other(&f, d, n, false, true));                                         // 媒體鍵、電源鍵不算鍵盤
+    hid_iface_other(&f, d, n, true, false);
+    s = (hid_state_t){0};
+    const uint8_t mv[] = {1, 0x01, 0xFE, 0xFF, 0x03, 0x00, 0xFF};
+    assert(hid_iface_input(&f, mv, sizeof mv, &s) && s.buttons == 1 && s.dx == -2 && s.dy == 3 && s.wheel == -1);
+    const uint8_t vol[] = {3, 0xE9, 0x00};
+    assert(!hid_iface_input(&f, vol, sizeof vol, &s) && s.dx == -2 && s.buttons == 1);       // 媒體鍵不影響鼠標
+
+    // 2. 鍵盤和鼠標在同一個 Boot 鍵盤介面（鍵盤 ID 1、鼠標 ID 6）：不能切 Boot，兩種都要
+    n = unhex("050c0901a101850319002a3c031500263c03950175108100c005010980a101850205011981298315002501950375018102950175058101c005010906a101850105071500250119002977957875018102c005010902a10185060901a1000509190129031500250195057501810295017503810105010930093109381581257f750895038106c0c006ffff0901a10185050901150026ff00750895038102c0", d);
+    assert(!hid_iface_boot_keyboard(&f, d, n) && f.kbd && f.mouse && !f.fixed);
+    s = (hid_state_t){0};
+    uint8_t r[16] = {1}; r[1 + 0x1A / 8] = 1 << (0x1A % 8);
+    assert(!hid_iface_input(&f, r, sizeof r, &s) && s.keys[0] == 0x1A);
+    const uint8_t m6[] = {6, 0x01, 0xFE, 0x03, 0x01};
+    assert(hid_iface_input(&f, m6, sizeof m6, &s) && s.dx == -2 && s.dy == 3 && s.wheel == 1 && s.keys[0] == 0x1A);
+
+    // 3. Boot 鍵盤帶 Report ID：不理會切 Boot 的接收器會送 9 byte，舊版把 ID 當成修飾鍵（像一直按著 Ctrl）
+    n = unhex("05010906a1018501050719e029e715002501750195088102950175088103950675081500" "26ff0019002aff008100c0", d);
+    assert(!hid_iface_boot_keyboard(&f, d, n) && f.kbd && !f.mouse && !f.fixed);
+    s = (hid_state_t){0};
+    const uint8_t k9[] = {1, 0x02, 0, 0x04, 0, 0, 0, 0, 0};
+    hid_iface_input(&f, k9, sizeof k9, &s);
+    assert(s.mods == 2 && s.keys[0] == 4 && !s.keys[1]);
+
+    // 4. 沒有 Report ID 的全鍵無衝鍵盤宣稱 Boot、卻不理會切換：收到的不是 8 byte 就照描述符讀
+    n = unhex("05010906a101050719e029e7150025017501950881021900297795788102c0", d);
+    assert(hid_iface_boot_keyboard(&f, d, n) && f.fixed && f.parsed);
+    s = (hid_state_t){0};
+    uint8_t q[16] = {0x01}; q[1 + 0x16 / 8] |= 1 << (0x16 % 8);                               // Ctrl + S
+    hid_iface_input(&f, q, sizeof q, &s);
+    assert(s.mods == 1 && s.keys[0] == 0x16);
+    const uint8_t b8[8] = {0x04, 0, 0x07, 0, 0, 0, 0, 0};                                     // 有切成 Boot 時照 8 byte
+    hid_iface_input(&f, b8, 8, &s);
+    assert(s.mods == 4 && s.keys[0] == 7);
+    const uint8_t roll[8] = {0, 0, 1, 1, 1, 1, 1, 1};                                         // 按太多鍵：保留上一次
+    hid_iface_input(&f, roll, 8, &s);
+    assert(s.keys[0] == 7);
+
+    // 5. 看不懂的鼠標描述符：Boot 格式
+    n = unhex("06ffff0901a10185050901150026ff00750895038102c0", d);
+    assert(hid_iface_boot_mouse(&f, d, n) && f.mouse && f.layout.x.size == 8);
+    s = (hid_state_t){0};
+    const uint8_t bm[3] = {0x02, 0x05, 0xFB};
+    assert(hid_iface_input(&f, bm, 3, &s) && s.buttons == 2 && s.dx == 5 && s.dy == -5);
+    assert(hid_iface_boot_mouse(&f, NULL, 0) && f.layout.x.size == 8);                       // 沒有描述符也用 Boot
+
+    srand(5);                                                                                 // 隨機改壞描述符和報告，配合 ASan
+    for (int i = 0; i < 100000; i++) {
+        uint8_t src[256]; size_t l = unhex(recv, src);
+        for (int e = rand() % 6; e > 0; e--) src[rand() % l] = rand();
+        l = 1 + rand() % l;
+        uint8_t *p = malloc(l); memcpy(p, src, l);
+        switch (i % 3) {
+        case 0: hid_iface_boot_keyboard(&f, p, l); break;
+        case 1: hid_iface_boot_mouse(&f, p, l); break;
+        default: hid_iface_other(&f, p, l, rand() & 1, rand() & 1); break;
+        }
+        hid_iface_input(&f, p, rand() % (l + 1), &s);
+        free(p);
+    }
+}
+
 // 每 250 ms 看一次，回傳第一次要求重新連接的時間（-1 = 沒有）
 static int run(usb_watch_t *w, usb_seen_t s, uint32_t *t, int ms, uint8_t *d)
 {
@@ -181,4 +261,4 @@ static void test_watch(void)
     assert(run(&w, stuck, &t, 9000, &d) == 4000);
 }
 
-int main(void) { test_mouse(); test_kbd(); test_link(); test_watch(); puts("全部通過"); }
+int main(void) { test_mouse(); test_kbd(); test_iface(); test_link(); test_watch(); puts("全部通過"); }

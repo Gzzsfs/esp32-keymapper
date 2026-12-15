@@ -2,7 +2,7 @@
 set -e
 cd "$(dirname "$0")/.."; O=$(mktemp -d)
 F="-std=c11 -Wall -Wextra -g -fsanitize=address,undefined -Icommon/kmlink -Icommon/mapper"
-cc $F tests/test_host.c common/kmlink/kmlink.c input-side/main/mouse_parser.c input-side/main/kbd_parser.c input-side/main/usb_watch.c -o "$O/a" && "$O/a"
+cc $F tests/test_host.c common/kmlink/kmlink.c input-side/main/hid_iface.c input-side/main/mouse_parser.c input-side/main/kbd_parser.c input-side/main/usb_watch.c -o "$O/a" && "$O/a"
 cc $F tests/test_mapper.c common/mapper/mapper.c common/mapper/profile.c common/mapper/hand.c -lm -o "$O/b" && "$O/b"
 cc $F -Itouch-side/main tests/test_usbid.c touch-side/main/usbid.c -o "$O/u" && "$O/u"
 J=.tools/android/jdk/Contents/Home/bin
