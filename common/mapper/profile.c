@@ -55,7 +55,7 @@ bool profile_parse(const uint8_t *d, size_t len, profile_t *out)
         profile_node_t *k = &out->nodes[i];
         *k = (profile_node_t){p[0], p[1], u16(p + 2), u16(p + 4), u16(p + 6), u16(p + 8), .radius = PROFILE_RADIUS_DEFAULT};
         if (ver >= 3) {
-            k->flags = p[10] & NF_MASK;
+            k->flags = p[10] & (NF_MASK | NF_STOP_RUN);
             if (p[11]) k->radius = p[11];
             k->hold_ms = u16(p + 12);
             k->repeat_ms = u16(p + 14);

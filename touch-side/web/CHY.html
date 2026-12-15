@@ -297,6 +297,14 @@ button.row:active, label.row:active { background: var(--press); transition: none
     <p class="foot" id="osNote"></p>
   </section>
 
+  <section id="snSec" hidden>
+    <div class="hdr">USB 識別</div>
+    <section class="group"><div class="row col" id="rename"></div><div class="row col" id="sn"></div>
+      <div class="row col" id="maker"></div><div class="row col" id="iface"></div>
+      <div class="row col" id="revision"></div><div class="row col" id="pair"></div></section>
+    <p class="foot" id="snNote"></p>
+  </section>
+
   <div class="hdr">說明</div>
   <section class="group acc" id="help"></section>
 
@@ -986,6 +994,7 @@ function panel() {
     note(box, '先把綠圈對準遊戲輪盤，再上下拖動奔跑鈕對準遊戲的奔跑圖示。' + (p.sprintToggle ? '按一下 Shift 開啟奔跑，之後往前（含左前、右前）都會跑，停下來再走也一樣；再按一下 Shift 關閉。' : '按住 Shift 和前進鍵奔跑。'));
     if (p.sprintOn) {
       segments(box, '奔跑方式', ['按住 Shift', '按一下切換'], p.sprintToggle ? 1 : 0, k => { p.sprintToggle = k === 1; commit(); panel(); });
+      if (p.sprintToggle) note(box, P.stopRunNote(p));
       slider(box, '奔跑鈕大小', px, P.sprintR(p) * p.screenH * 2, 30, 500, false, v => p.sprintSize = clamp(v / 2 / p.screenH, .012, .3));
       note(box, '輪盤和奔跑鈕分開調大小，也可以拖兩個圓右邊的藍點。只用來對準遊戲圖示，奔跑時手指一樣推到奔跑鈕中心。');
       slider(box, '奔跑時斜向角度', v => Math.round(v) + '°', p.sprintAngle, 0, 80, false, v => p.sprintAngle = Math.round(v));
@@ -1036,6 +1045,10 @@ function panel() {
         slider(box, '按住多久才生效', v => Math.round(v / 10) * 10 + ' ms', n.holdMs, 0, 1000, false, v => n.holdMs = Math.round(v / 10) * 10);
         note(box, '按住超過這個時間才開始動作，提早放開就不算。0 = 立刻。');
       }
+    }
+    if (p.joyOn && p.sprintOn && p.sprintToggle) {
+      toggle(box, '按下時取消奔跑', n.stopRun, v => { n.stopRun = v; commit(); });
+      note(box, '蹲下、趴下、開鏡這類會讓遊戲停止奔跑的按鍵打開它。按了這個鍵之後，再按一下 Shift 就會重新奔跑。');
     }
     slider(box, '按鍵大小', px, n.size * sh * 2, 30, 400, false, v => n.size = v / 2 / sh);
     if (n.type === P.MENU) {
@@ -1199,7 +1212,7 @@ async function poll() {
     }
     for (const [code, down] of r.k) if (down && capture) { capture.done(code); break; }
     if (r.h !== undefined && r.h !== handSeen && !handBusy && !hrOn) loadHand();
-    status(r.f);
+    status(r.f, r.a || 0);
     if (test && edOpen) { live = { t: r.t, c: r.c }; paint(); }
   } catch (e) { status(-1); }
   polling = false;
@@ -1207,24 +1220,32 @@ async function poll() {
 }
 function node(name, ic, lit) { const n = el('div', { className: 'n' + (lit ? ' on' : '') }); n.innerHTML = `<b>${icon(ic)}</b>`; n.append(name); return n; }
 function seg(s) { return el('div', { className: 's' + (s === 1 ? ' ok' : s === 2 ? ' bad' : '') }, el('i')); }
+// 沒偵測到鍵鼠的原因，順序同 kmlink.h 的 KMLINK_D_*，和 APP 的 UsbLink.WHY、WHY_P4 一起改
+const WHY = P4 ? ['檢查 HUSB 上的擴展塢：充電器和鍵鼠有沒有插好。', 'HUSB 上沒有偵測到任何設備。鍵盤燈不亮就是沒有電，檢查擴展塢的充電器；燈亮就換一個轉接頭或線。',
+  '正在識別鍵鼠，請等幾秒。', '插上了設備但識別失敗，正在自動重試。換一個轉接頭或線，或先只插一個有線鍵盤。', '只偵測到擴展塢，上面沒有認到鍵鼠。把鍵鼠插緊，三模鍵鼠撥到有線，帶供電口的擴展塢要插充電器。',
+  '插上的設備不是鍵盤或鼠標。三模鍵鼠要撥到有線，或換一套鍵鼠試試。', '插的設備太多。拔掉多餘的，只接鍵盤和鼠標。', '鍵鼠耗電太大。拔掉多餘的設備，或用帶電源的 Hub。']
+: ['沒偵測到鍵盤和鼠標。鍵盤燈不亮就檢查供電和轉接頭；燈亮就先插好鍵鼠，再把 S3-A 斷電重插。', 'S3-A 的 USB 口沒有偵測到任何設備。鍵盤燈不亮就是沒有電，檢查擴展塢的充電器和 S3-A 的供電；燈亮就換一個轉接頭或線。',
+  '正在識別鍵鼠，請等幾秒。', '插上了設備但識別失敗，正在自動重試。換一個轉接頭或線，或先只插一個有線鍵盤。', '只偵測到 Hub，上面沒有認到鍵鼠。把鍵鼠插緊，三模鍵鼠撥到有線，帶供電口的擴展塢要插充電器。',
+  '插上的設備不是鍵盤或鼠標。三模鍵鼠要撥到有線，或換一套鍵鼠試試。', '插的設備太多，S3-A 接不下。換成簡單的 USB 2.0 Hub，只接鍵盤和鼠標。', '鍵鼠耗電太大，S3-A 已限流。拔掉多餘的設備，或用帶電源的 Hub。'];
+let why = 0;
 /** P4 單板：鍵鼠 → P4 → 網頁，調鍵位時不會點手機 */
 function statusP4(on, kb, ms, edit) {
   const km = kb || ms;
   $('#state').textContent = !on ? '連不到板子' : edit ? '等你按鍵' : km ? '調鍵位中' : '沒偵測到鍵鼠';
-  $('#detail').textContent = !on ? '按一下板上的 BOOT，燈變青色後這裡會自動連上。' : !km ? '檢查 HUSB 上的擴展塢：充電器和鍵鼠有沒有插好。'
+  $('#detail').textContent = !on ? '按一下板上的 BOOT，燈變青色後這裡會自動連上。' : !km ? WHY[why] || WHY[0]
     : '現在是有線網卡，不會點到手機。調好後按「完成」，約 3 秒後變回觸控，就能進遊戲。';
   $('#dot').style.background = on && km ? 'var(--good)' : 'var(--warn)';
   $('#doneBtn').hidden = !on;
   $('#chain').replaceChildren(node(kb && !ms ? '鍵盤' : ms && !kb ? '鼠標' : '鍵鼠', 'keyboard', km), seg(!on ? 0 : km ? 1 : 2), node('P4', 'chip', on), seg(on ? 1 : 2), node('網頁', 'globe', on));
 }
-function status(f) {
-  const changed = f !== flags;
-  flags = f;
+function status(f, d = 0) {
+  const changed = f !== flags || d !== why;
+  flags = f; why = d;
   if (!changed && $('#chain').childElementCount) return;
   const on = f >= 0, a = on && f & 1, kb = on && f & 2, ms = on && f & 4, edit = on && f & 8, game = on && f & 16;
   if (P4) { statusP4(on, !!kb, !!ms, edit); return; }
   $('#state').textContent = !on ? '連不到 S3-B' : edit ? '編輯中，觸控暫停' : !a ? '找不到 S3-A' : game ? '映射中' : '沒有鍵位';
-  $('#detail').textContent = !on ? '連上 S3-B 的 Wi-Fi 後重新整理。' : !a ? '檢查兩塊板之間的連線和 S3-A 的電源。' : !(kb || ms) ? '鍵盤和鼠標都沒接上 S3-A。'
+  $('#detail').textContent = !on ? '連上 S3-B 的 Wi-Fi 後重新整理。' : !a ? '檢查兩塊板之間的連線和 S3-A 的電源。' : !(kb || ms) ? WHY[why] || WHY[0]
     : edit ? '綁定按鍵時手機上的觸控會暫停，綁好自動恢復。' : '鍵盤滑鼠的操作正在送到手機。';
   $('#dot').style.background = !on || !a || !(kb || ms) ? 'var(--warn)' : 'var(--good)';
   const s0 = !on ? 0 : kb || ms ? 1 : 2, s1 = !on ? 0 : a ? 1 : 2, s2 = on ? 1 : 2;
@@ -1598,7 +1619,46 @@ $('#os').append(osTabs);
 function showOs(ios) { osNow = ios ? 1 : 0; osTabs.select(osNow); $('#osNote').textContent = ios ? IOS_NOTE : AND_NOTE; }
 showOs(false);
 
+// USB 序號：有的模組會記住上次接的裝置，同一塊板子第二次接上就斷觸，換序號後會當成新接的板子
+const snWait = P4 ? '已存好，按「完成」回遊戲後生效' : 'S3-B 重新開機中，約 10 秒後重新整理這個網頁';
+function showSn(i) {
+  $('#snSec').hidden = i.fresh === undefined;
+  if (i.fresh === undefined) return;
+  $('#snNote').textContent = P4
+    ? '只套用到遊戲模式，按「完成」回遊戲後生效。斷電重接會重新抽樣，手機可能要求重新授權。共 ' + i.pairs + ' 組配對。'
+    : (i.product ? '產品名 ' + i.product + '。' : '') +
+    (i.fresh ? '序號 ' + i.sn + '。' : '使用原廠序號。') +
+    [i.manufacturer, i.interface, i.bcd].filter(Boolean).join(' · ') +
+    '。斷電重接後更新，手機可能要求重新授權。' +
+    (i.ids ? 'VID / PID ' + i.ids + (i.pairs > 1 ? '，可用配對 ' + i.pairs + ' 組。' : '，只有一組配對，維持固定。') : '');
+  for (const [key, id, title] of [['rename','#rename','每次插電換產品名（HYA＋四碼）'],['fresh','#sn','每次插電換新序號'],
+      ['maker','#maker','每次插電換製造商尾碼'],['iface','#iface','每次插電換介面名稱（Android）'],
+      ['revision','#revision','每次插電換設備版本末位'],['pair','#pair','上電隨機選用 VID / PID 配對']]) {
+    $(id).replaceChildren();
+    $(id).hidden = i[key] === undefined || (key === 'pair' && !(i.pairs > 1));
+    if ($(id).hidden) continue;
+    toggle($(id), title, !!i[key], async on => {
+      if (!await ask(on ? title + '？' : '關閉「' + title + '」並恢復原值？', P4 ? '按「完成」回遊戲後生效，鍵位會保留。' : 'S3-B 會重新開機，鍵位會保留。', on ? '打開' : '恢復')) return showSn(i);
+      try {
+        const r = await (await fetch('/api/' + key, {method:'POST',body:on?'1':'0'})).json();
+        if (!r.ok) throw Error();
+        if (P4) {
+          i[key] = on ? 1 : 0;
+          showSn(i);
+          toast(snWait);
+          return;
+        }
+        $('#snNote').textContent = snWait;
+        $('#snSec').inert = true;
+        toast(snWait);
+        setTimeout(() => location.reload(), 10000);
+      } catch { toast('沒有存好，請再試一次'); showSn(i); }
+    });
+  }
+}
+
 fetch('/api/info').then(r => r.json()).then(i => {
+  showSn(i);
   if (!P4) $('#ssid').textContent = i.ssid;
   if (i.ios === undefined) $('#osSec').hidden = true;   // 舊韌體不能切換
   else showOs(i.ios);

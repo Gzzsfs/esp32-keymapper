@@ -44,7 +44,7 @@
   // ------------------------------------------------------------ 鍵位
   function node(type, code, x, y) {
     return { type, code, x, y, x2: Math.min(1, F(F(x) + F(.1))), y2: y, size: SIZE, menuR: .2, menuSens: 1,
-             mode: MODE_HOLD, holdMs: 0, repeatMs: 100, radius: RADIUS, bagHold: false };
+             mode: MODE_HOLD, holdMs: 0, repeatMs: 100, radius: RADIUS, bagHold: false, stopRun: false };
   }
 
   function blank() {
@@ -99,10 +99,19 @@
     return u;
   }
 
+  /** 奔跑方式「按一下切換」下面的說明：哪些鍵會取消奔跑（和 Profile.java 的 stopRunNote 相同） */
+  function stopRunNote(p) {
+    const keys = [...new Set(p.nodes.filter(n => n.stopRun && n.code).map(n => keyName(n.code)))];
+    return keys.length ? '會取消奔跑的按鍵：' + keys.join('、') + '。按了之後再按一下 Shift 就重新奔跑。'
+      : '遊戲會因為蹲下、趴下、開鏡停止奔跑時：點那個按鍵，打開「按下時取消奔跑」，之後再按一下 Shift 就會重新奔跑，不用按兩下。';
+  }
+
   // Java 的 Math.round：.5 往正無窮
 
   // 寫入板子的觸發旗標，只有按住類型和背包才有
-  function flags(k) {
+  // stopRun（按下時取消切換的奔跑）任何類型都能用
+  const flags = k => trigger(k) | (k.stopRun ? 16 : 0);   // NF_STOP_RUN
+  function trigger(k) {
     if (k.type === BAG) return k.bagHold ? 1 : 0;   // NF_BAG_HOLD
     if (k.type !== HOLD) return 0;
     const f = k.mode === MODE_TAP_PRESS ? 1 : k.mode === MODE_REPEAT ? 4 : k.mode === MODE_TAP_RELEASE ? 2 : 0;
@@ -183,6 +192,7 @@
       else { k.x2 = f(o + 6); k.y2 = f(o + 8); }
       if (v3) {
         if (b[o + 17]) return null;
+        k.stopRun = !!(b[o + 10] & 16);
         let fl = b[o + 10] & 15;
         if (k.type === BAG) { k.bagHold = !!(fl & 1); fl = 0; }
         k.mode = fl & 2 ? MODE_TAP_RELEASE : fl & 4 ? MODE_REPEAT : fl & 1 ? MODE_TAP_PRESS : MODE_HOLD;
@@ -217,6 +227,6 @@
     return q;
   }
 
-  const api = { adopt, HOLD, TOGGLE, SWIPE, MENU, BAG, MAX_NODES, MODE_HOLD, MODE_TAP_PRESS, MODE_REPEAT, MODE_TAP_RELEASE, RADIUS, REPEAT_MIN, SIZE, KEYS, GROUPS, CODES, keyName, node, blank, defaults, sprintY, sprintR, setJoyR, snapCursorSens, fitRange, uses, toBytes, fromBytes };
+  const api = { adopt, HOLD, TOGGLE, SWIPE, MENU, BAG, MAX_NODES, MODE_HOLD, MODE_TAP_PRESS, MODE_REPEAT, MODE_TAP_RELEASE, RADIUS, REPEAT_MIN, SIZE, KEYS, GROUPS, CODES, keyName, node, blank, defaults, sprintY, sprintR, setJoyR, snapCursorSens, fitRange, uses, stopRunNote, toBytes, fromBytes };
   if (typeof module !== 'undefined') module.exports = api; else root.Profile = api;
 })(this);

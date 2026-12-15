@@ -18,6 +18,9 @@ final class Store {
     int bubbleSize, cursorSize;                          // dp
     int cursorFps;                                       // 遊戲游標的畫面更新率：60 / 90 / 120
     boolean opaque;                                      // 降低透明度：玻璃改成不透明
+    /** 手機本身的觸控方向修正（轉幾個 90°）：-1 = 自動，用開懸浮球時量到的 measuredTurn。
+     *  有些平板的螢幕是直著裝、再由系統轉成橫屏，USB 觸控跟著面板走，和 APP 讀到的方向差 90°。 */
+    int touchTurn, measuredTurn;
     float bubbleAlpha, bubbleX, bubbleY;                 // 位置是可用範圍的比例，轉屏後仍在畫面內
     int toggleCode;                                      // 顯示／隱藏遊戲游標的按鍵，所有遊戲共用（有些鍵盤沒有 `）
     boolean cursorHold;                                  // 呼出游標的方式：false = 按一下切換，true = 按住顯示，所有遊戲共用
@@ -26,6 +29,9 @@ final class Store {
         if (instance == null) instance = new Store(c.getApplicationContext());
         return instance;
     }
+
+    /** 存檔被整份換掉了（{@link Move}）：下次 get 重新讀。 */
+    static synchronized void reload() { instance = null; }
 
     private Store(Context c) {
         prefs = c.getSharedPreferences("profiles", Context.MODE_PRIVATE);
@@ -43,6 +49,8 @@ final class Store {
         cursorSize = Math.max(16, Math.min(80, prefs.getInt("cursorSize", 28)));   // 2.1 以前只有 22/28/38 三檔
         cursorFps = prefs.getInt("cursorFps", 120);
         bubbleAlpha = prefs.getFloat("bubbleAlpha", .5f);
+        touchTurn = prefs.getInt("touchTurn", -1);
+        measuredTurn = prefs.getInt("measuredTurn", 0) & 3;
         bubbleX = prefs.getFloat("bubbleX", 0);
         bubbleY = prefs.getFloat("bubbleY", .15f);
         selected = Math.max(0, Math.min(prefs.getInt("selected", 0), profiles.size() - 1));
@@ -53,8 +61,12 @@ final class Store {
 
     Profile current() { return profiles.get(selected); }
 
+    /** 手機方向 -> 告訴 S3-B 的方向（加上觸控方向修正）。 */
+    int turn(int rot) { return (rot + (touchTurn >= 0 ? touchTurn : measuredTurn)) & 3; }
+
     void saveOverlay() {
         prefs.edit().putInt("bubbleSize", bubbleSize).putInt("cursorSize", cursorSize).putInt("cursorFps", cursorFps).putBoolean("opaque", opaque).putFloat("bubbleAlpha", bubbleAlpha)
+                .putInt("touchTurn", touchTurn).putInt("measuredTurn", measuredTurn)
                 .putFloat("bubbleX", bubbleX).putFloat("bubbleY", bubbleY).apply();
     }
 
@@ -93,7 +105,7 @@ final class Store {
         for (Profile.Node n : p.nodes)
             ns.put(new JSONObject().put("type", n.type).put("code", n.code).put("x", n.x).put("y", n.y).put("x2", n.x2).put("y2", n.y2)
                     .put("size", n.size).put("menuR", n.menuR).put("menuSens", n.menuSens)
-                    .put("mode", n.mode).put("holdMs", n.holdMs).put("repeatMs", n.repeatMs).put("radius", n.radius).put("bagHold", n.bagHold));
+                    .put("mode", n.mode).put("holdMs", n.holdMs).put("repeatMs", n.repeatMs).put("radius", n.radius).put("bagHold", n.bagHold).put("stopRun", n.stopRun));
         return o.put("nodes", ns);
     }
 
@@ -131,6 +143,7 @@ final class Store {
             n.repeatMs = Math.max(Profile.REPEAT_MIN, Math.min(5000, j.optInt("repeatMs", 100)));
             n.radius = Math.max(1, Math.min(255, j.optInt("radius", Profile.RADIUS)));
             n.bagHold = j.optBoolean("bagHold", false);           // APP 2.6.5 新增
+            n.stopRun = j.optBoolean("stopRun", false);           // APP 2.9.1 新增
             p.nodes.add(n);
         }
         return p;

@@ -6,6 +6,7 @@
 #include "profile.h"
 #include "hand.h"
 #include "tinyusb.h"
+#include "version.h"
 
 static QueueHandle_t key_events;
 static volatile uint8_t cursor_ms = 4;          // 送出游標位置的間隔，預設 120 幀 × 2
@@ -73,8 +74,10 @@ static void handle(uint8_t cmd, const uint8_t *d, uint16_t len)
         if (len == 1 && d[0]) edit_heard = xTaskGetTickCount();
         break;
     case APP_PING: {
-        uint8_t r[4] = {APP_PROTOCOL_VERSION, app_on_flags()};
+        uint8_t r[9] = {APP_PROTOCOL_VERSION, app_on_flags()};
         app_profile_rev(r + 2);
+        for (int i = 0; i < 4; i++) r[4 + i] = (uint32_t)FW_BUILD >> 8 * i;
+        r[8] = app_on_diag();
         send_frame(0x84, r, sizeof r);
         break;
     }

@@ -108,5 +108,6 @@ void app_main(void)
     // USB 在核心 0，發送在核心 1，互不搶佔
     xTaskCreatePinnedToCore(sender_task, "sender", 3072, NULL, 10, &sender, 1);
     xTaskCreatePinnedToCore(log_task, "log", 3072, NULL, 1, NULL, 1);
+    kminput_overcurrent_pin(KB_FLG);
     kminput_start(0, 0, notify_sender);
 }

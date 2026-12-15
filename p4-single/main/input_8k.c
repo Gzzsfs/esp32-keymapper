@@ -269,11 +269,15 @@ void kminput_snapshot(kmlink_state_t *s)
         for (int k = 0; k < 6 && n < 6; k++) if (f->keys[k]) s->keys[n++] = f->keys[k];
     }
     s->flags |= transfer_errors << KMLINK_F_ERR_SHIFT;
+    s->diag = KMLINK_D_UNKNOWN;              // TinyUSB 主機沒有做自動重試，也不判斷原因
     s->x = acc_x;
     s->y = acc_y;
     s->wheel = acc_wheel;
     portEXIT_CRITICAL(&lock);
 }
+
+void kminput_on_restart(void (*restart)(void), int max_restarts) {}
+void kminput_overcurrent_pin(int gpio) {}
 
 uint32_t kminput_mouse_reports(void) { return mouse_reports; }
 

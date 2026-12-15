@@ -108,6 +108,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
 
     private final Runnable tick = new Runnable() {
         @Override public void run() {
+            if (Move.done(OverlayService.this)) { stopSelf(); return; }
             usb.poll();
             sendRotation();
             usb.send(UsbLink.CURSOR_ENABLE, (byte) (editor == null || closing != null ? 1 : 0));
@@ -142,6 +143,9 @@ public class OverlayService extends Service implements UsbLink.Listener {
     private View probeView;
     private float[][] seen;
     private int seenCount, probeTries;
+    private boolean turnChecked;                         // 這次開懸浮球已經量過手機本身的觸控方向
+    private int turnRaw = -1;
+    private long turnSince;
 
     /** 手機以外的顯示器，HDMI 的優先。錄影、無線投屏也可能出現在這裡，是不是真的影響觸控由校準決定。 */
     private Display otherDisplay() {
@@ -162,10 +166,19 @@ public class OverlayService extends Service implements UsbLink.Listener {
     /** 每 0.5 秒和畫面改變時：告訴 S3-B 觸控座標怎麼換算。 */
     private void sendRotation() {
         Display ext = otherDisplay();
-        int rot = display.getRotation();
+        int raw = display.getRotation(), rot = store.turn(raw);
         if (ext == null) {
             if (screenKey != null) { screenKey = null; screenMap = null; uncalibrated = toldNoMirror = false; panels.clear(); endProbe(); }
             usb.send(UsbLink.SET_ROTATION, (byte) rot);
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (raw != turnRaw) { turnRaw = raw; turnSince = now; }
+            // 自動時，每次開懸浮球量一次手機本身的觸控方向（平板常見差 90°）。要等畫面穩定、不在編輯中
+            if (store.touchTurn < 0 && !turnChecked && probeView == null && editor == null && usb.replying() && usb.panelSupported()
+                    && now - turnSince > 900) {
+                Point s = new Point();
+                display.getRealSize(s);
+                startProbe(rot, s, s.x, s.y);
+            }
             return;
         }
         Point s = new Point();
@@ -184,7 +197,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
         }
         if (!usb.panelSupported()) {                      // 舊固件只懂方向，維持原本的做法
             usb.send(UsbLink.SET_ROTATION, (byte) rot);
-            if (usb.proto > 0 && wired(ext) && !toldOld) { toldOld = true; toast("接了外接顯示器，觸控位置會錯開。" + (usb.p4() ? "請接電腦更新 P4 固件" : "請到 APP「燒錄」更新 S3-B 固件")); }
+            if (usb.proto > 0 && wired(ext) && !toldOld) { toldOld = true; toast("接了外接顯示器，觸控位置會錯開。" + "請到 APP「燒錄」更新 " + usb.name() + " 固件"); }
             return;
         }
         if (screenMap.kind == Panel.PHONE) usb.send(UsbLink.SET_ROTATION, (byte) rot);
@@ -202,7 +215,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
         View v = probeView = new View(this);
         v.setOnTouchListener((view, e) -> {
             InputDevice dev = e.getDevice();
-            boolean ours = dev != null && dev.getVendorId() == UsbLink.VID;   // 手指剛好碰到螢幕不算
+            boolean ours = dev != null && usb.isLinkedInput(dev.getVendorId(), dev.getProductId());   // 手指剛好碰到螢幕不算
             if (ours && e.getActionMasked() == MotionEvent.ACTION_DOWN && seenCount < seen.length) {
                 int[] at = new int[2];
                 view.getLocationOnScreen(at);
@@ -237,6 +250,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
     private void finishProbe(int rot, Point s, int pw, int ph) {
         endProbe();
         Panel p = seenCount == seen.length ? Panel.pick(seen, rot, s.x, s.y, pw, ph) : null;
+        if (screenKey == null) { finishTurn(p, rot, s); return; }
         report(this, "方向 " + rot + "，手機 " + s.x + "×" + s.y + "，顯示器 " + pw + "×" + ph + "\n收到 " + seenCount + "/" + seen.length + " 下 "
                 + java.util.Arrays.deepToString(java.util.Arrays.copyOf(seen, seenCount)) + "\n結果：" + (p == null ? "失敗" : p));
         if (p == null && probeTries < 3) return;           // 下一次心跳再試
@@ -255,6 +269,23 @@ public class OverlayService extends Service implements UsbLink.Listener {
         }
     }
 
+    /** 手機本身的觸控方向量完：板子點的落點整面對得上某個方向，就記下和手機方向差幾個 90°。 */
+    private void finishTurn(Panel p, int rot, Point s) {
+        report(this, "手機本身，方向 " + display.getRotation() + "（修正後 " + rot + "），畫面 " + s.x + "×" + s.y + "\n收到 " + seenCount + "/" + seen.length + " 下 "
+                + java.util.Arrays.deepToString(java.util.Arrays.copyOf(seen, seenCount)) + "\n結果：" + (p == null ? "失敗" : p));
+        boolean whole = p != null && Math.abs(p.x) < .03f && Math.abs(p.y) < .03f && Math.abs(p.w - 1) < .03f && Math.abs(p.h - 1) < .03f;   // 整面對得上
+        if (!whole && probeTries < 3) return;               // 下一次心跳再試
+        turnChecked = true;
+        probeTries = 0;
+        if (!whole || store.touchTurn >= 0) return;
+        int raw = display.getRotation(), got = (p.rotation - raw) & 3;
+        if (got == store.measuredTurn) return;
+        store.measuredTurn = got;
+        store.saveOverlay();
+        toast(got == 0 ? "觸控方向已恢復正常" : "這台設備的觸控方向和畫面差了 " + got * 90 + "°，已自動校正");
+        sendRotation();
+    }
+
     @Override public IBinder onBind(Intent i) { return null; }
 
     @Override public void onCreate() {
@@ -269,8 +300,8 @@ public class OverlayService extends Service implements UsbLink.Listener {
         usb = UsbLink.get(this);
         store = Store.get(this);
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        nm.createNotificationChannel(new NotificationChannel("run", "鍵鼠映射", NotificationManager.IMPORTANCE_LOW));
-        startForeground(1, new Notification.Builder(this, "run").setSmallIcon(R.drawable.icon).setContentTitle("鍵鼠映射執行中")
+        nm.createNotificationChannel(new NotificationChannel("run", "HYA", NotificationManager.IMPORTANCE_LOW));
+        startForeground(1, new Notification.Builder(this, "run").setSmallIcon(R.drawable.icon).setContentTitle("HYA 執行中")
                 .addAction(action("打開/關閉編輯", EDIT, 1)).addAction(action("停止", STOP, 2)).build());
         showBubble();
         usb.add(this);
@@ -287,7 +318,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
     @Override public int onStartCommand(Intent i, int f, int id) {
         String a = i == null ? null : i.getAction();
         if (STOP.equals(a)) stopSelf();
-        else if (APPEARANCE.equals(a)) { hideCursor(); refreshBubble(); }
+        else if (APPEARANCE.equals(a)) { hideCursor(); refreshBubble(); turnChecked = false; probeTries = 0; sendRotation(); }
         else if (EDIT.equals(a)) { if (editor != null) closeEditor(true); else openEditor(); }
         return START_NOT_STICKY;
     }
@@ -740,7 +771,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
         // 只有按保存才更新螢幕方向，只是打開看看不會改壞鍵位
         p.screenW = editSize.x;
         p.screenH = editSize.y;
-        p.rotation = display.getRotation();
+        p.rotation = store.turn(display.getRotation());
         last = snapshot(p);                              // 螢幕方向不算一步可復原的修改
         store.save();
         if (!usb.connected()) { toast("鍵位已存在手機，但 " + usb.name() + " 未連接，還沒寫入"); return; }
@@ -845,6 +876,8 @@ public class OverlayService extends Service implements UsbLink.Listener {
                     ui.note(panel, "按住超過這個時間才開始動作，提早放開就不算。0 = 立刻。", ui.sub);
                 }
             }
+            if (p.joyOn && p.sprintOn && p.sprintToggle)
+                ui.toggle(panel, "按下時取消奔跑", "蹲下、趴下、開鏡這類會讓遊戲停止奔跑的按鍵打開它。按了這個鍵之後，再按一下 Shift 就會重新奔跑。", n.stopRun, v -> { n.stopRun = v; commit(); });
             float shortSide = Math.min(editSize.x, editSize.y);
             ui.slider(panel, "按鍵大小", "%.0f dp", n.size * shortSide * 2 / dp, 16, 120, false,
                     v -> { n.size = v * dp / 2 / shortSide; canvas.invalidate(); }, this::commit);
@@ -868,6 +901,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
             if (p.sprintOn) {
                 ui.segments(panel, "奔跑方式", new String[]{"按住 Shift", "按一下切換"}, p.sprintToggle ? 1 : 0,
                         k -> { p.sprintToggle = k == 1; commit(); h.post(() -> { if (canvas != null) showPanel(EditorView.JOYSTICK); }); });
+                if (p.sprintToggle) ui.note(panel, p.stopRunNote(), ui.sub);
                 ui.slider(panel, "奔跑鈕大小", "%.0f dp", p.sprintR() * screenH * 2 / dp, 20, 240, false,
                         v -> { p.sprintSize = Math.max(.012f, Math.min(.3f, v * dp / 2 / screenH)); canvas.invalidate(); }, this::commit);
                 ui.note(panel, "輪盤和奔跑鈕分開調大小，也可以拖兩個圓右邊的藍點。只用來對準遊戲圖示，奔跑時手指一樣推到奔跑鈕中心。", ui.sub);

@@ -22,11 +22,25 @@ typedef struct {
     uint16_t x, y;      // 位移累加值（溢位回繞）
     uint16_t wheel;     // 滾輪累加值
     uint8_t flags;      // KMLINK_F_*
+    uint8_t diag;       // KMLINK_D_*：S3-A 的 USB 口現在怎麼了（2026-12-15 起；舊版 S3-A、電腦程式為 0）
 } kmlink_state_t;
 
 #define KMLINK_F_KEYBOARD  0x01      // 鍵盤已連接
 #define KMLINK_F_MOUSE     0x02      // 鼠標已連接
 #define KMLINK_F_ERR_SHIFT 2         // 高 6 位：S3-A 的 USB 傳輸錯誤次數（回繞計數，診斷用；舊版 S3-A 為 0）
+
+// 沒偵測到鍵盤或鼠標的原因。S3-B 原樣交給 APP（PING 回覆）和網頁，兩邊的文字要一起改
+enum {
+    KMLINK_D_UNKNOWN,       // 舊版 S3-A，不會說
+    KMLINK_D_NONE,          // USB 口上什麼都沒有：沒插、沒有電、轉接頭不通
+    KMLINK_D_TRYING,        // 正在認
+    KMLINK_D_FAILED,        // 有設備但識別失敗，會一直自動重試
+    KMLINK_D_HUB_ONLY,      // 只認到 Hub
+    KMLINK_D_NOT_HID,       // 認到設備，但不是鍵盤或鼠標
+    KMLINK_D_FULL,          // USB 通道用完
+    KMLINK_D_OVERCURRENT,   // 過流（一體板）
+    KMLINK_D_OK,
+};
 
 void kmlink_encode(const kmlink_state_t *s, uint8_t out[KMLINK_FRAME_LEN]);
 

@@ -1,8 +1,12 @@
-// 更換 VID/PID 時，APP 端要同步改這兩處，並與韌體一起更新，否則 APP 找不到 S3-B：
-//   android-app/res/xml/usb_devices.xml                  vendor-id / product-id（十進位）
-//   android-app/src/com/diy/keymapper/UsbLink.java       VID / PID 常量
+// USB 配對由主專案 tools/usb_pairs.py 同步。
 #include "usb.h"
 #include "applink.h"
+#include "usbid.h"
+#include "bootloader_random.h"
+#include "esp_attr.h"
+#include "esp_random.h"
+#include "esp_system.h"
+#include "mbedtls/sha256.h"
 #include <math.h>
 #include <stdio.h>
 #include "esp_timer.h"
@@ -17,11 +21,11 @@
 
 #define RID_TOUCH    1
 #define RID_MAXCOUNT 2
-#define RID_MOUSE    1          // 介面 1 內的編號，和觸控介面互不相干
-#define RID_KEYBOARD 2
 #define KEEPALIVE_MS 20
 
-enum { ITF_TOUCH, ITF_MOUSE, ITF_APP, ITF_COUNT };
+// Android 模式只報觸控螢幕和 APP 通道。以前還報了鼠標、鍵盤，但早就不送資料，
+// 有些遊戲偵測到鍵鼠會切換操作方式，所以 2026-12-15 拿掉。iOS 模式的鼠標是系統指標，要留著
+enum { ITF_TOUCH, ITF_APP, ITF_COUNT };
 
 #define FINGER \
     0x05, 0x0D, 0x09, 0x22, 0xA1, 0x02,            /* Digitizer / Finger / Logical */ \
@@ -40,20 +44,6 @@ static const uint8_t touch_desc[] = {
     0xC0,
 };
 _Static_assert(MAPPER_SLOTS == 8, "touch_desc 寫死 8 根手指");
-
-static const uint8_t mouse_desc[] = {
-    0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x85, RID_MOUSE, 0x09, 0x01, 0xA1, 0x00,
-    0x05, 0x09, 0x19, 0x01, 0x29, 0x05, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x05, 0x81, 0x02,
-    0x75, 0x03, 0x95, 0x01, 0x81, 0x03,
-    0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x16, 0x01, 0x80, 0x26, 0xFF, 0x7F, 0x75, 0x10, 0x95, 0x02, 0x81, 0x06,
-    0x09, 0x38, 0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06,
-    0xC0, 0xC0,
-    0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x85, RID_KEYBOARD,
-    0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02,   /* 修飾鍵 */
-    0x75, 0x08, 0x95, 0x01, 0x81, 0x03,                                                               /* 保留 */
-    0x19, 0x00, 0x2A, 0xFF, 0x00, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x75, 0x08, 0x95, 0x06, 0x81, 0x00,   /* 6 鍵 */
-    0xC0,
-};
 
 typedef struct __attribute__((packed)) {
     struct __attribute__((packed)) { uint8_t tip, id; uint16_t x, y; } c[MAPPER_SLOTS];
@@ -117,22 +107,17 @@ _Static_assert(sizeof(touch_report_t) + 1 <= CFG_TUD_HID_EP_BUFSIZE, "HID buffer
 static tusb_desc_device_t device_desc = {
     .bLength = sizeof(tusb_desc_device_t), .bDescriptorType = TUSB_DESC_DEVICE, .bcdUSB = 0x0200,
     .bMaxPacketSize0 = CFG_TUD_ENDPOINT0_SIZE,
-    .idVendor = USB_VID, .idProduct = USB_PID, .bcdDevice = 0x0110,
+    .idVendor = USB_VID, .idProduct = USB_PID, .bcdDevice = 0x0120,
     .iManufacturer = 1, .iProduct = 2, .iSerialNumber = 3, .bNumConfigurations = 1,
 };
-static char serial[13];         // 晶片 MAC，12 位大寫十六進位，usb_init 開頭填入
-#if CONFIG_IDF_TARGET_ESP32P4
-#define USB_PRODUCT "Input Bridge P4"       // APP 靠結尾的「 P4」認出單板（UsbLink.isP4），VID／PID 和 S3-B 相同
-#else
-#define USB_PRODUCT "Input Bridge"
-#endif
-static const char *strings[] = {(const char[]){0x09, 0x04}, "CHY Lab", USB_PRODUCT, serial, "Config"};
+static usbid_profile_t identity;
+static const char *strings[] = {(const char[]){0x09, 0x04}, identity.labels.maker,
+                                identity.product, identity.serial, identity.labels.interface};
 
-#define CFG_LEN (TUD_CONFIG_DESC_LEN + 2 * TUD_HID_DESC_LEN + TUD_VENDOR_DESC_LEN)
+#define CFG_LEN (TUD_CONFIG_DESC_LEN + TUD_HID_DESC_LEN + TUD_VENDOR_DESC_LEN)
 static const uint8_t config_desc[] = {
     TUD_CONFIG_DESCRIPTOR(1, ITF_COUNT, 0, CFG_LEN, 0, 250),
     TUD_HID_DESCRIPTOR(ITF_TOUCH, 0, HID_ITF_PROTOCOL_NONE, sizeof(touch_desc), 0x81, 64, 1),
-    TUD_HID_DESCRIPTOR(ITF_MOUSE, 0, HID_ITF_PROTOCOL_NONE, sizeof(mouse_desc), 0x82, 16, 1),
     TUD_VENDOR_DESCRIPTOR(ITF_APP, 4, 0x03, 0x83, 64),
 };
 
@@ -149,7 +134,6 @@ static const uint8_t ios_config_desc[] = {
 static const uint8_t config_desc_hs[] = {
     TUD_CONFIG_DESCRIPTOR(1, ITF_COUNT, 0, CFG_LEN, 0, 250),
     TUD_HID_DESCRIPTOR(ITF_TOUCH, 0, HID_ITF_PROTOCOL_NONE, sizeof(touch_desc), 0x81, 64, 4),
-    TUD_HID_DESCRIPTOR(ITF_MOUSE, 0, HID_ITF_PROTOCOL_NONE, sizeof(mouse_desc), 0x82, 16, 4),
     TUD_VENDOR_DESCRIPTOR(ITF_APP, 4, 0x03, 0x83, 512),
 };
 static const uint8_t ios_config_desc_hs[] = {
@@ -164,8 +148,7 @@ static const tusb_desc_device_qualifier_t qualifier = {
 
 uint8_t const *tud_hid_descriptor_report_cb(uint8_t itf)
 {
-    if (ios) return ios_desc;
-    return itf == ITF_TOUCH ? touch_desc : mouse_desc;
+    return ios ? ios_desc : touch_desc;
 }
 
 uint16_t tud_hid_get_report_cb(uint8_t itf, uint8_t id, hid_report_type_t type, uint8_t *buf, uint16_t len)
@@ -178,9 +161,19 @@ uint16_t tud_hid_get_report_cb(uint8_t itf, uint8_t id, hid_report_type_t type, 
 }
 void tud_hid_set_report_cb(uint8_t itf, uint8_t id, hid_report_type_t type, uint8_t const *buf, uint16_t len) {}
 
+static uint8_t board_info[USBID_INFO];
+#if CONFIG_IDF_TARGET_ESP32P4
+#define USBID_BOARD 3
+#else
+#define USBID_BOARD 2
+#endif
+
 // 換輸出模式的廠商請求（見 applink.h）。回覆完狀態階段才交給主迴圈，主機先收到成功再看到板子重新開機
 bool tud_vendor_control_xfer_cb(uint8_t rhport, uint8_t stage, tusb_control_request_t const *req)
 {
+    if (usbid_query(req->bmRequestType, req->bRequest, req->wValue, req->wIndex, req->wLength))   // 唯讀，不會改任何設定
+        return stage == CONTROL_STAGE_SETUP ? tud_control_xfer(rhport, req, board_info, sizeof board_info) : true;
+    if (req->bmRequestType_bit.direction == TUSB_DIR_IN) return false;
     bool mode = req->bRequest == USB_REQ_SET_MODE && req->wValue <= 1, dl = req->bRequest == USB_REQ_DOWNLOAD && !req->wValue;
     if ((!mode && !dl) || req->wLength) return false;
     if (stage == CONTROL_STAGE_SETUP) return tud_control_status(rhport, req);
@@ -204,14 +197,38 @@ void usb_touch_stats(uint32_t *busy, uint32_t *max_gap, uint32_t *downs)
     stat_busy = stat_gap = stat_downs = 0;
 }
 
-void usb_init(bool ios_mode)
+static RTC_NOINIT_ATTR usbid_state_t ids;
+static bool fresh;
+const char *usb_fresh_serial(void) { return fresh ? identity.serial : NULL; }
+const char *usb_maker(void) { return identity.labels.maker; }
+const char *usb_interface_name(void) { return ios ? "" : identity.labels.interface; }
+const char *usb_product(void) { return identity.product; }
+uint16_t usb_device_revision(void) { return identity.labels.revision; }
+uint16_t usb_vid(void) { return identity.vid; }
+uint16_t usb_pid(void) { return identity.pid; }
+
+static void random8(uint8_t *data)
+{
+    bootloader_random_enable();
+    esp_fill_random(data, 8);
+    bootloader_random_disable();
+}
+
+void usb_init(bool ios_mode, unsigned options)
 {
     ios = ios_mode;
-    if (ios) device_desc.idProduct = USB_PID_IOS;
-    // 必須在 TinyUSB 啟動前填好，手機列舉時才讀得到
     uint8_t mac[6];
     ESP_ERROR_CHECK(esp_efuse_mac_get_default(mac));
-    snprintf(serial, sizeof serial, "%02X%02X%02X%02X%02X%02X", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    fresh = (options & ID_BIT(ID_SERIAL)) != 0;
+    usbid_prepare(&identity, &ids, options, esp_reset_reason() == ESP_RST_POWERON,
+                  USBID_BOARD == 3, ios, mac, random8);
+    device_desc.idVendor = identity.vid;
+    device_desc.idProduct = identity.pid;
+    device_desc.bcdDevice = identity.labels.revision;
+    uint8_t seed[USBID_SEED], sha[32];
+    usbid_seed(seed, mac);
+    ESP_ERROR_CHECK(mbedtls_sha256(seed, sizeof seed, sha, 0) ? ESP_FAIL : ESP_OK);
+    usbid_info(board_info, USBID_BOARD, ios, fresh, APP_PROTOCOL_VERSION, sha);
 
     const tinyusb_config_t cfg = {
         .device_descriptor = &device_desc,
@@ -386,33 +403,17 @@ bool usb_send_touch(const touch_t t[MAPPER_SLOTS], uint32_t now, uint8_t min_ms)
 
 static int32_t clamp(int32_t v, int32_t m) { return v < -m ? -m : v > m ? m : v; }
 
-bool usb_send_mouse(uint8_t buttons, int32_t dx, int32_t dy, int32_t wheel)
+// 只有 iOS 模式有鼠標：遊戲游標用系統指標（AssistiveTouch），和觸控板同一個介面
+bool usb_send_mouse(uint8_t buttons, int32_t dx, int32_t dy)
 {
     static uint8_t prev;
-    if (net) return true;
-    if (ios) {                                  // iOS：遊戲游標用系統指標（AssistiveTouch），和觸控板同一個介面；送不出去的位移留到下次
-        static int32_t ax, ay;
-        ax += dx; ay += dy;
-        if (buttons == prev && !ax && !ay) return true;
-        const mouse_report_out_t r = {buttons, clamp(ax, 32767), clamp(ay, 32767), 0};
-        if (!tud_hid_n_ready(0) || !tud_hid_n_report(0, RID_IOS_MOUSE, &r, sizeof r)) return false;
-        ax -= r.x; ay -= r.y;
-        prev = buttons;
-        return true;
-    }
-    if (buttons == prev && !dx && !dy && !wheel) return true;
-    const mouse_report_out_t r = {buttons, clamp(dx, 32767), clamp(dy, 32767), clamp(wheel, 127)};
-    if (!tud_hid_n_ready(ITF_MOUSE) || !tud_hid_n_report(ITF_MOUSE, RID_MOUSE, &r, sizeof r)) return false;
+    static int32_t ax, ay;                      // 送不出去的位移留到下次
+    if (net || !ios) return true;
+    ax += dx; ay += dy;
+    if (buttons == prev && !ax && !ay) return true;
+    const mouse_report_out_t r = {buttons, clamp(ax, 32767), clamp(ay, 32767), 0};
+    if (!tud_hid_n_ready(0) || !tud_hid_n_report(0, RID_IOS_MOUSE, &r, sizeof r)) return false;
+    ax -= r.x; ay -= r.y;
     prev = buttons;
     return true;
-}
-
-void usb_send_keyboard(const uint8_t report[8])
-{
-    static uint8_t prev[8];
-    if (ios) return;                            // iOS 模式沒有鍵盤
-    if (!tud_mounted()) { memset(prev, 0, sizeof prev); return; }      // 重新插線後手機端沒有按鍵按著
-    if (!memcmp(prev, report, sizeof prev)) return;
-    if (!tud_hid_n_ready(ITF_MOUSE) || !tud_hid_n_report(ITF_MOUSE, RID_KEYBOARD, report, sizeof prev)) return;
-    memcpy(prev, report, sizeof prev);
 }

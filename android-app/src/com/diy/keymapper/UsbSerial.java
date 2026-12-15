@@ -10,7 +10,7 @@ import android.hardware.usb.UsbManager;
 import java.io.IOException;
 
 /**
- * CDC-ACM 的 USB 串口：ESP32-S3 下載模式的 USB-Serial-JTAG（303A:1001），以及開發板 COM 口的 CH343（1A86:55D3）。
+ * CDC-ACM 的 USB 串口：ESP32-S3、P4 下載模式的 USB-Serial-JTAG（303A:1001），以及開發板 COM 口的 CH343（1A86:55D3）。
  * 只做燒錄要用的：鮑率、DTR／RTS、收發。
  */
 final class UsbSerial implements EspRom.Port {

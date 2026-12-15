@@ -20,13 +20,19 @@
 #ifdef KM_SINGLE
 #include "kminput.h"
 #include "usb_net.h"
+void p4_fusb_to_rom(void);
+#ifndef KM_NO_PHONE
+static void input_restart(void) { p4_net_reboot(p4_net_mode()); }      // 讀鍵鼠的驅動卡死：重新開機，留在原本的模式
+#endif
 #endif
 #include "esp_timer.h"
 #include "nvs_flash.h"
 #include "applink.h"
+#include "version.h"
 #include "kmlink.h"
 #include "mapper.h"
 #include "usb.h"
+#include "usbid.h"
 #include "web.h"
 
 static const char *TAG = "touch";
@@ -61,7 +67,7 @@ static bool edit_mode;
 static uint8_t edit_src;                    // EDIT_APP | EDIT_WEB
 static uint32_t web_edit_ms;                // 網頁最後一次要求保持編輯的時間
 static volatile bool link_up;
-static volatile uint8_t link_flags;
+static volatile uint8_t link_flags, link_diag;
 
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
@@ -188,6 +194,41 @@ static bool load_ios(void)
     return v == 1;
 }
 
+// 沿用 fresh 和 rename 的設定。新開關未設定時預設開，不在啟動時寫入 NVS。
+static const char *const option_keys[ID_COUNT] = {
+    [ID_SERIAL]="fresh", [ID_PRODUCT]="rename", [ID_MAKER]="maker",
+    [ID_INTERFACE]="iface", [ID_REVISION]="revision", [ID_PAIR]="pair"
+};
+
+unsigned app_usb_options(void)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("usb", NVS_READONLY, &h);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return ID_BIT(ID_COUNT) - 1;
+    if (err != ESP_OK) return 0;
+    unsigned mask = 0;
+    for (unsigned i = 0; i < ID_COUNT; ++i) {
+        uint8_t v = 0;
+        err = nvs_get_u8(h, option_keys[i], &v);
+        if (err == ESP_ERR_NVS_NOT_FOUND || (err == ESP_OK && v == 1)) mask |= ID_BIT(i);
+    }
+    nvs_close(h);
+    return mask;
+}
+
+bool app_set_usb_option(unsigned option, bool on)
+{
+    if (option >= ID_COUNT) return false;
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("usb", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_u8(h, option_keys[option], on);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    return err == ESP_OK;
+}
+
 bool app_set_ios(bool on)
 {
     nvs_handle_t h;
@@ -212,12 +253,6 @@ void app_request_download(void) { want_download = true; }
 // 設「強制下載開機」再軟重啟，ROM 就從同一個 USB 口提供下載（作法同 Arduino 的 usb_persist_restart）
 static void enter_download(void)
 {
-#if !CONFIG_IDF_TARGET_ESP32S3
-    // P4：還沒做經手機進下載模式，先用電腦燒（按住 BOOT 再按 RESET）
-    want_download = false;
-    ESP_LOGW(TAG, "這塊板子不支援經手機燒錄，請用電腦燒");
-    return;
-#endif
     ESP_LOGI(TAG, "APP 要求燒錄，重新開機進下載模式");
     xSemaphoreTake(lock, portMAX_DELAY);
     mapper_release(&mapper);
@@ -233,6 +268,8 @@ static void enter_download(void)
     SET_PERI_REG_MASK(USB_SERIAL_JTAG_CONF0_REG, USB_SERIAL_JTAG_USB_PAD_ENABLE);
     REG_WRITE(RTC_CNTL_OPTION1_REG, RTC_CNTL_FORCE_DOWNLOAD_BOOT);
     esp_restart();
+#else
+    p4_fusb_to_rom();                       // p4-single/main/fusb_phone.c，不會回來
 #endif
 }
 
@@ -424,6 +461,8 @@ static void probe_step(uint32_t now, touch_t panel[MAPPER_SLOTS])
     panel[0] = (touch_t){.down = t % PROBE_STEP < PROBE_DOWN, .x = probe.x[i], .y = probe.y[i]};
 }
 
+uint8_t app_on_diag(void) { return link_diag; }
+
 uint8_t app_on_flags(void)
 {
     return link_up | (link_flags & KMLINK_F_KEYBOARD ? 2 : 0) | (link_flags & KMLINK_F_MOUSE ? 4 : 0) |
@@ -505,6 +544,7 @@ static bool get_input(kmlink_state_t *out, uint32_t now)
     kmlink_state_t local;
     kminput_snapshot(&local);
     local.session = 1;
+    link_diag = local.diag;                 // 沒插鍵鼠時下面不算有輸入，原因要另外帶出去
     if (local.flags & (KMLINK_F_KEYBOARD | KMLINK_F_MOUSE)) {
         portENTER_CRITICAL(&src_lock);
         sources[0].state = local;
@@ -601,6 +641,9 @@ static void map_task(void *arg)
         else if (up && have_session) diag_a_errors += (uint8_t)(errs - a_errs) & 0x3F;
         if (up) { session = in.session; have_session = true; a_errs = errs; }
         link_flags = up ? in.flags : 0;
+#ifndef KM_SINGLE
+        link_diag = up ? in.diag : 0;
+#endif
         if (!up) {
             bool on = mapper.cursor_on;                  // 短暫斷線後游標還在，不用重按切換鍵
             mapper_release(&mapper);
@@ -644,12 +687,13 @@ static void map_task(void *arg)
         if (probe.n) { probe_step(now, panel); min_ms = 0; }
         xSemaphoreGive(lock);
         usb_send_touch(panel, now, min_ms);
-        if (usb_ios()) usb_send_mouse(mb, mdx, mdy, 0);
+        if (usb_ios()) usb_send_mouse(mb, mdx, mdy);
     }
 }
 
 void app_main(void)
 {
+    puts(FW_TAG);
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
@@ -692,12 +736,16 @@ void app_main(void)
     else
 #endif
     {
-        usb_init(ios);
+        usb_init(ios, app_usb_options());
+        if (usb_fresh_serial()) ESP_LOGI(TAG, "USB 序號每次插電更換，這次是 %s（重啟原因 %d）", usb_fresh_serial(), esp_reset_reason());
         ESP_LOGI(TAG, "輸出模式：%s", ios ? "iOS（滑鼠+觸控板，手機要開「輔助使用 → 縮放」）" : "Android（觸控螢幕）");
         applink_start();
     }
 #endif
 #ifdef KM_SINGLE
+#ifndef KM_NO_PHONE
+    kminput_on_restart(input_restart, 1);   // 重開會讓手機斷一下，只試一次
+#endif
     kminput_start(BIT0, 0, NULL);           // 高速口（HUSB）當主機讀鍵鼠；映射每 1 ms 主動讀一次狀態，不用通知
     extern void p4_led_start(bool phone);
 #ifdef KM_NO_PHONE
@@ -723,7 +771,8 @@ void app_main(void)
         bool app = cursor_requested && now_ms() - cursor_request_ms < 3000;
         xSemaphoreGive(lock);
         // ios=（2026-12 起）：輸出模式 0 Android、1 iOS，Windows 程式的「手機系統」按鈕用；舊版 Windows 程式只讀前四個欄位
-        printf("#KM phone=%d app=%d src=%d flags=%u ios=%d\n", usb_mounted(), app, active_src, app_on_flags(), usb_ios());
+        // fw=（2026-12-14 第 2 版起）：固件版本，見 version.h
+        printf("#KM phone=%d app=%d src=%d flags=%u ios=%d fw=%lu\n", usb_mounted(), app, active_src, app_on_flags(), usb_ios(), (unsigned long)FW_BUILD);
         if (usb_ios()) usb_pad_dump();
         if (tick & 1) continue;
         uint32_t n = usb_touch_reports(), busy, gap, downs;

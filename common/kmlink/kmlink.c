@@ -18,7 +18,7 @@ static void put16(uint8_t *p, uint16_t v) { p[0] = v & 0xFF; p[1] = v >> 8; }
 static uint16_t get16(const uint8_t *p) { return p[0] | (p[1] << 8); }
 
 // [0..1] sync  [2] session  [3] seq  [4] mods  [5..10] keys  [11] buttons
-// [12..13] x  [14..15] y  [16..17] wheel  [18] flags  [19] 保留  [20..21] CRC([2..19])
+// [12..13] x  [14..15] y  [16..17] wheel  [18] flags  [19] diag  [20..21] CRC([2..19])
 void kmlink_encode(const kmlink_state_t *s, uint8_t o[KMLINK_FRAME_LEN])
 {
     o[0] = SYNC0; o[1] = SYNC1;
@@ -26,7 +26,7 @@ void kmlink_encode(const kmlink_state_t *s, uint8_t o[KMLINK_FRAME_LEN])
     memcpy(&o[5], s->keys, 6);
     o[11] = s->buttons;
     put16(&o[12], s->x); put16(&o[14], s->y); put16(&o[16], s->wheel);
-    o[18] = s->flags; o[19] = 0;
+    o[18] = s->flags; o[19] = s->diag;
     put16(&o[20], crc16(&o[2], 18));
 }
 
@@ -56,7 +56,7 @@ bool kmlink_feed(kmlink_rx_t *rx, uint8_t byte, kmlink_state_t *s)
     memcpy(s->keys, &b[5], 6);
     s->buttons = b[11];
     s->x = get16(&b[12]); s->y = get16(&b[14]); s->wheel = get16(&b[16]);
-    s->flags = b[18];
+    s->flags = b[18]; s->diag = b[19];
     rx->len = 0;
     return true;
 }

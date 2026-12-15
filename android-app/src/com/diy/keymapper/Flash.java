@@ -21,11 +21,16 @@ import java.util.concurrent.TimeUnit;
  *
  *   S3-B：手機平常就接著 S3-B 的 USB 口 → 送廠商請求讓它重開進 ROM 下載模式（USB-Serial-JTAG，303A:1001）→ 同一條線燒
  *   S3-A：手機接 S3-A 的 COM 口（CH343，CDC 串口）→ DTR／RTS 自動進下載模式 → 115200 燒（S3-A 的 USB 口會對外輸出 5V，不能接手機）
+ *   P4：同 S3-B，走平常接手機的 FUSB；板上的固件比 2026121601 舊時不會自己進下載模式，要按住 BOOT 再按一下 RESET
  *   已經在下載模式的板子（按住 BOOT 開機）也直接燒
  */
 final class Flash {
     static final int IDLE = 0, RUNNING = 1, DONE = 2, FAILED = 3;
     static final String[] STEPS = {"下載", "連接", "擦除", "寫入", "校驗", "重開"};
+    /** 要燒哪一塊板，順序同燒錄頁的分段選擇。 */
+    static final int B = 0, A = 1, P4 = 2;
+    static final String[] BOARDS = {"S3-B", "S3-A", "P4"};
+    private static final String[] PROJECT = {"touch_side", "input_side"};
     static final int S_DOWNLOAD = 0, S_CONNECT = 1, S_ERASE = 2, S_WRITE = 3, S_VERIFY = 4, S_RESET = 5;
     private static final float[] WEIGHT = {.10f, .05f, .12f, .63f, .08f, .02f};
     private static final String PERMISSION = "com.diy.keymapper.FLASH_PERMISSION";
@@ -44,7 +49,7 @@ final class Flash {
     volatile float fraction;                            // 目前這一步完成多少（0..1）
     volatile boolean indeterminate;                     // 不知道進度（ROM 擦除時）
     volatile String title = "", detail = "";
-    volatile boolean targetB = true;
+    volatile int target = B;
     volatile int mode = EspRom.AUTO;                    // 自動／更新／全量
     List<Firmware> firmwares;
     String listError;
@@ -82,10 +87,10 @@ final class Flash {
     private Firmware test;                               // 測試版 APK 內建的 S3-B 固件，優先用它
     private boolean testRead;
 
-    Firmware firmware(boolean b) {
+    Firmware firmware(int board) {
         if (!testRead) { testRead = true; test = Firmware.bundled(ctx); }
-        if (b && test != null) return test;
-        if (firmwares != null) for (Firmware f : firmwares) if (f.forBoard(b)) return f;
+        if (board == B && test != null) return test;
+        if (firmwares != null) for (Firmware f : firmwares) if (f.forBoard(board)) return f;
         return null;
     }
 
@@ -112,9 +117,9 @@ final class Flash {
         for (UsbDevice d : usb.getDeviceList().values()) {
             if (UsbLink.isP4(d)) return BOARD_P4;
             if (UsbSerial.isEspRom(d)) return ROM;
-            if (d.getVendorId() == UsbLink.VID && d.getProductId() == UsbLink.PID) best = BOARD_B;
-            else if (d.getVendorId() == UsbLink.VID && d.getProductId() == UsbLink.PID_IOS && best != BOARD_B) best = BOARD_B_IOS;
-            else if (best == NONE && UsbSerial.isSerial(d)) best = SERIAL;
+            if (UsbLink.candidate(d) == 0) best = BOARD_B;
+            else if (UsbLink.candidate(d) == 1 && best != BOARD_B) best = BOARD_B_IOS;
+            else if (best == NONE && d.getVendorId() != UsbLink.VID && UsbSerial.isSerial(d)) best = SERIAL;   // 303A 的是 P4 調鍵位時的網卡
         }
         return best;
     }
@@ -123,21 +128,33 @@ final class Flash {
         for (UsbDevice d : usb.getDeviceList().values()) {
             boolean rom = UsbSerial.isEspRom(d);
             if (kind == ROM && rom) return d;
-            if (kind == SERIAL && !rom && d.getVendorId() != UsbLink.VID && UsbSerial.isSerial(d)) return d;
-            if (kind == BOARD_B && !UsbLink.isP4(d) && d.getVendorId() == UsbLink.VID && (d.getProductId() == UsbLink.PID || d.getProductId() == UsbLink.PID_IOS)) return d;
+            if (kind == SERIAL && !rom && UsbLink.candidate(d) < 0 && d.getVendorId() != UsbLink.VID && UsbSerial.isSerial(d)) return d;
+            if (kind == BOARD_B && !UsbLink.isP4(d) && UsbLink.candidate(d) >= 0) return d;
+            if (kind == BOARD_P4 && UsbLink.isP4(d) && UsbLink.candidate(d) >= 0) return d;
         }
         return null;
     }
 
     /** 記住的 S3-B（APP 連過的 S3-B 的 MAC），用來認出接在 COM 口上的是哪塊板。 */
     static void rememberB(Context c, String mac) {
-        if (mac == null || mac.length() != 12) return;
+        if (BoardId.of(mac) == null) return;               // 不是 MAC：序號設成每次更換的板子，見 rememberId
         android.content.SharedPreferences p = c.getSharedPreferences(PREFS, 0);
         java.util.Set<String> s = new java.util.HashSet<>(p.getStringSet("b", java.util.Collections.emptySet()));
         if (s.add(mac.toUpperCase())) p.edit().putStringSet("b", s).apply();
     }
 
-    private boolean knownB(String mac) { return ctx.getSharedPreferences(PREFS, 0).getStringSet("b", java.util.Collections.emptySet()).contains(mac); }
+    /** 序號每次插電都換的 S3-B：記板號（{@link BoardId}）。同一塊只有一筆，不會越積越多。 */
+    static void rememberId(Context c, String id) {
+        if (id == null) return;
+        android.content.SharedPreferences p = c.getSharedPreferences(PREFS, 0);
+        java.util.Set<String> s = new java.util.HashSet<>(p.getStringSet("bid", java.util.Collections.emptySet()));
+        if (s.add(id)) p.edit().putStringSet("bid", s).apply();
+    }
+
+    private boolean knownB(String mac) {
+        android.content.SharedPreferences p = ctx.getSharedPreferences(PREFS, 0);
+        return p.getStringSet("b", java.util.Collections.emptySet()).contains(mac) || p.getStringSet("bid", java.util.Collections.emptySet()).contains(String.valueOf(BoardId.of(mac)));
+    }
 
     // ------------------------------------------------------------ 燒錄
 
@@ -147,9 +164,9 @@ final class Flash {
         post(true);
     }
 
-    void start(Firmware fw, boolean b, int how) {
+    void start(Firmware fw, int board, int how) {
         if (state == RUNNING) return;
-        targetB = b;
+        target = board;
         mode = how;
         state = RUNNING;
         set(S_DOWNLOAD, 0, "正在下載韌體", fw.name + " · " + fw.version);
@@ -173,30 +190,45 @@ final class Flash {
 
     private static String kb(long n) { return n >= 1 << 20 ? String.format("%.1f MB", n / 1048576f) : (n / 1024) + " KB"; }
 
+    private static final String P4_BY_HAND = "P4 沒有進入下載模式，多半是板上的固件較舊。按住板上的 BOOT，按一下 RESET，再放開 BOOT，狀態變成「板子在下載模式」後再滑一次。燒過新固件後就不用再按。";
+
     private void run(Firmware fw) {
+        final int t0 = target;
+        final String name = BOARDS[t0];
         UsbSerial port = null;
         boolean native_ = false;
         try {
             byte[] img = fw.fetch(ctx, (d, t) -> progress(t > 0 ? (float) d / t : 0, kb(d) + (t > 0 ? " / " + kb(t) : "")));
-            if (fw.offset == 0 && (img.length < 16 || (img[0] & 0xFF) != 0xE9 || img[12] != EspRom.CHIP_S3))
+            if (t0 == P4) { String bad = EspRom.p4Problem(img, -1); if (bad != null) throw new IOException(bad); }
+            else if (fw.offset == 0 && (img.length < 16 || (img[0] & 0xFF) != 0xE9 || img[12] != EspRom.CHIP_S3))
                 throw new IOException("這個固件不是給 ESP32-S3 的");
 
             set(S_CONNECT, 0, "正在連接板子", "");
-            if (attached() == BOARD_P4) throw new IOException("接著的是 P4，這個固件是給 S3 的。P4 要接電腦燒錄，板子沒有被改動");
+            if (t0 != P4 && attached() == BOARD_P4) throw new IOException("接著的是 P4，這個固件是給 S3 的。請在上面改選 P4，板子沒有被改動");
+            if (t0 == P4 && (find(BOARD_B) != null)) throw new IOException("接著的是 S3-B，這個固件是給 P4 的。請在上面改選 S3-B，板子沒有被改動");
+            int targets = 0;
+            for (UsbDevice d : usb.getDeviceList().values())
+                if (UsbSerial.isEspRom(d) || UsbLink.candidate(d) >= 0) targets++;
+            if (t0 != A && targets > 1) throw new IOException("偵測到多個目標，請只接要更新的那塊板");
             UsbDevice dev = find(ROM);
             boolean viaRequest = false;
-            if (dev == null && targetB && find(BOARD_B) != null) {
-                UsbDevice b = find(BOARD_B);
-                progress(.2f, "讓 S3-B 重新開機進入下載模式");
+            String want = null;                              // 送進下載模式的那塊板的板號，等下核對連到的是不是它
+            UsbDevice b = t0 == A ? null : find(t0 == P4 ? BOARD_P4 : BOARD_B);
+            if (dev == null && b != null) {
+                progress(.2f, "讓 " + name + " 重新開機進入下載模式");
                 if (!permit(b)) throw new IOException("沒有得到 USB 權限");
-                int r = UsbLink.get(ctx).requestDownload(b);
+                want = UsbLink.get(ctx).boardId(b);
+                if (want == null) throw new IOException(t0 == P4 ? "無法核對 P4 板號，已停止更新。舊版可按住 BOOT 再按 RESET，手動進下載模式。" : "無法核對 B 板，請檢查連線或使用 COM 口");
+                int r = UsbLink.get(ctx).requestDownload(b, want);
+                if (r == 0) throw new IOException("未能確認原來的 " + name + "，已停止更新");
+                if (r < 0 && t0 == P4) throw new IOException(P4_BY_HAND);
                 if (r < 0) throw new IOException("這塊 S3-B 的韌體太舊，還不能從 APP 進入燒錄。這次請改用 COM 口：手機接 S3-B 的 COM 口再燒一次，之後就能直接用 USB 口燒。");
                 dev = waitFor(ROM, 8000);
-                if (dev == null) throw new IOException("S3-B 沒有進入下載模式。拔掉重插後再試一次");
+                if (dev == null) throw new IOException(t0 == P4 ? P4_BY_HAND : "S3-B 沒有進入下載模式。拔掉重插後再試一次");
                 viaRequest = true;
             }
-            if (dev == null) dev = find(SERIAL);
-            if (dev == null) throw new IOException(targetB
+            if (dev == null && t0 != P4) dev = find(SERIAL);
+            if (dev == null) throw new IOException(t0 == P4 ? "沒有找到 P4。手機接 P4 平常接手機的 FUSB" : t0 == B
                     ? "沒有找到 S3-B。手機接 S3-B 平常接手機的 USB 口，或接 S3-B 的 COM 口"
                     : "沒有找到 S3-A。手機要接 S3-A 的 COM 口（不要接 S3-A 的 USB 口）");
             native_ = UsbSerial.isEspRom(dev);
@@ -220,24 +252,37 @@ final class Flash {
                     : "板子沒有進入下載模式。按住板子的 BOOT 鍵，再按一下 RST（或 EN），放開 BOOT 後再試一次");
             progress(.7f, "已連上");
             int chip = rom.chipId();
-            if (chip >= 0 && chip != EspRom.CHIP_S3) throw new IOException(chip == EspRom.CHIP_P4 ? "這塊是 P4，不能燒 S3 的固件。P4 要接電腦燒錄，板子沒有被改動" : "這塊板子不是 ESP32-S3");
+            if (t0 == P4 ? chip != EspRom.CHIP_P4 : chip >= 0 && chip != EspRom.CHIP_S3)
+                throw new IOException(chip == EspRom.CHIP_P4 ? "這塊是 P4，不能燒 " + name + " 的固件。請在上面改選 P4，板子沒有被改動"
+                        : t0 == P4 ? "這塊不是 P4" + (chip == EspRom.CHIP_S3 ? "，是 S3 的板子。請在上面改選 S3-B 或 S3-A" : "") + "。板子沒有被改動" : "這塊板子不是 ESP32-S3");
+            rom.chip(t0 == P4 ? EspRom.CHIP_P4 : EspRom.CHIP_S3);
             String mac = rom.mac();
-            boolean isB = viaRequest || knownB(mac);
-            if (viaRequest) rememberB(ctx, mac);
-            if (isB && !targetB) {
+            if (want != null && !want.equals(BoardId.of(mac))) {
+                reboot(rom, native_);
+                throw new IOException("連到的不是剛才那塊 " + name + "，板子沒有被改動。只接一塊板子再試一次");
+            }
+            boolean isB = t0 != P4 && (viaRequest || knownB(mac));
+            if (viaRequest && t0 == B) rememberB(ctx, mac);
+            if (isB && t0 == A) {
                 reboot(rom, native_);
                 throw new IOException("接著的是 S3-B（" + pretty(mac) + "），不能燒 S3-A 的韌體。板子沒有被改動");
             }
             if (native_) rom.disableWatchdogs();
+            if (t0 == P4) {
+                int rev = rom.p4Revision();
+                String bad = EspRom.p4Problem(img, rev);
+                if (bad != null) { reboot(rom, native_); throw new IOException(bad); }
+                rom.p4PowerFlash(rev);
+            }
             rom.attachFlash(16 << 20);
-            progress(1, (isB ? "S3-B · " : "") + pretty(mac));
+            progress(1, (t0 == P4 ? "P4 · " : isB ? "S3-B · " : "") + pretty(mac));
 
             progress(.85f, "檢查板上的韌體");
             int app = EspRom.appOffset(img);
-            if (mode != EspRom.FULL && app > 0 && fw.offset == 0 && rom.boardIs(app, targetB ? "input_side" : "touch_side")) {   // 板上是另一塊板的韌體
+            if (t0 != P4 && mode != EspRom.FULL && app > 0 && fw.offset == 0 && rom.boardIs(app, PROJECT[t0 == B ? A : B])) {   // 板上是另一塊板的韌體
                 reboot(rom, native_);
-                throw new IOException("接著的板子上是 " + (targetB ? "S3-A" : "S3-B") + " 的韌體，和選的「" + (targetB ? "S3-B" : "S3-A")
-                        + "」不同，板子沒有被改動。選錯板子的話請改選；確定要把這塊改成" + (targetB ? "S3-B" : "S3-A") + "，方式選「全量」再燒一次。");
+                throw new IOException("接著的板子上是 " + BOARDS[t0 == B ? A : B] + " 的韌體，和選的「" + name
+                        + "」不同，板子沒有被改動。選錯板子的話請改選；確定要把這塊改成" + name + "，方式選「全量」再燒一次。");
             }
             EspRom.Plan plan = rom.plan(img, fw.offset, mode);
             if (plan.same) {

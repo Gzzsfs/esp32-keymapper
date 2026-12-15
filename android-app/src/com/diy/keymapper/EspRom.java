@@ -8,9 +8,9 @@ import java.util.List;
 import java.util.zip.Deflater;
 
 /**
- * ESP32-S3 ROM 下載模式的燒錄協議（esptool 的 ROM 路徑，不上傳 stub）：SLIP 封包、同步、壓縮寫入、MD5 校驗、重新開機。
+ * ESP32-S3、ESP32-P4 ROM 下載模式的燒錄協議（esptool 的 ROM 路徑，不上傳 stub）：SLIP 封包、同步、壓縮寫入、MD5 校驗、重新開機。
  * 只依賴 {@link Port}，不碰 Android API，電腦上也能測（tests/java）。
- * 常數照 esptool 5.x 的 loader.py、targets/esp32s3.py。
+ * 常數照 esptool 5.x 的 loader.py、targets/esp32s3.py、targets/esp32p4.py。兩顆晶片的命令相同，暫存器位置不同，連上後用 {@link #chip} 選。
  */
 final class EspRom {
     interface Port {
@@ -30,10 +30,31 @@ final class EspRom {
     private static final int SYNC = 0x08, WRITE_REG = 0x09, READ_REG = 0x0A, SPI_SET_PARAMS = 0x0B, SPI_ATTACH = 0x0D,
             DEFL_BEGIN = 0x10, DEFL_DATA = 0x11, SPI_FLASH_MD5 = 0x13, SECURITY_INFO = 0x14;
     static final int BLOCK = 0x400;                     // ROM 的 FLASH_WRITE_SIZE
-    private static final int RTC = 0x60008000, WDT_CONFIG0 = RTC + 0x98, WDT_CONFIG1 = RTC + 0x9C, WDT_PROTECT = RTC + 0xB0,
-            SWD_CONF = RTC + 0xB4, SWD_PROTECT = RTC + 0xB8, OPTION1 = 0x6000812C, MAC_EFUSE = 0x60007044;
-    private static final int WDT_KEY = 0x50D83AA1, SWD_KEY = 0x8F1D312A;
     static final int CHIP_S3 = 9, CHIP_P4 = 18;
+    /** P4 的 bootloader 從這裡開始；前面 8 KB 晶片留給金鑰管理，不要動。 */
+    static final int P4_BOOT = 0x2000;
+
+    private static final int WDT_KEY = 0x50D83AA1;
+    private int wdtConfig0, wdtConfig1, wdtProtect, swdConf, swdProtect, swdKey, swdFeed, forceReg, forceBit, macEfuse, head;
+    private static final int P4_EFUSE = 0x5012D000, P4_LP_SYS = 0x50110000, P4_PMU = 0x50115000, P4_WDT = 0x50116000;
+
+    /** 選晶片：之後的暫存器都用它的。 */
+    void chip(int id) {
+        if (id == CHIP_P4) {
+            wdtConfig0 = P4_WDT; wdtConfig1 = P4_WDT + 4; wdtProtect = P4_WDT + 0x18;
+            swdConf = P4_WDT + 0x1C; swdProtect = P4_WDT + 0x20; swdKey = WDT_KEY; swdFeed = 1 << 18;
+            forceReg = P4_LP_SYS + 8; forceBit = 4;
+            macEfuse = P4_EFUSE + 0x44;
+            head = P4_BOOT;
+        } else {
+            int rtc = 0x60008000;
+            wdtConfig0 = rtc + 0x98; wdtConfig1 = rtc + 0x9C; wdtProtect = rtc + 0xB0;
+            swdConf = rtc + 0xB4; swdProtect = rtc + 0xB8; swdKey = 0x8F1D312A; swdFeed = 1 << 31;
+            forceReg = 0x6000812C; forceBit = 1;
+            macEfuse = 0x60007044;
+            head = 0;
+        }
+    }
 
     private final Port port;
     private final byte[] rx = new byte[4096];
@@ -41,7 +62,7 @@ final class EspRom {
     private final ByteArrayOutputStream frame = new ByteArrayOutputStream();
     private boolean inFrame, escape;
 
-    EspRom(Port port) { this.port = port; }
+    EspRom(Port port) { this.port = port; chip(CHIP_S3); }
 
     // ------------------------------------------------------------ SLIP
 
@@ -161,7 +182,7 @@ final class EspRom {
 
     void writeReg(int addr, int value, int mask) throws IOException { check(WRITE_REG, pack(addr, value, mask, 0), 0, 0, 3000); }
 
-    /** 晶片型號（ESP32-S3 = 9）；ROM 不支援時回傳 -1。 */
+    /** 晶片型號（ESP32-S3 = 9、ESP32-P4 = 18）；ROM 不支援時回傳 -1。 */
     int chipId() {
         try {
             byte[] r = check(SECURITY_INFO, new byte[0], 0, 20, 3000);
@@ -173,18 +194,54 @@ final class EspRom {
 
     /** 出廠 MAC，十二位大寫十六進位（和 S3-B USB 序號同一個格式）。 */
     String mac() throws IOException {
-        int m0 = readReg(MAC_EFUSE), m1 = readReg(MAC_EFUSE + 4);
+        int m0 = readReg(macEfuse), m1 = readReg(macEfuse + 4);
         return String.format("%02X%02X%02X%02X%02X%02X", (m1 >> 8) & 0xFF, m1 & 0xFF, (m0 >> 24) & 0xFF, (m0 >> 16) & 0xFF, (m0 >> 8) & 0xFF, m0 & 0xFF);
     }
 
     /** USB-Serial-JTAG 下載時 RTC 看門狗不會被 ROM 餵，燒到一半會重開：關掉 RTC WDT，超級看門狗改自動餵。 */
     void disableWatchdogs() throws IOException {
-        writeReg(WDT_PROTECT, WDT_KEY, 0xFFFFFFFF);
-        writeReg(WDT_CONFIG0, 0, 0xFFFFFFFF);
-        writeReg(WDT_PROTECT, 0, 0xFFFFFFFF);
-        writeReg(SWD_PROTECT, SWD_KEY, 0xFFFFFFFF);
-        writeReg(SWD_CONF, readReg(SWD_CONF) | 0x80000000, 0xFFFFFFFF);
-        writeReg(SWD_PROTECT, 0, 0xFFFFFFFF);
+        writeReg(wdtProtect, WDT_KEY, 0xFFFFFFFF);
+        writeReg(wdtConfig0, 0, 0xFFFFFFFF);
+        writeReg(wdtProtect, 0, 0xFFFFFFFF);
+        writeReg(swdProtect, swdKey, 0xFFFFFFFF);
+        writeReg(swdConf, readReg(swdConf) | swdFeed, 0xFFFFFFFF);
+        writeReg(swdProtect, 0, 0xFFFFFFFF);
+    }
+
+    /** P4 的晶片版本，主版本 × 100 ＋ 次版本（v3.2 = 302）。唯讀。 */
+    int p4Revision() throws IOException {
+        int w = readReg(P4_EFUSE + 0x4C);
+        return ((w >> 23 & 1) << 2 | w >> 4 & 3) * 100 + (w & 15);
+    }
+
+    /** P4 v3.1 起 flash 的電源預設是關的，要先打開才能 attachFlash（esptool 的 power_on_flash，順序不能改）。只寫暫存器，不碰 eFuse。 */
+    void p4PowerFlash(int revision) throws IOException {
+        if (revision < 301) return;
+        int limit = P4_PMU + 0x1BC, ldo = P4_PMU + 0x1B8, date = P4_PMU + 0x3FC, all = 0xFFFFFFFF;
+        if (revision == 302 && (readReg(P4_EFUSE + 0x34) & 1 << 16) != 0) { writeReg(date, 0, all); return; }   // ROM 已經開了，再開一次會讀不到
+        writeReg(P4_LP_SYS + 0x10C, 1, all);
+        sleep(10);
+        writeReg(limit, readReg(limit) | 1 << 27, all);
+        writeReg(ldo, readReg(ldo) | 1 << 7, all);
+        writeReg(date, readReg(date) | 3, all);
+        sleep(1);
+        writeReg(limit, readReg(limit) & ~(1 << 27), all);
+        writeReg(ldo, readReg(ldo) & ~(0xFF << 23), all);
+        writeReg(ldo, readReg(ldo) | 0x80, all);
+        writeReg(ldo, readReg(ldo) & ~(1 << 7), all);
+        sleep(2);
+    }
+
+    /** 這份 P4 固件（從 0x0 排好的整片）能不能燒在這個版本的晶片上；可以就回傳 null，不行就說原因。 */
+    static String p4Problem(byte[] img, int revision) {
+        int app = appOffset(img);
+        for (int at : new int[]{P4_BOOT, app}) {
+            if (at < 0 || img.length < at + 24 || (img[at] & 0xFF) != 0xE9 || (img[at + 12] & 0xFF) != CHIP_P4) return "這個固件不是給 ESP32-P4 的";
+            int min = img[at + 15] & 0xFF | (img[at + 16] & 0xFF) << 8, max = img[at + 17] & 0xFF | (img[at + 18] & 0xFF) << 8;
+            if (revision >= 0 && (revision < min || revision > max))
+                return "這塊 P4 的晶片版本是 v" + revision / 100 + "." + revision % 100 + "，這份固件要 v" + min / 100 + "." + min % 100 + " 以上。板子沒有被改動";
+        }
+        return null;
     }
 
     void attachFlash(int totalSize) throws IOException {
@@ -204,9 +261,13 @@ final class EspRom {
      * 要寫的區段。keepData = true 時跳過映像裡分區表標成資料分區（NVS、phy_init 等）的範圍，板上的鍵位和設定會留著。
      * 映像要從 0x0 開始（含分區表）才看得懂；看不懂就整片寫。
      */
-    static List<Region> regions(byte[] image, int offset, boolean keepData) {
+    static List<Region> regions(byte[] image, int offset, boolean keepData) { return regions(image, offset, keepData, 0); }
+
+    /** head：最前面這麼多不寫（P4 的 {@link #P4_BOOT}）。 */
+    static List<Region> regions(byte[] image, int offset, boolean keepData, int head) {
         List<Region> out = new ArrayList<>();
         List<int[]> skip = new ArrayList<>();
+        if (head > 0) skip.add(new int[]{0, head});
         if (keepData && offset == 0 && image.length > 0x9000) {
             for (int at = 0x8000; at + 32 <= 0x8C00; at += 32) {
                 if ((image[at] & 0xFF) != 0xAA || (image[at + 1] & 0xFF) != 0x50) break;
@@ -294,7 +355,7 @@ final class EspRom {
         String why = "";
     }
 
-    /** 板上 app 分區的程式描述裡，專案名稱是不是 project（touch_side = S3-B、input_side = S3-A）。 */
+    /** 板上 app 分區的程式描述裡，專案名稱是不是 project（touch_side = S3-B、input_side = S3-A、p4_single = P4）。 */
     boolean boardIs(int app, String project) throws IOException {
         byte[] want = new byte[32];
         byte[] p = project.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
@@ -331,7 +392,7 @@ final class EspRom {
         p.fresh = !ours;
         if (mode == FULL || !ours) {
             p.full = true;
-            p.regions = regions(img, offset, false);
+            p.regions = regions(img, offset, false, head);
             p.why = mode == FULL ? "全量寫入，鍵位和設定會清空"
                     : !layout ? "看不懂這個固件的分區，全量寫入"
                     : mode == UPDATE ? "板上不是這套韌體（或分區不同），改用全量寫入"
@@ -339,7 +400,7 @@ final class EspRom {
             return p;
         }
         p.regions = new ArrayList<>();
-        for (Region r : regions(img, offset, true))
+        for (Region r : regions(img, offset, true, head))
             if (!md5(r.data, 0, r.data.length).equals(md5(r.offset, r.data.length))) p.regions.add(r);
         p.same = p.regions.isEmpty();
         p.why = p.same ? "板上已經是這個版本" : "板上已有這套韌體，只更新有變動的部分，鍵位和設定保留";
@@ -349,11 +410,11 @@ final class EspRom {
     /** 燒完重新開機：清掉「強制下載開機」，再用 RTC 看門狗重置（USB-Serial-JTAG 不能靠 RTS）。最後幾個命令可能收不到回覆。 */
     void watchdogReset() {
         try {
-            writeReg(OPTION1, 0, 1);
-            writeReg(WDT_PROTECT, WDT_KEY, 0xFFFFFFFF);
-            writeReg(WDT_CONFIG1, 2000, 0xFFFFFFFF);
-            writeReg(WDT_CONFIG0, (1 << 31) | (5 << 28) | (1 << 8) | 2, 0xFFFFFFFF);
-            writeReg(WDT_PROTECT, 0, 0xFFFFFFFF);
+            writeReg(forceReg, 0, forceBit);
+            writeReg(wdtProtect, WDT_KEY, 0xFFFFFFFF);
+            writeReg(wdtConfig1, 2000, 0xFFFFFFFF);
+            writeReg(wdtConfig0, (1 << 31) | (5 << 28) | (1 << 8) | 2, 0xFFFFFFFF);
+            writeReg(wdtProtect, 0, 0xFFFFFFFF);
         } catch (IOException ignored) {
         }
     }

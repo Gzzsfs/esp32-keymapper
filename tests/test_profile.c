@@ -54,7 +54,7 @@ int main(int c, char **v)
     // 背包鍵與游標按住才顯示
     n = rd(v[5], b, sizeof b);
     assert(profile_parse(b, n, &p) && p.cursor_hold && p.sprint_toggle && p.cursor_sens == 512 && p.node_count == 8);
-    assert(p.nodes[7].type == NODE_BAG && p.nodes[7].flags == NF_BAG_HOLD);
+    assert(p.nodes[7].type == NODE_BAG && p.nodes[7].flags == (NF_BAG_HOLD | NF_STOP_RUN) && !p.nodes[6].flags);
     profile_node_t g = p.nodes[7];
     assert(g.type == NODE_BAG && g.code == 0x2B && g.x == 19661 && g.y == 16384 && g.x2 == 49151 && g.y2 == 6554);
     b[42] = 2; assert(profile_parse(b, n, &p) && !p.cursor_hold && p.sprint_toggle);

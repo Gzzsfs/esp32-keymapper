@@ -88,6 +88,14 @@ final class LiquidTabs extends LinearLayout {
         kick();
     }
 
+    /** 由程式改選（不呼叫 pick）。 */
+    void show(int k) {
+        if (k == selected) return;
+        selected = k;
+        mark();
+        kick();
+    }
+
     private void kick() { postInvalidateOnAnimation(); }
 
     private float center(int i) { Button b = items[i]; return b.getLeft() + b.getWidth() / 2f; }

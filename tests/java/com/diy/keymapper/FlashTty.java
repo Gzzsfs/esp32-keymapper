@@ -56,9 +56,17 @@ public class FlashTty {
         long t0 = System.currentTimeMillis();
         check(rom.sync(20), "同步");
         int chip = rom.chipId();
-        check(chip == EspRom.CHIP_S3, "晶片是 ESP32-S3（" + chip + "）");
+        boolean p4 = chip == EspRom.CHIP_P4;                    // P4 的固件要先拼成從 0 開始的一整片（0x2000、0x8000、0x10000，中間 0xFF）
+        check(p4 || chip == EspRom.CHIP_S3, "晶片是 " + (p4 ? "ESP32-P4" : "ESP32-S3") + "（" + chip + "）");
+        rom.chip(chip);
         System.out.println("  MAC " + rom.mac());
         if (usb) rom.disableWatchdogs();
+        if (p4) {
+            int rev = rom.p4Revision();
+            String bad = EspRom.p4Problem(img, rev);
+            check(bad == null, "晶片版本 " + rev + (bad == null ? "" : "：" + bad));
+            rom.p4PowerFlash(rev);
+        }
         rom.attachFlash(16 << 20);
         int app = EspRom.appOffset(img);
         System.out.println("  板上是 touch_side：" + rom.boardIs(app, "touch_side") + "，input_side：" + rom.boardIs(app, "input_side"));

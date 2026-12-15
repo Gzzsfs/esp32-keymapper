@@ -22,12 +22,14 @@ final class Profile {
         int repeatMs = 100;                                       // 連點間隔
         int radius = RADIUS;                                      // 落點隨機半徑（遊戲畫面像素）
         boolean bagHold;                                          // 只對背包：true = 按住打開、放開關閉；false = 按一下切換
+        boolean stopRun;                                          // 按下時取消「按一下 Shift 切換」的奔跑（蹲、趴、開鏡）；任何類型都能用
 
         Node() {}
         Node(int type, int code, float x, float y) { this.type = type; this.code = code; this.x = x; this.y = y; x2 = Math.min(1, x + .1f); y2 = y; }
 
         /** 寫入板子的觸發旗標，只有按住類型和背包才有 */
-        int flags() {
+        int flags() { return trigger() | (stopRun ? 16 : 0); }    // NF_STOP_RUN
+        private int trigger() {
             if (type == BAG) return bagHold ? 1 : 0;              // NF_BAG_HOLD
             if (type != HOLD) return 0;
             int f = mode == MODE_TAP_PRESS ? 1 : mode == MODE_REPEAT ? 4 : mode == MODE_TAP_RELEASE ? 2 : 0;
@@ -37,7 +39,7 @@ final class Profile {
         Node copy() {
             Node k = new Node(type, code, x, y);
             k.x2 = x2; k.y2 = y2; k.size = size; k.menuR = menuR; k.menuSens = menuSens;
-            k.mode = mode; k.holdMs = holdMs; k.repeatMs = repeatMs; k.radius = radius; k.bagHold = bagHold;
+            k.mode = mode; k.holdMs = holdMs; k.repeatMs = repeatMs; k.radius = radius; k.bagHold = bagHold; k.stopRun = stopRun;
             return k;
         }
     }
@@ -128,6 +130,14 @@ final class Profile {
         if (toggleCode == code) u.add(cursorHold ? "按住顯示游標" : "顯示／隱藏游標");
         for (Node n : nodes) if (n.code == code) u.add("按鍵（" + type[n.type] + "）");
         return u;
+    }
+
+    /** 奔跑方式「按一下切換」下面的說明：哪些鍵會取消奔跑（和 profile.js 的 stopRunNote 相同） */
+    String stopRunNote() {
+        java.util.LinkedHashSet<String> keys = new java.util.LinkedHashSet<>();
+        for (Node n : nodes) if (n.stopRun && n.code != 0) keys.add(Keys.name(n.code));
+        return !keys.isEmpty() ? "會取消奔跑的按鍵：" + String.join("、", keys) + "。按了之後再按一下 Shift 就重新奔跑。"
+                : "遊戲會因為蹲下、趴下、開鏡停止奔跑時：點那個按鍵，打開「按下時取消奔跑」，之後再按一下 Shift 就會重新奔跑，不用按兩下。";
     }
 
     private static void u16(ByteArrayOutputStream o, int v) {
@@ -229,6 +239,7 @@ final class Profile {
             else { k.x2 = f(b, o + 6); k.y2 = f(b, o + 8); }
             if (v3) {
                 if (b[o + 17] != 0) return null;
+                k.stopRun = (b[o + 10] & 16) != 0;
                 int fl = b[o + 10] & 15;
                 if (k.type == BAG) { k.bagHold = (fl & 1) != 0; fl = 0; }
                 k.mode = (fl & 2) != 0 ? MODE_TAP_RELEASE : (fl & 4) != 0 ? MODE_REPEAT : (fl & 1) != 0 ? MODE_TAP_PRESS : MODE_HOLD;
