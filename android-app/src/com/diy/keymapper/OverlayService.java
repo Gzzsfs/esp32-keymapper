@@ -108,6 +108,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
 
     private final Runnable tick = new Runnable() {
         @Override public void run() {
+            if (Move.done(OverlayService.this)) { stopSelf(); return; }
             usb.poll();
             sendRotation();
             usb.send(UsbLink.CURSOR_ENABLE, (byte) (editor == null || closing != null ? 1 : 0));

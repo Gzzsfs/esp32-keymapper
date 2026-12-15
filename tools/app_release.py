@@ -7,6 +7,9 @@
     python3 tools/app_release.py --force android|windows|both
   出事了，馬上解除強制：
     python3 tools/app_release.py --relax android|windows|both
+  換包名（2026-12-16，com.diy.keymapper → com.hyc.computer）：
+    過渡版（舊包名 2.9.9）用 --android，先 --force android；新包名的 APP 用 --android-new，強制用 --force android-new。
+    新包名的只寫進 update.signed 的 androidNew：2.9.8 以前的 APP 看不到它，會先更新到過渡版。之後的新版都用 --android-new，--android 停在過渡版
   放量：--rollout N 單獨用 = 把目前這版改成推給百分之 N
   夸克網盤資料夾：--quark（APP 的）、--quark-windows（Windows 版的）https://pan.quark.cn/s/…?pwd=提取碼，設一次就一直沿用；沒設過不能發佈那一端的新版
   只換了板子固件：不帶參數執行一次
@@ -30,7 +33,7 @@ SAVED = Path("/Users/chy/MeWeb/backup/app-update")
 BT = ROOT / ".tools/android/bt"
 ENV = {**os.environ, "JAVA_HOME": str(ROOT / ".tools/android/jdk/Contents/Home")}
 JAVA, APPH = ROOT / "android-app/src/com/diy/keymapper/Update.java", ROOT / "windows-app/src/app.h"
-NAMES = {"android": "APP", "windows": "Windows 版"}
+NAMES = {"android": "APP", "androidNew": "APP（新包名）", "windows": "Windows 版"}
 
 
 def tool(name):
@@ -45,11 +48,16 @@ def need(file, name):
     return int(re.search(name + r"\s*=?\s*(\d+)", file.read_text("utf-8")).group(1))
 
 
-def android(apk):
+OLD_PKG, NEW_PKG = "com.diy.keymapper", "com.hyc.computer"
+KEYS = ("android", "androidNew", "windows")
+BRIDGE = 50                                              # 過渡版 2.9.9：從這版起才看得懂 androidNew
+
+
+def android(apk, want=OLD_PKG):
     dump = run(tool("aapt2"), "dump", "badging", str(apk))
     pkg, code, ver = re.search(r"name='([^']+)' versionCode='(\d+)' versionName='([^']+)'", dump).groups()
-    if pkg != "com.diy.keymapper":
-        sys.exit(f"套件名稱不對：{pkg}")
+    if pkg != want:
+        sys.exit(f"套件名稱不對：{pkg}，這裡要 {want}")
     # 簽名金鑰換了手機會拒絕覆蓋安裝，強制更新就會把所有人卡死
     got = re.search(r"SHA-256 digest: (\w+)", run(tool("apksigner"), "verify", "--print-certs", str(apk))).group(1)
     keytool = ENV["JAVA_HOME"] + "/bin/keytool"
@@ -112,23 +120,24 @@ def firmware(old):
 
 
 def which(v):
-    return ("android", "windows") if v == "both" else (v,) if v else ()
+    return KEYS if v == "both" else ({"android-new": "androidNew"}.get(v, v),) if v else ()
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--android", type=Path)
+    ap.add_argument("--android-new", type=Path)
     ap.add_argument("--windows", type=Path)
     ap.add_argument("--notes", default="")
     ap.add_argument("--rollout", type=int, choices=range(1, 101), metavar="1..100")
-    ap.add_argument("--force", choices=("android", "windows", "both"))
-    ap.add_argument("--relax", choices=("android", "windows", "both"))
+    ap.add_argument("--force", choices=("android", "android-new", "windows", "both"))
+    ap.add_argument("--relax", choices=("android", "android-new", "windows", "both"))
     ap.add_argument("--quark")
     ap.add_argument("--quark-windows")
     ap.add_argument("--out", type=Path, default=OUT)
     ap.add_argument("--key", type=Path, default=update_sign.KEYS / "main.pem", help="主金鑰丟了就用 backup.pem")
     o = ap.parse_args()
-    new = {k: p for k, p in (("android", o.android), ("windows", o.windows)) if p}
+    new = {k: p for k, p in (("android", o.android), ("androidNew", o.android_new), ("windows", o.windows)) if p}
     if new and not o.notes:
         ap.error("要給 --notes")
     if set(which(o.force)) & set(which(o.relax)):
@@ -148,16 +157,16 @@ def main():
         if not m:
             sys.exit("夸克鏈接要是 https://pan.quark.cn/s/… 的分享鏈接")
         data[name], data[name + "Code"] = link, m[1] or ""
-    for key, name in (("android", "quark"), ("windows", "quarkWin")):
+    for key, name in (("android", "quark"), ("androidNew", "quark"), ("windows", "quarkWin")):
         if key in new and not data.get(name):
-            sys.exit(f"還沒有{NAMES[key]}的夸克網盤資料夾鏈接，請先向用戶要，用 --{'quark' if key == 'android' else 'quark-windows'} 設定（設一次就好）")
+            sys.exit(f"還沒有{NAMES[key]}的夸克網盤資料夾鏈接，請先向用戶要，用 --{'quark' if name == 'quark' else 'quark-windows'} 設定（設一次就好）")
 
     data["firmware"] = lib = firmware(data.get("firmware", {}))
     for key, src in new.items():
-        for board, n in ((("b", need(JAVA, "NEED_B")), ("p4", need(JAVA, "NEED_P4"))) if key == "android" else (("b", need(APPH, "NEED_FW")),)):
+        for board, n in ((("b", need(JAVA, "NEED_B")), ("p4", need(JAVA, "NEED_P4"))) if key != "windows" else (("b", need(APPH, "NEED_FW")),)):
             if lib.get(board, {}).get("build", 0) < n:
                 sys.exit(f"{NAMES[key]} 需要 {board} 固件 {n}，固件庫裡是 {lib.get(board, {}).get('build', '沒有版本號的舊版')}：先更新固件庫（可以和 APP 一起部署）")
-        info = (android if key == "android" else windows)(src)
+        info = windows(src) if key == "windows" else android(src, NEW_PKG) if key == "androidNew" else android(src)
         old, raw = data.get(key, {}), src.read_bytes()
         sha = hashlib.sha256(raw).hexdigest()
         if info["code"] < old.get("code", 0) or info["code"] == old.get("code") and sha != old["sha256"]:
@@ -166,7 +175,7 @@ def main():
         shutil.copyfile(src, o.out / info["path"])
         data[key] = {**info, "min": old.get("min", 0), "rollout": 100, "size": len(raw), "sha256": sha, "notes": o.notes}
 
-    for key in ("android", "windows"):
+    for key in KEYS:
         d = data.get(key)
         if not d:
             continue
@@ -183,9 +192,12 @@ def main():
         if not 0 <= d["min"] <= d["code"]:
             sys.exit(f"{key} 的最低版本 {d['min']} 比最新版 {d['code']} 還新，會把所有人鎖住")
 
+    if "androidNew" in data and data.get("android", {}).get("min", 0) < BRIDGE and not o.relax:
+        sys.exit("過渡版（舊包名 2.9.9）還沒設成一定要更新，不能推新包名的 APP：舊版會看不到它。先發過渡版並 --force android")
+
     # 新固件要新 APP 才認得時，所有人都要先被帶到那一版，不然燒完就連不上
     for board, f in lib.items():
-        low = data.get("android", {}).get("min", 0)
+        low = max(data.get(k, {}).get("min", 0) for k in ("android", "androidNew"))     # 過渡版會被帶到 androidNew，看新的那個
         if f["app"] > low and o.relax:                       # 解除強制是救急，不能擋
             print(f"注意：{board} 固件要 APP versionCode {f['app']} 以上才認得，解除強制後，還沒更新的人不要燒新固件")
         elif f["app"] > low:
@@ -214,7 +226,7 @@ def main():
     print(f"第 {data['seq']} 份清單")
     for key, name in (("android", "quark"), ("windows", "quarkWin")):
         print(f"{NAMES[key]}的夸克：{data.get(name) or '還沒有'}")
-    for key in ("android", "windows"):
+    for key in KEYS:
         if key in data:
             d = data[key]
             print(f"{NAMES[key]} {d['version']}：" + ("一定要更新" if d["min"] == d["code"] else f"提醒更新，推給 {d['rollout']}%" + (f"；{d['min']} 以下一定要更新" if d["min"] else "")))

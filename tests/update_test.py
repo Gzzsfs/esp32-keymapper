@@ -126,7 +126,7 @@ def put_fw(build):
 
 
 pkg = {"code": 48, "version": "2.9.7", "path": "android/a-48.apk", "sdk": 26}
-app_release.android = lambda p: dict(pkg)
+app_release.android = lambda p, want=app_release.OLD_PKG: {**pkg, "path": pkg["path"].replace("a-", "new-") if want == app_release.NEW_PKG else pkg["path"]}
 real_need = app_release.need
 app_release.need = lambda f, n: 0
 (T / "x.apk").write_bytes(b"apk one")
@@ -175,6 +175,26 @@ assert "Windows 版的夸克" in release("--windows", T / "x.apk", "--notes", "n
 assert release("--relax", "both") is None
 s, p = lists()
 assert s["seq"] == 3 and s["android"]["min"] == 0 == p["android"]["min"]
+# 換包名：過渡版沒強制前不能推新包名的；推了以後舊清單（update.json）和 android 都看不到它
+(T / "n.apk").write_bytes(b"new package")
+moved = ("--android-new", T / "n.apk", "--notes", "n")
+assert "過渡版" in release(*moved)
+keep = dict(pkg)
+(T / "x.apk").write_bytes(b"bridge")
+pkg.update(code=50, version="2.9.9", path="android/a-50.apk")
+assert release(*new, "--force", "android") is None
+before = lists()[1]
+pkg.update(code=51, version="3.0.0", path="android/a-51.apk")
+assert release(*moved, "--force", "android-new") is None
+s, p = lists()
+assert s["androidNew"]["min"] == s["androidNew"]["code"] == 51 and s["android"]["min"] == s["android"]["code"] == 50
+assert p == before and "androidNew" not in p
+assert release("--relax", "android-new") is None and lists()[0]["androidNew"]["min"] == 0 and lists()[0]["android"]["min"] == 50
+for f in ("update.signed", "update.json"):
+    (out / f).unlink()
+pkg.update(keep, code=48)
+(T / "x.apk").write_bytes(b"apk one")
+assert release(*new, "--quark", QUARK) is None
 if app:
     put_fw(now)
     assert "才認得" in release()                                                   # 固件要新 APP，但還有人沒被帶到新 APP

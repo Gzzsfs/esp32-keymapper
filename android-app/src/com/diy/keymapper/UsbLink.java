@@ -205,7 +205,7 @@ final class UsbLink {
     }
 
     void connect(boolean askPermission) {
-        if (session != null) return;
+        if (session != null || Move.done(ctx)) return;
         if (askPermission) seen = null;              // 使用者剛打開 APP 或剛插上：要最新的
         UsbDevice d = find();
         if (d == null) {
@@ -271,6 +271,10 @@ final class UsbLink {
 
     /** 每秒呼叫一次：保持連線，還不知道板上鍵位時再問一次。 */
     void poll() {
+        if (Move.done(ctx)) {                        // 新包名的 APP 裝好了：板子讓給它
+            if (session != null) close();
+            return;
+        }
         connect(false);
         send(PING);
         if (session != null && board == null) send(GET_PROFILE);

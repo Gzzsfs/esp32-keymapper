@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.diy.keymapper"
-    android:versionCode="49" android:versionName="2.9.8">
+    android:versionCode="54" android:versionName="3.0.3">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33" />
     <uses-feature android:name="android.hardware.usb.host" />
     <uses-permission android:name="android.permission.INTERNET" />
@@ -9,6 +9,12 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <!-- 換包名：新舊兩個 APP 要看得到對方（Move.java）。authorities 由 build.sh 換成那一個的包名 -->
+    <queries>
+        <package android:name="com.diy.keymapper" />
+        <package android:name="com.hyc.computer" />
+    </queries>
     <application android:label="HYA" android:icon="@drawable/icon" android:allowBackup="true"
         android:theme="@style/App">
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask">
@@ -25,5 +31,6 @@
             android:theme="@style/Hand" android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
         <service android:name=".OverlayService" android:exported="false" />
         <provider android:name=".ApkProvider" android:authorities="com.diy.keymapper.apk" android:exported="false" android:grantUriPermissions="true" />
+        <provider android:name=".MoveProvider" android:authorities="com.diy.keymapper.move" android:exported="true" />
     </application>
 </manifest>

@@ -21,6 +21,9 @@ import java.io.IOException;
  * APP 更新：從自己的伺服器讀簽過名的清單 update.signed（{@link Signed}，用 tools/app_release.py 發佈），比現在新就下載 APK
  * （{@link Fetch}，可以續傳），核對大小、SHA-256、套件和簽名後交給系統安裝。
  *
+ *  androidNew：新包名的 APP（{@link Move}），內容和 android 相同。舊包名的先看它，沒有才看 android；新包名的只看它。
+ *  兩個分開放，是因為 2.9.8 以前的只裝得了和自己同包名的，要一直看得到過渡版。
+ *
  *   {"seq": 12, "quark": "https://pan.quark.cn/s/…", "quarkCode": "…",
  *    "android": {"code": 48, "version": "2.9.7", "min": 48, "rollout": 100, "sdk": 26, "path": "android/….apk", "size": …, "sha256": "…", "notes": "…"},
  *    "firmware": {"b": {"build": 2026121508, "sha256": "…", "app": 47}, "p4": {…}}}
@@ -65,6 +68,7 @@ final class Update {
     String checkError;                                       // 最近一次檢查沒成功的原因，null = 成功或還沒檢查
     Runnable changed;                                        // 畫面開著時由 MainActivity 設定
     private JSONObject all = new JSONObject(), info = new JSONObject();
+    private String target = "";                              // 要裝的 APP 的包名
     private final int bucket;                                // 這支手機抽到的 0..99，見 rollout
     private boolean asked;                                   // 自己按了檢查更新：不看 rollout
     private long checkedAt = -AGAIN;
@@ -102,12 +106,17 @@ final class Update {
 
     private void use(JSONObject j) {
         all = j;
-        JSONObject a = j.optJSONObject("android");
+        JSONObject a = j.optJSONObject("androidNew");
+        boolean own = Move.isNew(ctx);
+        if (!own && (a == null || a.optString("path").isEmpty())) { a = j.optJSONObject("android"); own = true; }
+        target = own ? ctx.getPackageName() : Move.NEW;
         info = a == null ? new JSONObject() : a;
     }
 
     /** 有這支手機裝得了的新版。系統太舊的不提醒，免得卡在裝不了的更新頁。 */
     private boolean newer() { return info.optInt("code") > mine && !info.optString("path").isEmpty() && android.os.Build.VERSION.SDK_INT >= info.optInt("sdk"); }
+    /** 這次會裝成另一個 APP，不是蓋過這一個。 */
+    boolean moving() { return newer() && !target.equals(ctx.getPackageName()); }
     boolean forced() { return newer() && mine < info.optInt("min"); }
     boolean available() { return newer() && (asked || forced() || bucket < info.optInt("rollout", 100)); }
     /** 這一版還沒提醒過：自動打開一次，之後只在「關於」看得到。一定要更新的不看這個。 */
@@ -248,7 +257,7 @@ final class Update {
     private void refuse(File f, int code) throws IOException {
         PackageManager pm = ctx.getPackageManager();
         PackageInfo p = pm.getPackageArchiveInfo(f.getPath(), PackageManager.GET_SIGNATURES);
-        if (p == null || !ctx.getPackageName().equals(p.packageName) || p.versionCode != code) { f.delete(); throw new IOException("伺服器上的安裝檔不對，請稍後再試"); }
+        if (p == null || !target.equals(p.packageName) || p.versionCode != code) { f.delete(); throw new IOException("伺服器上的安裝檔不對，請稍後再試"); }
         try {
             Signature[] a = p.signatures, b = pm.getPackageInfo(ctx.getPackageName(), PackageManager.GET_SIGNATURES).signatures;
             if (a != null && a.length > 0 && b != null && b.length > 0 && !a[0].equals(b[0]))   // 檔案對得上簽過名的清單，所以是現在裝著的這個不是官方版
@@ -262,7 +271,7 @@ final class Update {
         try { ok = Fetch.sha(file(ctx)).equals(sha()); } catch (IOException e) { ok = false; }
         if (!ok) { state = IDLE; download(() -> install(a)); return; }
         try {
-            a.startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("content://" + ApkProvider.AUTHORITY + "/update.apk"), ApkProvider.TYPE)
+            a.startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse("content://" + ApkProvider.authority(a) + "/update.apk"), ApkProvider.TYPE)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
         } catch (android.content.ActivityNotFoundException e) {
             state = FAILED;

@@ -45,7 +45,7 @@ def main():
     if sealed != (LOCAL / "app/update.signed").read_bytes():
         sys.exit("不對：線上的 update.signed 和本機不同")
     print(f"簽過名的清單（第 {data['seq']} 份）：")
-    for k in ("android", "windows"):
+    for k in ("android", "androidNew", "windows"):
         if k in data:
             check(k, data[k], data[k]["path"])
     live = {p["sha256"].lower() for f in json.loads(get("firmware/manifest.json"))["firmwares"] for b in f["builds"] for p in b["parts"] if p.get("sha256")}

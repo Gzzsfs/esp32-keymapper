@@ -90,7 +90,8 @@ int main(int argc, const char **argv) {
             if (vid==0x303a && pid==0x1001) rom=YES;
             if (usb_pair_mode(vid,pid)>=0) {
                 NSString *product=prop(s,@"USB Product Name") ?: prop(s,@"kUSBProductString");
-                if (!(vid==0x303a && (pid==0x4010 || pid==0x4015)) && !usb_b_product(product.UTF8String)) {
+                NSString *base = [product hasSuffix:@" P4"] ? [product substringToIndex:product.length-3] : product;
+                if (!(vid==0x303a && (pid==0x4010 || pid==0x4015)) && !usb_b_product(base.UTF8String)) {
                     IOObjectRelease(s);
                     continue;
                 }

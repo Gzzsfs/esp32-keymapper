@@ -30,6 +30,9 @@ final class Store {
         return instance;
     }
 
+    /** 存檔被整份換掉了（{@link Move}）：下次 get 重新讀。 */
+    static synchronized void reload() { instance = null; }
+
     private Store(Context c) {
         prefs = c.getSharedPreferences("profiles", Context.MODE_PRIVATE);
         try {

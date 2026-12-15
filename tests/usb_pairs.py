@@ -49,5 +49,14 @@ for(const ios of [0,1]){
 }
 assert.equal(decode({vid:0xabcd,pid:4}).fields.mode,'模式待確認');
 data[6]=3;assert(!sample().fields.board);
+for (const product of ['Input Bridge P4','HYAF00D P4']) {
+ const readP4=()=>decode({product,info:data.toString('base64'),vid:0xabcd,pid:4,serial:'B-0123456789ABCDEF'});
+ for(const ios of [0,1]) {
+  data[7]=ios;
+  assert.equal(readP4().fields.type,'P4');
+  assert(!readP4().warnings.length);
+ }
+ data[6]=2;assert(!readP4().fields.board);data[6]=3;
+}
 """],cwd=td,check=True)
 print('Simulated USB pair selection and matching passed')

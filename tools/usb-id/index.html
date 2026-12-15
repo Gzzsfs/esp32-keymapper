@@ -102,12 +102,12 @@ td:last-child,th:last-child{width:16%;padding-right:9px}.tag{padding:2px 4px;fon
 <rect x="182" y="19" width="85" height="88" fill="url(#pad)"/>
 <rect x="183" y="22" width="86" height="82" rx="5" fill="#486461"/>
 <rect x="182" y="20" width="86" height="80" rx="5" fill="url(#steel)" stroke="#cfdfd8"/>
-<g fill="#436261" font-family="monospace"><text x="192" y="41" font-size="10" font-weight="bold">ESP32-S3</text><text x="192" y="54" font-size="7">WROOM-1</text><text x="192" y="89" font-size="8">CHY LAB</text></g>
+<g fill="#436261" font-family="monospace"><text x="192" y="41" font-size="10" font-weight="bold">ESP32</text><text x="192" y="54" font-size="7">S3 / P4</text><text x="192" y="89" font-size="8">CHY LAB</text></g>
 <path d="M239 70h7v7h-7zM251 70h7v7h-7zM239 82h7v7h-7zM252 82h5m-5 5h5" stroke="#4f6a65" fill="none" stroke-width="2.4"/>
 </g></svg>
 <div class="intro">
-<div class="status"><span id="state">等待連線</span><small>ESP32-S3 / B</small></div>
-<div aria-live="polite"><h1 id="title">請接上 B 板的 USB 口</h1><p id="note">用資料線把平常接手機的 USB 口連到電腦。</p></div>
+<div class="status"><span id="state">等待連線</span><small id="boardType">S3-B / P4</small></div>
+<div aria-live="polite"><h1 id="title">請接上 S3-B 的 USB 或 P4 的 FUSB</h1><p id="note">用資料線把平常接手機的 USB 口連到電腦。</p></div>
 <div class="actions"><button id="scan"><svg class="ico"><use href="#sync"/></svg><span id="scanText">重新偵測</span></button><small id="tick">自動偵測中</small></div>
 </div></section>
 <section class="panel">
@@ -119,11 +119,11 @@ td:last-child,th:last-child{width:16%;padding-right:9px}.tag{padding:2px 4px;fon
 <div id="info"><div id="primary"></div><details><summary>更多 USB 描述符</summary><div id="extra"></div></details></div>
 <div id="log" hidden></div>
 </section>
-<footer><span><svg class="ico"><use href="#lock"/></svg>本機唯讀 · 紀錄僅保留在這個分頁</span><span>測試換號時，請先拔掉 B 板的所有電源再重接。</span></footer>
+<footer><span><svg class="ico"><use href="#lock"/></svg>本機唯讀 · 紀錄僅保留在這個分頁</span><span>測試換號時，請先拔掉板子的所有電源再重接。</span></footer>
 </main>
 <dialog id="steps"><h2>如何驗證上電換名與換號</h2>
-<ol><li>在 B 板網頁「USB 識別」分別開關產品名和序號。測試換名時，先固定序號。此檢測頁不會修改設定。</li>
-<li>用資料線把 B 板平常接手機的 <b>USB 口</b> 接到電腦。COM 口只會顯示串口晶片。若使用瀏覽器選擇器，請選 HYA 加四碼或 Input Bridge。</li>
+<ol><li>在板子網頁「USB 識別」分別開關產品名和序號。測試換名時，先固定序號。此檢測頁不會修改設定。</li>
+<li>用資料線把 <b>S3-B 的 USB 或 P4 遊戲模式的 FUSB</b> 接到電腦。COM 口只會顯示串口晶片。若使用瀏覽器選擇器，請選 HYA 加四碼或 Input Bridge，P4 會多一個 P4 尾碼。</li>
 <li>等第一次讀取完成，保留本分頁。拔掉 USB、COM 和其他供電，確認板上電源燈熄滅後再重接。</li>
 <li>看「識別資訊」的兩次數值。若板號相同、序號不同，代表同一塊板的序號已變更。重讀或軟體重啟可能沿用原序號。</li></ol>
 <p>紀錄按 USB 重新連線計算，無法判斷你是否真的斷電。匯出的檔案包含序號與板號摘要，分享前請遮蔽。</p>
@@ -142,13 +142,14 @@ const rows=[
  ['usb','USB 規範版本'],['cls','裝置類別'],['interfaces','介面配置'],['intervals','中斷端點 bInterval'],['power','宣告用電量']
 ];
 let records=[],connected='',busy=false,manualDevice=null;
-function parseInfo(bytes) {
+function parseInfo(bytes,product) {
+ const p4=/^(HYA[0-9A-F]{4}|Input Bridge) P4$/.test(product);
  if(!bytes||bytes.length!==24||String.fromCharCode(...bytes.slice(0,4))!=='CHYB'||
-    bytes[4]!==1||bytes[5]!==24||bytes[6]!==2||bytes[7]>1||bytes[8]>1||bytes[10]||bytes[11]) return null;
- return {board:Array.from(bytes.slice(12),x=>hex(x,2).slice(2)).join(''),ios:!!bytes[7],fresh:!!bytes[8],proto:bytes[9]};
+    bytes[4]!==1||bytes[5]!==24||bytes[6]!== (p4?3:2)||bytes[7]>1||bytes[8]>1||bytes[10]||bytes[11]) return null;
+ return {type:p4?"P4":"S3-B",board:Array.from(bytes.slice(12),x=>hex(x,2).slice(2)).join(''),ios:!!bytes[7],fresh:!!bytes[8],proto:bytes[9]};
 }
 function decode(b) {
- const bytes=b.info?Uint8Array.from(atob(b.info),c=>c.charCodeAt(0)):null,meta=parseInfo(bytes);
+ const bytes=b.info?Uint8Array.from(atob(b.info),c=>c.charCodeAt(0)):null,meta=parseInfo(bytes,b.product);
  const matches=profiles.filter(([v,a,i])=>v===b.vid&&(a===b.pid||i===b.pid));
  const profile=meta ? matches.find(row=>row[meta.ios?2:1]===b.pid) : matches.length===1 ? matches[0] : null;
  const ios=profile?.[2]===b.pid, warnings=[];
@@ -159,7 +160,7 @@ function decode(b) {
  else if(meta&&!(meta.fresh?/^B-[0-9A-F]{16}$/:/^[0-9A-F]{12}$/).test(b.serial))warnings.push('序號格式與設定不符');
  const names=b.interfaces?.map(i=>i.name).filter(Boolean).join('、');
  const fields={
-  serial:b.serial||null,board:meta?.board||null,policy:meta?(meta.fresh?'每次上電更換':'原廠固定'):null,
+  type:meta?.type||null,serial:b.serial||null,board:meta?.board||null,policy:meta?(meta.fresh?'每次上電更換':'原廠固定'):null,
   mode:!meta&&!profile?'模式待確認':(meta?meta.ios:ios)?'iOS':'Android',vid:hex(b.vid),pid:hex(b.pid),manufacturer:b.manufacturer||null,product:b.product||null,
   names:names||(b.interfaces?.length&&ios?'無廠商介面':null), device:hex(b.bcdDevice),
   proto:meta?'v'+meta.proto:null,usb:hex(b.bcdUSB),
@@ -174,7 +175,7 @@ function comparison(cur,prev){
  if(!b)return ['首次讀取已完成。保持網頁開啟，完全斷電再重接即可比對。',false];
  if(cur.warnings.length||prev.warnings.length)return ['識別資訊不完整，暫不判定是否為同一塊板。',true];
  if(!a.board||!b.board)return ['缺少板號摘要，無法確認兩次是否為同一塊板。',true];
- if(a.board!==b.board)return ['板號不同，請確認兩次接入的是同一塊 B 板。',true];
+ if(a.type!==b.type||a.board!==b.board)return ['板號不同，請確認兩次接入的是同一塊板子。',true];
  if(!a.serial||!b.serial)return ['板號相同，但缺少序號，無法比較。',true];
  const product=a.product&&b.product?(a.product===b.product?'產品名未變。':'產品名已變更。'):'';
  if(a.serial!==b.serial)return ['同一塊板，USB 序號已變更。'+product,false];
@@ -205,7 +206,7 @@ function draw(){
  $('save').disabled=$('clear').disabled=!records.length;
  displayTable('primary',rows.slice(0,11));displayTable('extra',rows.slice(11));
  $('summary').hidden=!records.length;
- if(!records.length){$('log').replaceChildren(el('div','接上 B 板後，這裡會記錄每次 USB 連線。'));$('log').firstChild.id='blank';return}
+ if(!records.length){$('log').replaceChildren(el('div','接上板子後，這裡會記錄每次 USB 連線。'));$('log').firstChild.id='blank';return}
  const [msg,warn]=comparison(...records.slice(0,2)),issues=records[0].warnings;
  $('summary').textContent=(issues.length?issues.join('。')+'。':'')+msg;
  $('summary').className=warn||issues.length?'warn':'';
@@ -220,18 +221,20 @@ function banner(state,title,note,ok=false){
  $('state').textContent=state;$('title').textContent=title;$('note').textContent=note;$('hero').classList.toggle('live',ok);
 }
 function offline(msg){
+ $('boardType').textContent='S3-B / P4';
  if(connected){connected='';draw()}
  banner(...msg);
 }
 function receive(data){
  if(local)$('scanText').textContent=data.boards.length===1?'重新讀取':'重新偵測';
- if(data.boards.length>1)return offline(['多台裝置','請只接一塊 B 板','拔掉其他 B 板後再試，避免不同板子的紀錄混在一起。']);
+ if(data.boards.length>1)return offline(['多台裝置','請只接一塊板子','拔掉其他板子後再試，避免不同板子的紀錄混在一起。']);
  if(!data.boards.length){
   if(data.rom)return offline(['下載模式','偵測到 ESP32 下載介面','請等韌體正常啟動後再測試。此頁不會切換板子模式。']);
-  const text=data.com?'目前只偵測到串口。請用資料線連接 B 板平常接手機的 USB 口。':'用資料線把平常接手機的 USB 口連到電腦，無需連接 COM 口。';
-  return offline([records.length?'已斷開':'等待連線',records.length?'等待 B 板重新接入':'請接上 B 板的 USB 口',text]);
+  const text=data.com?'目前只偵測到串口。請用資料線連接板子平常接手機的 USB 口。':'用資料線把平常接手機的 USB 口連到電腦，無需連接 COM 口。';
+  return offline([records.length?'已斷開':'等待連線',records.length?'等待板子重新接入':'請接上 S3-B 的 USB 或 P4 的 FUSB',text]);
  }
  const b=data.boards[0],r=decode(b),f=r.fields;
+ $('boardType').textContent=f.type||'板型待確認';
  if(connected!==b.key||!records.length){
   connected=b.key;records.unshift(r);draw();
  }else if(JSON.stringify([records[0].fields,records[0].warnings])!==JSON.stringify([f,r.warnings])){
@@ -263,8 +266,8 @@ async function webRead(){
  try{
   const d=await navigator.usb.requestDevice({filters:[...new Map(profiles.flatMap(([vendorId,a,i])=>[a,i].map(productId=>[vendorId*65536+productId,{vendorId,productId}]))).values()]});
   if(!(d.vendorId===profiles[0][0]&&profiles[0].slice(1).includes(d.productId))&&
-     !/^(HYA[0-9A-F]{4}|Input Bridge)$/.test(d.productName)){
-   banner('未確認板型','裝置名稱不匹配','請選擇 B 板，已停止查詢。');return;
+     !/^(HYA[0-9A-F]{4}|Input Bridge)( P4)?$/.test(d.productName)){
+   banner('未確認板型','裝置名稱不匹配','請選擇板子，已停止查詢。');return;
   }
   if(d!==manualDevice){webId++;manualDevice=d}
   const b={key:'web'+webId,vid:d.vendorId,pid:d.productId,serial:d.serialNumber,manufacturer:d.manufacturerName,product:d.productName,
@@ -302,10 +305,10 @@ draw();
 if(local){
  $('scan').onclick=()=>scan(true);scan();setInterval(()=>scan(),1400);
 }else if(navigator.usb){
- $('scanText').textContent='選擇 B 板';$('tick').textContent='WebUSB · 手動讀取';
+ $('scanText').textContent='選擇板子';$('tick').textContent='WebUSB · 手動讀取';
  $('scan').onclick=webRead;
  navigator.usb.addEventListener('disconnect',e=>{
-  if(e.device===manualDevice){manualDevice=null;offline(['已斷開','等待 B 板重新接入','重新接入後按「選擇 B 板」再讀一次。'])}
+  if(e.device===manualDevice){manualDevice=null;offline(['已斷開','等待板子重新接入','重新接入後按「選擇板子」再讀一次。'])}
  });
 }else{
  banner('需要本機服務','請雙擊「啟動USB檢測.command」','或使用電腦版 Chrome、Edge 開啟這個 HTML 檔。');

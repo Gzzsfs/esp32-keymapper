@@ -99,6 +99,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        if (Move.pending(this)) moveFailed = !Move.pull(this);         // 換包名後第一次打開：讀存檔之前先從舊版搬過來
         boot();
         usb = UsbLink.get(this);
         flash = Flash.get(this);
@@ -173,17 +174,37 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         });
     }
 
+    // ------------------------------------------------------------ 換包名：搬資料、請人卸載舊版
+
+    private AlertDialog moveDialog;
+    private boolean moveFailed;                          // onCreate 剛試過、沒搬成：先問，不要馬上再等一次
+    private static boolean moveLater;                    // 這次開著 APP 時按過「稍後」
+
+    private void moveCheck() {
+        if (moveDialog != null && moveDialog.isShowing() || !Move.isNew(this)) return;
+        if (Move.pending(this)) {
+            if (!moveFailed && Move.pull(this)) { recreate(); return; }
+            moveFailed = false;
+            moveDialog = new AlertDialog.Builder(this).setTitle("還沒搬到鍵位和設定").setMessage("請先打開一次舊版 HYA，再回到這裡。舊版若要求更新，先更新完再回來。\n\n「不搬了」會從空白開始，舊版裡的鍵位不會帶過來。")
+                    .setCancelable(false).setPositiveButton("打開舊版", (d, w) -> { if (!Move.open(this, Move.OLD)) toast("打不開舊版，請從桌面打開它"); })
+                    .setNegativeButton("重試", (d, w) -> h.post(this::moveCheck)).setNeutralButton("不搬了", (d, w) -> { Move.skip(this); h.post(this::moveCheck); }).show();
+        } else if (!moveLater && Move.oldHere(this)) {
+            moveDialog = new AlertDialog.Builder(this).setTitle("請卸載舊版 HYA").setMessage("這是新版，鍵位和設定都存在這裡。兩個 APP 一起留著會搶板子的 USB 連線。")
+                    .setCancelable(false).setPositiveButton("卸載舊版", (d, w) -> Move.removeOld(this)).setNegativeButton("稍後", (d, w) -> moveLater = true).show();
+        }
+    }
+
     private String versionName() {
         try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; }
         catch (Exception e) { return "?"; }
     }
 
     @Override protected void onSaveInstanceState(Bundle b) { super.onSaveInstanceState(b); b.putInt("tab", tab); b.putBoolean("veil", updateCover != null); }
-    @Override protected void onResume() { super.onResume(); build(); if (veil != null) veil.refresh(); if (grow != null) shrinkSoon(); usb.add(this); flash.add(flashListener); usb.connect(true); update.changed = this::showUpdate; update.check(false); h.post(tick); }
+    @Override protected void onResume() { super.onResume(); build(); if (veil != null) veil.refresh(); if (grow != null) shrinkSoon(); usb.add(this); flash.add(flashListener); usb.connect(true); update.changed = this::showUpdate; update.check(false); h.post(tick); moveCheck(); }
     @Override protected void onPause() { if (!grown) dropGrow(); h.removeCallbacksAndMessages(null); usb.remove(this); flash.remove(flashListener); update.changed = null; waiting = false; super.onPause(); }
     @Override public void onBackPressed() {
         if (grow != null) return;                        // 轉場中
-        if (updateCover != null) { if (update.forced()) super.onBackPressed(); else closeUpdate(); }
+        if (updateCover != null) { if (update.forced() || Move.done(this)) super.onBackPressed(); else closeUpdate(); }
         else if (sheet != null) closeSheet(0);
         else if (cover != null) closeSwitcher();
         else if (tab != 0) show(0);
@@ -1301,7 +1322,8 @@ public class MainActivity extends Activity implements UsbLink.Listener {
     private void showUpdate() {
         aboutText();
         boolean auto = update.fresh() && sheet == null && cover == null && keyWait == null;   // 不強制的新版：每一版自動提醒一次
-        boolean want = update.available() && (update.forced() || updateOpen || auto) && flash.state != Flash.RUNNING;
+        boolean moved = Move.done(this);                 // 新包名的 APP 已經裝好，這個舊的只負責帶路
+        boolean want = (moved || update.available() && (update.forced() || updateOpen || auto)) && flash.state != Flash.RUNNING;
         if (!want) { updateAt = 0; if (updateCover != null) closeUpdate(); return; }
         if (updateCover == null) {
             long now = android.os.SystemClock.uptimeMillis();
@@ -1309,31 +1331,33 @@ public class MainActivity extends Activity implements UsbLink.Listener {
                 if (updateAt == 0) updateAt = now + 500;
                 if (root.getWidth() == 0 || now < updateAt) { h.postDelayed(this::showUpdate, 60); return; }
             }
-            if (!update.forced()) updateOpen = true;
+            if (!update.forced() && !moved) updateOpen = true;
             update.offered();
             buildUpdate();
         }
-        boolean loading = update.state == Update.LOADING, ready = update.state == Update.READY;
-        updateTitle.setText(update.forced() ? "請先更新 APP" : "有新版 APP");
-        updateSub.setText(update.mineName + "　→　" + update.version());
+        boolean loading = !moved && update.state == Update.LOADING, ready = moved || update.state == Update.READY;
+        updateTitle.setText(moved ? "新版已裝好" : update.forced() ? "請先更新 APP" : "有新版 APP");
+        updateSub.setText(moved ? "請改用新的 HYA" : update.mineName + "　→　" + update.version());
         updateNotes.setText(update.notes());
-        ((View) updateNotes.getParent()).setVisibility(update.notes().isEmpty() ? View.GONE : View.VISIBLE);
+        ((View) updateNotes.getParent()).setVisibility(moved || update.notes().isEmpty() ? View.GONE : View.VISIBLE);
         updateRim.set(loading || ready, loading ? update.fraction : 1);
         updatePct.setText(Math.round(update.fraction * 100) + "%");
         updatePct.setVisibility(loading ? View.VISIBLE : View.GONE);
         updateIcon.setVisibility(loading ? View.GONE : View.VISIBLE);
         updateIcon.setImageResource(ready ? R.drawable.ic_check : R.drawable.ic_cloud);
-        String go = loading ? "下載中" : ready ? "安裝" : update.state == Update.FAILED ? "重試" : "下載並安裝";
+        String go = moved ? "打開新版" : loading ? "下載中" : ready ? "安裝" : update.state == Update.FAILED ? "重試" : "下載並安裝";
         if (!go.contentEquals(updateGo.getText())) updateGo.setText(go);
         updateGo.setEnabled(!loading);
         boolean quark = update.quark() != null;
         String web = quark ? "用夸克網盤下載" : "用瀏覽器下載";
         if (!web.contentEquals(updateWeb.getText())) updateWeb.setText(web);
-        String hint = update.state == Update.FAILED ? update.error + (quark ? "。\n也可以用夸克網盤下載，裡面永遠是最新版" : "")
-                : ready ? "系統詢問時，請允許「HYA」安裝應用程式。鍵位和設定都會保留。" : "從 chenhaoyue.top 下載。鍵位和設定都會保留。";
+        updateWeb.setVisibility(moved ? View.GONE : View.VISIBLE);
+        String keep = update.moving() ? "這次會裝成一個新的 HYA。裝好後打開它，鍵位和設定會自動搬過去，再請你卸載這個舊版。" : "鍵位和設定都會保留。";
+        String hint = moved ? "打開後會自動搬鍵位和設定，再請你卸載這個舊版。" : update.state == Update.FAILED ? update.error + (quark ? "。\n也可以用夸克網盤下載，裡面永遠是最新版" : "")
+                : ready ? "系統詢問時，請允許「HYA」安裝應用程式。" + keep : "從 chenhaoyue.top 下載。" + keep;
         if (!hint.contentEquals(updateHint.getText())) updateHint.setText(hint);
-        updateHint.setTextColor(update.state == Update.FAILED ? ui.danger : veilSub());
-        updateLater.setVisibility(update.forced() ? View.GONE : View.VISIBLE);
+        updateHint.setTextColor(!moved && update.state == Update.FAILED ? ui.danger : veilSub());
+        updateLater.setVisibility(moved || update.forced() ? View.GONE : View.VISIBLE);
     }
 
     /** 玻璃上的次要文字：底下是霧化的頁面，比素色底上的灰再深（淺）一點。 */
@@ -1383,7 +1407,8 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         np.topMargin = ui.px(24);
         l.addView(notes, np);
         updateGo = g.pane("", true, () -> {
-            if (update.state == Update.READY) update.install(this);
+            if (Move.done(this)) { if (!Move.open(this, Move.NEW)) toast("打不開新版，請從桌面打開它"); }
+            else if (update.state == Update.READY) update.install(this);
             else update.download(() -> { if (hasWindowFocus()) update.install(this); });   // 下載時切走了：回來自己按「安裝」
         });
         updateGo.setTextSize(17);
