@@ -142,6 +142,9 @@ public class OverlayService extends Service implements UsbLink.Listener {
     private View probeView;
     private float[][] seen;
     private int seenCount, probeTries;
+    private boolean turnChecked;                         // 這次開懸浮球已經量過手機本身的觸控方向
+    private int turnRaw = -1;
+    private long turnSince;
 
     /** 手機以外的顯示器，HDMI 的優先。錄影、無線投屏也可能出現在這裡，是不是真的影響觸控由校準決定。 */
     private Display otherDisplay() {
@@ -162,10 +165,19 @@ public class OverlayService extends Service implements UsbLink.Listener {
     /** 每 0.5 秒和畫面改變時：告訴 S3-B 觸控座標怎麼換算。 */
     private void sendRotation() {
         Display ext = otherDisplay();
-        int rot = display.getRotation();
+        int raw = display.getRotation(), rot = store.turn(raw);
         if (ext == null) {
             if (screenKey != null) { screenKey = null; screenMap = null; uncalibrated = toldNoMirror = false; panels.clear(); endProbe(); }
             usb.send(UsbLink.SET_ROTATION, (byte) rot);
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (raw != turnRaw) { turnRaw = raw; turnSince = now; }
+            // 自動時，每次開懸浮球量一次手機本身的觸控方向（平板常見差 90°）。要等畫面穩定、不在編輯中
+            if (store.touchTurn < 0 && !turnChecked && probeView == null && editor == null && usb.replying() && usb.panelSupported()
+                    && now - turnSince > 900) {
+                Point s = new Point();
+                display.getRealSize(s);
+                startProbe(rot, s, s.x, s.y);
+            }
             return;
         }
         Point s = new Point();
@@ -237,6 +249,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
     private void finishProbe(int rot, Point s, int pw, int ph) {
         endProbe();
         Panel p = seenCount == seen.length ? Panel.pick(seen, rot, s.x, s.y, pw, ph) : null;
+        if (screenKey == null) { finishTurn(p, rot, s); return; }
         report(this, "方向 " + rot + "，手機 " + s.x + "×" + s.y + "，顯示器 " + pw + "×" + ph + "\n收到 " + seenCount + "/" + seen.length + " 下 "
                 + java.util.Arrays.deepToString(java.util.Arrays.copyOf(seen, seenCount)) + "\n結果：" + (p == null ? "失敗" : p));
         if (p == null && probeTries < 3) return;           // 下一次心跳再試
@@ -253,6 +266,23 @@ public class OverlayService extends Service implements UsbLink.Listener {
             toast(seenCount == 0 ? "觸控落在外接顯示器上，遊戲收不到。請把投屏改成「鏡像／同步手機畫面」，不要用桌面模式"
                     : "外接顯示器校準沒有成功。觸控位置不對時，請重新插拔 HDMI 線");
         }
+    }
+
+    /** 手機本身的觸控方向量完：板子點的落點整面對得上某個方向，就記下和手機方向差幾個 90°。 */
+    private void finishTurn(Panel p, int rot, Point s) {
+        report(this, "手機本身，方向 " + display.getRotation() + "（修正後 " + rot + "），畫面 " + s.x + "×" + s.y + "\n收到 " + seenCount + "/" + seen.length + " 下 "
+                + java.util.Arrays.deepToString(java.util.Arrays.copyOf(seen, seenCount)) + "\n結果：" + (p == null ? "失敗" : p));
+        boolean whole = p != null && Math.abs(p.x) < .03f && Math.abs(p.y) < .03f && Math.abs(p.w - 1) < .03f && Math.abs(p.h - 1) < .03f;   // 整面對得上
+        if (!whole && probeTries < 3) return;               // 下一次心跳再試
+        turnChecked = true;
+        probeTries = 0;
+        if (!whole || store.touchTurn >= 0) return;
+        int raw = display.getRotation(), got = (p.rotation - raw) & 3;
+        if (got == store.measuredTurn) return;
+        store.measuredTurn = got;
+        store.saveOverlay();
+        toast(got == 0 ? "觸控方向已恢復正常" : "這台設備的觸控方向和畫面差了 " + got * 90 + "°，已自動校正");
+        sendRotation();
     }
 
     @Override public IBinder onBind(Intent i) { return null; }
@@ -287,7 +317,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
     @Override public int onStartCommand(Intent i, int f, int id) {
         String a = i == null ? null : i.getAction();
         if (STOP.equals(a)) stopSelf();
-        else if (APPEARANCE.equals(a)) { hideCursor(); refreshBubble(); }
+        else if (APPEARANCE.equals(a)) { hideCursor(); refreshBubble(); turnChecked = false; probeTries = 0; sendRotation(); }
         else if (EDIT.equals(a)) { if (editor != null) closeEditor(true); else openEditor(); }
         return START_NOT_STICKY;
     }
@@ -740,7 +770,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
         // 只有按保存才更新螢幕方向，只是打開看看不會改壞鍵位
         p.screenW = editSize.x;
         p.screenH = editSize.y;
-        p.rotation = display.getRotation();
+        p.rotation = store.turn(display.getRotation());
         last = snapshot(p);                              // 螢幕方向不算一步可復原的修改
         store.save();
         if (!usb.connected()) { toast("鍵位已存在手機，但 S3-B 未連接，還沒寫入"); return; }

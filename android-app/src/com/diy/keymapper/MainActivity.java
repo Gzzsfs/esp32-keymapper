@@ -1259,6 +1259,12 @@ public class MainActivity extends Activity implements UsbLink.Listener {
             recreate();
         });
 
+        g = ui.group(l, "觸控方向");
+        ui.segments(g, "轉向修正", new String[]{"自動", "不轉", "90°", "180°", "270°"}, store.touchTurn + 1, k -> { store.touchTurn = k - 1; overlayChanged(); });
+        ui.footer(l, "平板常見：滑鼠往上視角卻往右、按鍵點到別處。選「自動」時，開懸浮球後板子會在畫面中間點三下量出方向"
+                + (store.measuredTurn == 0 ? "" : "，目前量到要轉 " + store.measuredTurn * 90 + "°")
+                + "。量不對就手動逐個試，直到滑鼠往上、視角也往上，再進編輯按一次保存。");
+
         g = ui.group(l, "外接顯示器");
         ui.link(g, R.drawable.ic_phone, BLUE, "校準紀錄", null, this::showScreen);
         ui.footer(l, "用 HDMI 投屏時，懸浮球要開著，APP 會自動校準觸控位置。投屏請用鏡像，不要用桌面模式。位置不對的話，把校準紀錄複製給我們。");
