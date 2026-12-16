@@ -567,6 +567,32 @@ int main(void)
         assert(AT(M.touch[2], .3f, .3f));
         step(30); assert(!(M.bag_open >> bi & 1)); step(30); assert(!downs());
         P.nodes[bi].flags = 0;
+        // 關背包時鼠標一直在動：等背包畫面收掉，視角手指才按下（否則落在背包上，遊戲不當視角，卡住）；
+        // 之後全部放開一次再按，位移不丟。三種換手方式、有沒有懸浮窗、切換和按住都一樣
+        for (int mode = LOOK_SINGLE; mode <= LOOK_STEADY; mode++) for (int k = 0; k < 4; k++) {
+            P.look_mode = mode; P.nodes[bi].flags = k & 1 ? NF_BAG_HOLD : 0;
+            reset(); M.cursor_enabled = k & 2;
+            #define LOOKING (M.touch[1].down || (mode == LOOK_RELAY && M.touch[2].down))
+            for (int i = 0; i < 100; i++) { S.x += 3; step(1); }
+            assert(LOOKING);
+            S.keys[0] = 0x2B; for (int i = 0; i < 60; i++) { S.x += 3; step(1); }
+            if (!(k & 1)) { S.keys[0] = 0; step(60); S.keys[0] = 0x2B; } else S.keys[0] = 0;
+            S.x += 3; step(1);                                              // 這一步點「關」
+            int first = 0, up = 0, longest = 0;
+            for (int i = 1; i <= 1000; i++) {
+                S.x += 3; if (i == 40) S.keys[0] = 0;
+                step(1);
+                if (LOOKING) { if (!first) first = i; up = 0; }
+                else if (first && i > 500 && ++up > longest) longest = up;
+            }
+            assert(first >= 170 && first <= 185);
+            assert(longest >= 17 && longest <= 24);                         // 重按：放開略多於一幀
+            for (int i = 0; i < 400; i++) { S.x += 3; step(1); assert(mode != LOOK_RELAY || LOOKING); }   // 只重按一次
+            S.keys[0] = 0x2B; step(1); S.keys[0] = 0; step(30);              // 再打開：照樣立刻叫出游標
+            if (k & 2) assert(k & 1 ? !M.cursor_active : M.cursor_active);
+            #undef LOOKING
+        }
+        P.look_mode = keep.look_mode; P.nodes[bi].flags = 0;
         M.cursor_enabled = false;
         #undef AT
         P = keep;
