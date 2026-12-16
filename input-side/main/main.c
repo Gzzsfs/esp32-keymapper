@@ -297,6 +297,38 @@ static RTC_NOINIT_ATTR uint32_t restarts;                   // 為了救 USB 連
 
 static void client_cb(const usb_host_client_event_msg_t *msg, void *arg) {}
 
+// 以下兩個用連結器的 --wrap 接在 ESP-IDF 的 USB 主機裡（見 CMakeLists.txt），都在 usb_lib 任務執行。
+// 兩個簽名要和 ESP-IDF 5.5.1 的 usbh.h、ext_hub.h 一致，換 ESP-IDF 版本時要核對。
+static volatile uint8_t hub_fails;                         // Hub 上識別失敗的次數，重新連接時歸零
+static bool skipping;                                      // 這次關口是我們自己略過的，不是失敗
+
+esp_err_t usbh_dev_get_info(usb_device_handle_t dev, usb_device_info_t *info);
+esp_err_t __real_usbh_dev_set_config_desc(usb_device_handle_t dev, const usb_config_desc_t *cfg);
+esp_err_t __wrap_usbh_dev_set_config_desc(usb_device_handle_t dev, const usb_config_desc_t *cfg)
+{
+    // 擴展塢自帶的讀卡器、網卡等各佔一個 USB 通道（S3 只有 8 個），鍵鼠會因此接不上。
+    // 在這裡回錯誤，驅動就照識別失敗處理：關掉那個口、還回通道。官方的過濾回呼不會還，所以不用它。
+    // 直接插在 USB 口上的不略過，才說得出「不是鍵盤或鼠標」
+    usb_device_info_t info;
+    if (!usb_config_useful((const uint8_t *)cfg, cfg->wTotalLength) && usbh_dev_get_info(dev, &info) == ESP_OK && info.parent.dev_hdl) {
+        ESP_LOGI(TAG, "Hub 上有不是鍵鼠的設備，略過，把 USB 通道留給鍵鼠");
+        skipping = true;
+        return ESP_ERR_NOT_SUPPORTED;
+    }
+    return __real_usbh_dev_set_config_desc(dev, cfg);
+}
+
+esp_err_t __real_ext_hub_port_disable(void *hub, uint8_t port);
+esp_err_t __wrap_ext_hub_port_disable(void *hub, uint8_t port)
+{
+    if (!skipping) {
+        ESP_LOGW(TAG, "Hub 第 %u 口的設備識別失敗", port);
+        if (hub_fails < 255) hub_fails++;
+    }
+    skipping = false;
+    return __real_ext_hub_port_disable(hub, port);
+}
+
 static void look(usb_seen_t *s)
 {
     static uint32_t last_reports, active;
@@ -322,6 +354,8 @@ static void look(usb_seen_t *s)
     uint8_t addr[16];
     int n = 0;
     if (usb_host_lib_info(&info) != ESP_OK || usb_host_device_addr_list_fill(sizeof addr, addr, &n) != ESP_OK) return;
+    if (!s->conn) hub_fails = 0;
+    s->fails = hub_fails;
     s->devices = info.num_devices;
     s->ready = n;
     s->channels += info.num_devices;
@@ -345,6 +379,7 @@ static int device_count(void)
 static void reconnect(void)
 {
     memset(later, 0, sizeof later);
+    hub_fails = 0;
     if (device_count()) {
         ESP_LOGW(TAG, "沒認到鍵鼠，重新連接 USB 口");
         usb_host_lib_set_root_port_power(false);
@@ -362,6 +397,9 @@ static void reconnect(void)
     esp_restart();
 }
 
+// 上次是電壓不足重啟的：開機後這麼久都說「耗電太大」。鍵鼠帶不動時板子會反覆重啟、鍵鼠燈一直閃，用戶看不到原因
+#define BROWNOUT_SHOW_MS 20000
+
 static void watch_usb(void)
 {
     static const char *const WHY[] = {"", "USB 口沒有設備（沒插、沒有電或轉接頭不通）", "正在識別", "設備識別失敗，自動重試中", "只認到 Hub，上面沒有鍵鼠",
@@ -375,8 +413,9 @@ static void watch_usb(void)
     look(&s);
     uint8_t d;
     bool again = usb_watch(&w, &s, last, &d);
+    if (d != KMLINK_D_OK && last < BROWNOUT_SHOW_MS && esp_reset_reason() == ESP_RST_BROWNOUT) d = KMLINK_D_OVERCURRENT;
     if (d != usb_diag) {
-        ESP_LOGI(TAG, "USB 狀態：%s（設備 %u、完成 %u、Hub %u、通道 %u/8）", WHY[d], s.devices, s.ready, s.hubs, s.channels);
+        ESP_LOGI(TAG, "USB 狀態：%s（設備 %u、完成 %u、失敗 %u、Hub %u、通道 %u/8）", WHY[d], s.devices, s.ready, s.fails, s.hubs, s.channels);
         usb_diag = d;
     }
     if (s.kbd || s.mouse) restarts = RESTART_MARK;
@@ -503,6 +542,7 @@ void app_main(void)
     };
     ESP_ERROR_CHECK(hid_host_install(&hid));
     ESP_LOGI(TAG, "等待鍵鼠接入");
+    if (esp_reset_reason() == ESP_RST_BROWNOUT) ESP_LOGW(TAG, "剛才電壓不足重啟了：換 5V 2A 的充電頭，或用帶電源的 Hub");
 
     const usb_host_client_config_t cc = {.max_num_event_msg = 10, .async = {.client_event_callback = client_cb}};
     ESP_ERROR_CHECK(usb_host_client_register(&cc, &client));

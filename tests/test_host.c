@@ -251,10 +251,31 @@ static void test_watch(void)
     assert(run(&w, s, &t, 600000, &d) < 0 && d == KMLINK_D_OK);
     // 鍵盤能用、鼠標識別失敗：閒著才重試，最多兩次；正在用就不打斷
     s.devices = 3; s.hubs = 1; s.ready = 2;
-    s.idle = false; assert(run(&w, s, &t, 600000, &d) < 0 && d == KMLINK_D_FAILED);
+    s.idle = false; n = 0; t0 = t;                         // 第一次不等閒著，之後正在用就不打斷
+    while (t - t0 < 600000) if (run(&w, s, &t, 1000, &d) > 0) n++;
+    assert(n == 1 && d == KMLINK_D_FAILED);
     s.idle = true; n = 0; t0 = t;
     while (t - t0 < 600000) if (run(&w, s, &t, 1000, &d) > 0) n++;
-    assert(n == 2);
+    assert(n == 1);
+    // Hub 上的鼠標識別失敗：驅動已經刪掉設備（設備數 = 完成數），靠 fails 才知道。以前會說正常、不重試
+    w = (usb_watch_t){0};
+    s = (usb_seen_t){.conn = true, .kbd = true, .idle = true, .devices = 2, .ready = 2, .hubs = 1, .channels = 4, .fails = 1};
+    assert(run(&w, s, &t, 9000, &d) > 0 && d == KMLINK_D_FAILED);
+    s.fails = 0; assert(run(&w, s, &t, 600000, &d) < 0 && d == KMLINK_D_OK);
+    // 空的 Hub：試三次就停，不要讓燈一直閃；有識別失敗的就一直試
+    w = (usb_watch_t){0}; n = 0; t0 = t;
+    while (t - t0 < 600000) if (run(&w, hub, &t, 1000, &d) > 0) n++;
+    assert(n == 3 && d == KMLINK_D_HUB_ONLY);
+    s = hub; s.fails = 1; n = 0; t0 = t;
+    while (t - t0 < 600000) if (run(&w, s, &t, 1000, &d) > 0) n++;
+    assert(n > 10 && d == KMLINK_D_FAILED);
+    // 哪些設備要接：鍵鼠、Hub 要，讀卡器（大容量儲存）、網卡不要；壞掉的描述符不能讀過頭
+    static const uint8_t kb[] = {9, 2, 34, 0, 1, 1, 0, 0xA0, 50, 9, 4, 0, 0, 1, 3, 1, 1, 0, 9, 0x21, 0x11, 1, 0, 1, 0x22, 63, 0, 7, 5, 0x81, 3, 8, 0, 10},
+        hubc[] = {9, 2, 25, 0, 1, 1, 0, 0xE0, 50, 9, 4, 0, 0, 1, 9, 0, 0, 0, 7, 5, 0x81, 3, 1, 0, 12},
+        card[] = {9, 2, 32, 0, 1, 1, 0, 0x80, 250, 9, 4, 0, 0, 2, 8, 6, 80, 0, 7, 5, 0x81, 2, 64, 0, 0, 7, 5, 2, 2, 64, 0, 0};
+    assert(usb_config_useful(kb, sizeof kb) && usb_config_useful(hubc, sizeof hubc) && !usb_config_useful(card, sizeof card));
+    assert(!usb_config_useful(kb, 12) && !usb_config_useful(kb, 0) && !usb_config_useful((const uint8_t[]){0, 4, 3}, 3));
+    s = (usb_seen_t){.conn = true, .kbd = true, .idle = true, .devices = 3, .ready = 2, .hubs = 1};
     s.channels = 8; assert(run(&w, s, &t, 60000, &d) < 0 && d == KMLINK_D_FULL);
     // 時間回繞
     w = (usb_watch_t){0}; t = UINT32_MAX - 1000; usb_watch(&w, &stuck, t, &d);
