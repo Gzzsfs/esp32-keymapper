@@ -28,6 +28,10 @@
 #define MIN_TAP_MS     25       // 點擊至少按住多久，避免低幀率遊戲漏掉
 #define TAP_GAP_MS     20       // 同一個按鍵抬起後至少隔多久再按下（略多於 60fps 一幀），遊戲才看得到抬起
 #define REPEAT_MIN_MS  (MIN_TAP_MS + TAP_GAP_MS)
+// 點「關」之後背包畫面還在。視角手指這時按下會落在背包上，遊戲不把它當視角；鼠標一直動（尤其雙指接力）手指就一直不離開，
+// 視角卡住，要呼出再隱藏游標才恢復。所以從點「關」起先等 BAG_LOOK_MS 才按，之後再重按一次，遊戲收畫面較慢也會自己恢復
+#define BAG_LOOK_MS    (MIN_TAP_MS + 150)
+#define BAG_REPRESS_MS 600
 #define SWIPE_MS       120
 #define MENU_HOLD_MS   200      // 多功能鍵按住超過這個時間，鼠標改為拖動它的手指
 #define CURSOR_OFFSET_PX 2.f    // 游標點擊的隨機偏移半徑
@@ -59,6 +63,7 @@ void mapper_release(mapper_t *m)
     m->cursor_active = m->cursor_on = m->suppress_left = m->cursor_gap = m->left_prev = m->menu_active = false;
     m->sprint_latched = m->shift_prev = false;
     m->joy_ta = m->joy_tb = -1;
+    m->bag_look = 0;
     reset_look(m);
     m->joy_px = m->joy_py = 0;
 }
@@ -336,6 +341,12 @@ static void look_start(const mapper_t *m, float x0, float y0, float w, float h, 
     *y = y0 + h * (.5f - LOOK_BIAS * uy);
 }
 
+static void lift_look(mapper_t *m, const profile_t *p)
+{
+    m->touch[1].down = false;
+    if (p->look_mode == LOOK_RELAY) m->touch[2].down = false;
+}
+
 static void step_look(mapper_t *m, const profile_t *p, int32_t dx, int32_t dy, uint32_t now)
 {
     touch_t *t = &m->touch[m->look_slot];
@@ -354,8 +365,9 @@ static void step_look(mapper_t *m, const profile_t *p, int32_t dx, int32_t dy, u
     if (dx || dy) m->look_last_ms = now;
 
     if (m->look_lifting) {                                // 抬起期間的位移先累積，不丟
-        if (now - m->look_lift_ms < (steady ? STEADY_MS : LOOK_LIFT_MS)) return;
+        if (now - m->look_lift_ms < (steady || m->bag_look == 3 ? STEADY_MS : LOOK_LIFT_MS)) return;
         m->look_lifting = false;
+        m->bag_look = m->bag_look == 3 ? 0 : m->bag_look;
         m->look_rejoin = true;
     }
     // 舊指下一步會撞牆時提前交接，避免停在邊界等滿固定重疊時間。
@@ -490,6 +502,8 @@ static bool press_node(mapper_t *m, const profile_t *p, int i, uint32_t now)
         // 打開背包同時叫出遊戲游標（從設定的位置出現），關閉時一起收起；下一步 mapper_step 生效
         m->cursor_on = !closing;
         if (!closing) m->cursor_fresh = true;
+        m->bag_look = closing;
+        m->bag_close_ms = now;
     }
     float x2 = n->type == NODE_SWIPE ? frac(n->x2) : x;
     float y2 = n->type == NODE_SWIPE ? frac(n->y2) : y;
@@ -671,8 +685,8 @@ void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint
                 m->node[i].phase = PH_IDLE;
             }
         }
-        m->touch[1].down = false;
-        if (p->look_mode == LOOK_RELAY) m->touch[2].down = false;
+        if (cursor) m->bag_look = 0;
+        lift_look(m, p);
         reset_look(m);
         // 同一觸點 ID 重用前，讓手機有時間收到抬起。
         m->cursor_change_ms = now;
@@ -722,7 +736,21 @@ void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint
         }
     } else if (menu >= 0) {
         step_menu(m, p, menu, dx, dy);
+    } else if (m->bag_look == 1 && now - m->bag_close_ms < BAG_LOOK_MS) {
+        lift_look(m, p);                                  // 背包畫面還在：這段位移丟掉，免得之後突然轉一下
+        reset_look(m);
     } else if (!m->cursor_gap) {
+        if (m->bag_look == 1) m->bag_look = 2;
+        if (m->bag_look == 2 && now - m->bag_close_ms >= BAG_REPRESS_MS) {
+            m->bag_look = 0;
+            if (m->touch[m->look_slot].down) {            // 鼠標停過就已經放開過，不用重按。重按期間的位移照樣累積補上
+                lift_look(m, p);
+                m->relay = false;
+                m->look_lifting = true;
+                m->look_lift_ms = now;
+                m->bag_look = 3;
+            }
+        }
         step_look(m, p, dx, dy, now);
     } else {
         m->carry_x += dx * (p->sens_x / 256.0f);
