@@ -12,6 +12,9 @@ static uint32_t now;
 static void step(int n) { while (n--) mapper_step(&M, &P, &S, ++now); }
 static int downs(void) { int c = 0; for (int i = 0; i < MAPPER_SLOTS; i++) c += M.touch[i].down; return c; }
 static bool near(float a, float b) { return fabsf(a - b) < 0.003f; }
+// 按著的按鍵手指（剛放開的手指會輪流歇著，不一定是第 2 槽）；沒有就回傳空的
+static touch_t key_finger(void) { for (int i = 2; i < MAPPER_SLOTS; i++) if (M.touch[i].down) return M.touch[i]; return (touch_t){0}; }
+#define KEY key_finger()
 static void reset(void) { mapper_init(&M); memset(&S, 0, sizeof S); step(2); }
 #define F(v) ((uint16_t)((v) * 65535))
 // 輪盤觸點是否在指定方向的末端附近（起步偏移 3 px + 微動範圍直徑 10 px）
@@ -533,38 +536,38 @@ int main(void)
         profile_t keep = P; P = B; reset();
         #define AT(t, X, Y) (fabsf((t).x - (X)) < .006f && fabsf((t).y - (Y)) < .006f)
         for (int round = 0; round < 3; round++) {
-            S.keys[0] = 0x2B; step(1); assert(downs() == 1 && AT(M.touch[2], .3f, .3f));   // 打開
+            S.keys[0] = 0x2B; step(1); assert(downs() == 1 && AT(KEY, .3f, .3f));   // 打開
             step(200); assert(!downs());                                                     // 按住也只點一下
             S.keys[0] = 0; step(5);
-            S.keys[0] = 0x2B; step(1); assert(downs() == 1 && AT(M.touch[2], .7f, .2f));   // 關閉
+            S.keys[0] = 0x2B; step(1); assert(downs() == 1 && AT(KEY, .7f, .2f));   // 關閉
             step(30); assert(!downs());
             S.keys[0] = 0; step(5);
         }
         S.keys[0] = 0x2B; step(1); S.keys[0] = 0; step(30);                                 // 打開後鍵鼠斷線
         assert(M.bag_open >> bi & 1);
-        mapper_release(&M); S.keys[0] = 0x2B; step(1); assert(AT(M.touch[2], .7f, .2f));   // 斷線後仍記得要關閉
+        mapper_release(&M); S.keys[0] = 0x2B; step(1); assert(AT(KEY, .7f, .2f));   // 斷線後仍記得要關閉
         S.keys[0] = 0; step(30);
         // 打開背包同時叫出游標（從設定的位置出現），關閉時一起收起
         reset(); M.cursor_enabled = true;
-        S.keys[0] = 0x2B; step(1); assert(AT(M.touch[2], .3f, .3f)); step(5); assert(M.cursor_active && near(M.cursor_x, .5f) && near(M.cursor_y, .5f));
+        S.keys[0] = 0x2B; step(1); assert(AT(KEY, .3f, .3f)); step(5); assert(M.cursor_active && near(M.cursor_x, .5f) && near(M.cursor_y, .5f));
         S.keys[0] = 0; step(30);
         S.x += 240; step(1); assert(near(M.cursor_x, .6f));
-        S.keys[0] = 0x2B; step(1); assert(AT(M.touch[2], .7f, .2f)); step(5); assert(!M.cursor_active && !M.cursor_on);
+        S.keys[0] = 0x2B; step(1); assert(AT(KEY, .7f, .2f)); step(5); assert(!M.cursor_active && !M.cursor_on);
         S.keys[0] = 0; step(30);
         S.keys[1] = 0x35; step(1); S.keys[1] = 0; step(5); assert(M.cursor_active);   // 單獨呼出游標不影響背包
-        S.keys[0] = 0x2B; step(1); assert(AT(M.touch[2], .3f, .3f)); step(5); assert(M.cursor_active);
+        S.keys[0] = 0x2B; step(1); assert(AT(KEY, .3f, .3f)); step(5); assert(M.cursor_active);
         S.keys[0] = 0; step(30);
         S.keys[0] = 0x2B; step(1); step(5); assert(!M.cursor_active); S.keys[0] = 0; step(30);
         // 按住模式：按住打開背包並叫出游標，放開就關閉、游標收起
         P.nodes[bi].flags = NF_BAG_HOLD; reset(); M.cursor_enabled = true;
         for (int round = 0; round < 3; round++) {
-            S.keys[0] = 0x2B; step(1); assert(downs() == 1 && AT(M.touch[2], .3f, .3f)); step(5); assert(M.cursor_active);
-            step(300); assert(M.cursor_active && (M.bag_open >> bi & 1) && !M.touch[2].down);   // 按住期間不再點
-            S.keys[0] = 0; step(1); assert(AT(M.touch[2], .7f, .2f) && M.touch[2].down); step(5); assert(!M.cursor_active);
+            S.keys[0] = 0x2B; step(1); assert(downs() == 1 && AT(KEY, .3f, .3f)); step(5); assert(M.cursor_active);
+            step(300); assert(M.cursor_active && (M.bag_open >> bi & 1) && !KEY.down);   // 按住期間不再點
+            S.keys[0] = 0; step(1); assert(AT(KEY, .7f, .2f) && KEY.down); step(5); assert(!M.cursor_active);
             step(30); assert(!downs() && !(M.bag_open >> bi & 1));
         }
         S.keys[0] = 0x2B; step(3); S.keys[0] = 0; step(1);                   // 很快放開：等「開」點完才點「關」
-        assert(AT(M.touch[2], .3f, .3f));
+        assert(AT(KEY, .3f, .3f));
         step(30); assert(!(M.bag_open >> bi & 1)); step(30); assert(!downs());
         P.nodes[bi].flags = 0;
         // 關背包時鼠標一直在動：等背包畫面收掉，視角手指才按下（否則落在背包上，遊戲不當視角，卡住）；
@@ -598,16 +601,26 @@ int main(void)
         P = keep;
     }
 
-    // iOS 系統指標：游標期間不出觸點，位移和左鍵交給呼叫端當滑鼠送
+    // iOS 系統指標（方案 B 絕對座標游標）：游標期間不出觸點，同步更新 cursor_x/y（支援自訂起點、cursor_seq 與游標靈敏度）
     reset(); M.cursor_system = true; M.cursor_enabled = true;
-    S.keys[1] = 0x35; step(1); S.keys[1] = 0; step(6); assert(M.cursor_active);
+    P.cursor_x = F(.75); P.cursor_y = F(.35);
+    uint32_t seq0 = M.cursor_seq;
+    S.keys[1] = 0x35; step(1); S.keys[1] = 0; step(6);
+    assert(M.cursor_active && M.cursor_seq == seq0 + 1 && near(M.cursor_x, .75f) && near(M.cursor_y, .35f));
     S.x += 7; S.y -= 3; step(1); assert(M.mouse_dx == 7 && M.mouse_dy == -3 && !downs());
     step(1); assert(M.mouse_dx == 0 && M.mouse_dy == 0);
+    P.cursor_sens = 512; S.x += 120; S.y += 54; step(1);              // iOS 同樣支援 2 倍游標靈敏度（2400x1080 下各走 +10%）
+    assert(near(M.cursor_x, .75f + 7.f / 2400 + .1f) && near(M.cursor_y, .35f - 3.f / 1080 + .1f));
+    P.cursor_sens = 0;
     S.buttons = 1; step(1); assert(M.mouse_buttons == 1 && !downs());
     S.buttons = 0; step(1); assert(M.mouse_buttons == 0);
     S.keys[1] = 0x35; step(1); S.keys[1] = 0; S.buttons = 1; step(6);       // 收起游標：左鍵回到鍵位，不再送滑鼠
     assert(!M.cursor_active && M.mouse_buttons == 0);
-    S.buttons = 0; step(2); reset(); M.cursor_system = false;
+    S.buttons = 0; step(2);
+    S.keys[1] = 0x35; step(1); S.keys[1] = 0; step(6);                      // 再次呼出：回到自訂十字起點且 cursor_seq 遞增
+    assert(M.cursor_active && M.cursor_seq == seq0 + 2 && near(M.cursor_x, .75f) && near(M.cursor_y, .35f));
+    P.cursor_x = P.cursor_y = F(.5);
+    reset(); M.cursor_system = false;
 
     // 多功能鍵：短按 = 點擊；長按後鼠標拖動同一根手指（不超過半徑），視角暫停，放開時抬起
     P.nodes[5] = (profile_node_t){NODE_MENU, 0x15, F(.6), F(.5), F(.1), 512, 0, 0, 0, 0};   // 半徑 = 10% 螢幕高 = 108 px，靈敏度 2
@@ -618,6 +631,7 @@ int main(void)
     assert(hypotf((c0.x - .6f) * 2400, (c0.y - .5f) * 1080) <= 5.01f);
     step(40); S.keys[0] = 0; step(1); assert(downs() == 0);              // 短按：點一下
     S.keys[0] = 0x15; S.x += 30; step(1); step(100);
+    for (int i = 2; i < MAPPER_SLOTS; i++) if (M.touch[i].down) ms_slot = i;
     assert(M.touch[1].down && !M.menu_active);                           // 按住前 200 ms 鼠標仍是視角
     step(120); assert(M.menu_active && !M.touch[1].down);
     c0 = M.touch[ms_slot];
@@ -732,6 +746,60 @@ int main(void)
         assert(n == (P.look_mode == LOOK_RELAY ? 5 : 6));
         memset(S.keys, 0, sizeof S.keys); step(2);
         P = keep;
+    }
+
+    // 快速換鍵：放開 A 和按下 B 落在同一次鍵盤回報裡。B 要用另一根手指，否則手機看不到抬起，以為是同一根手指滑過去，B 沒反應
+    {
+        profile_t keep = P;
+        for (int mode = LOOK_SINGLE; mode <= LOOK_STEADY; mode++) for (int limit = 6; limit <= MAPPER_SLOTS; limit += 2) {
+            P.look_mode = mode; P.node_count = 12;
+            for (int k = 0; k < 12; k++) P.nodes[k] = (profile_node_t){NODE_HOLD, 0x1E + k, F(.05f + k * .05f), F(.3f), 0, 0, 0, 0, 0, 0};
+            const int first = 2 + (mode == LOOK_RELAY);
+            reset(); M.slot_limit = limit;
+            S.keys[0] = 0x1E; step(30);
+            bool was[MAPPER_SLOTS]; for (int i = 0; i < MAPPER_SLOTS; i++) was[i] = M.touch[i].down;
+            S.keys[0] = 0x1F; step(1);
+            int n = 0;
+            for (int i = first; i < MAPPER_SLOTS; i++) { assert(!(was[i] && M.touch[i].down)); n += M.touch[i].down; }
+            assert(n == 1);                                       // 有空的手指就不延遲
+            S.keys[0] = 0; step(60); assert(!downs());
+
+            // 隨機連打：同一根手指放開到再按下至少 4 ms；還按著的鍵最後都按得到
+            uint32_t up[MAPPER_SLOTS] = {0}; bool prev[MAPPER_SLOTS] = {0};
+            for (int i = 0; i < MAPPER_SLOTS; i++) up[i] = now - 100;
+            for (int r = 0; r < 20000; r++) {
+                int cnt = rand() % (limit - first + 1), base = rand() % 6;
+                for (int k = 0; k < 6; k++) S.keys[k] = k < cnt ? 0x1E + base + k : 0;
+                for (int t = rand() % 40 + 30; t; t--) {
+                    step(1);
+                    for (int i = first; i < MAPPER_SLOTS; i++) {
+                        if (M.touch[i].down && !prev[i]) assert(now - up[i] >= 4);
+                        if (!M.touch[i].down && prev[i]) up[i] = now;
+                        prev[i] = M.touch[i].down;
+                    }
+                }
+                assert(downs() == cnt);
+            }
+            memset(S.keys, 0, sizeof S.keys); step(60);
+        }
+        P = keep;
+    }
+
+    // 錄過手勢時，奔跑中放開方向鍵 1 ms 又按回來：輪盤觸點不能變成無效數字（以前會跳到角落）
+    {
+        profile_t keep = P; hand_t h = {.n = 2, .n_push = 1, .n_turn = 1, .drift_r = .02f, .drift_ms = 200, .push_scale = 1, .turn_scale = 1};
+        for (int i = 0; i < 2; i++) {
+            h.s[i].type = i; h.s[i].ms = 100; h.s[i].dist = 1;
+            for (int k = 0; k < HAND_POINTS; k++) h.s[i].along[k] = (k + 1) / (float)HAND_POINTS;
+        }
+        P.sprint_percent = 180;
+        for (int t = 1; t < 400; t++) {                           // 奔跑推到底的任何一刻放開 1 ms 又按回來
+            reset(); M.hand = &h; S.mods = 2; S.keys[0] = 0x1A; step(t);
+            S.keys[0] = 0; step(1); S.keys[0] = 0x1A;
+            for (int i = 0; i < 600; i++) { step(1); assert(isfinite(M.joy_px) && isfinite(M.joy_py)); }
+            assert(M.touch[0].down && hypotf(M.joy_px, M.joy_py) > 1.5f);       // 仍推在奔跑鈕上
+        }
+        P = keep; reset();
     }
 
     // S3-A 重啟：不能產生跳動

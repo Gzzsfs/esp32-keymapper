@@ -201,16 +201,16 @@ static esp_err_t get_poll(httpd_req_t *r)
 
 static esp_err_t get_info(httpd_req_t *r)
 {
-    char out[640];
+    char out[704];
     unsigned opts = app_usb_options();
     uint32_t d[6];
     uint16_t gx, gy;
     app_diag(d);
     app_get_dummy(&gx, &gy);
-    snprintf(out, sizeof out, "{\"ssid\":\"%s\",\"pair\":%d,\"pairs\":%u,\"ids\":\"%04X:%04X\",\"maker\":%d,\"iface\":%d,\"revision\":%d,\"manufacturer\":\"%s\",\"interface\":\"%s\",\"bcd\":\"0x%04X\",\"rename\":%d,\"product\":\"%s\",\"fresh\":%d,\"sn\":\"%s\",\"ios\":%d,\"dummy\":[%.4f,%.4f],\"format\":%d,\"drops\":%lu,\"aboots\":%lu,\"appgaps\":%lu,\"longest\":%lu,\"crc\":%lu,\"aerr\":%lu,\"up\":%lu}",
+    snprintf(out, sizeof out, "{\"ssid\":\"%s\",\"pair\":%d,\"pairs\":%u,\"ids\":\"%04X:%04X\",\"maker\":%d,\"iface\":%d,\"revision\":%d,\"manufacturer\":\"%s\",\"interface\":\"%s\",\"bcd\":\"0x%04X\",\"rename\":%d,\"product\":\"%s\",\"fresh\":%d,\"sn\":\"%s\",\"ios\":%d,\"dummy\":[%.4f,%.4f],\"retap\":%u,\"format\":%d,\"drops\":%lu,\"aboots\":%lu,\"appgaps\":%lu,\"longest\":%lu,\"crc\":%lu,\"aerr\":%lu,\"up\":%lu}",
              ssid, !!(opts & ID_BIT(ID_PAIR)), (unsigned)USB_PAIR_COUNT, (unsigned)usb_vid(), (unsigned)usb_pid(), !!(opts & ID_BIT(ID_MAKER)), !!(opts & ID_BIT(ID_INTERFACE)), !!(opts & ID_BIT(ID_REVISION)),
              usb_maker(), usb_interface_name(), (unsigned)usb_device_revision(),
-             !!(opts & ID_BIT(ID_PRODUCT)), usb_product(), !!(opts & ID_BIT(ID_SERIAL)), usb_fresh_serial() ? usb_fresh_serial() : "", usb_ios(), gx / 65535.f, gy / 65535.f, PROFILE_VERSION, (unsigned long)d[0], (unsigned long)d[1], (unsigned long)d[2], (unsigned long)d[3], (unsigned long)d[4], (unsigned long)d[5],
+             !!(opts & ID_BIT(ID_PRODUCT)), usb_product(), !!(opts & ID_BIT(ID_SERIAL)), usb_fresh_serial() ? usb_fresh_serial() : "", usb_ios(), gx / 65535.f, gy / 65535.f, (unsigned)app_get_retap(), PROFILE_VERSION, (unsigned long)d[0], (unsigned long)d[1], (unsigned long)d[2], (unsigned long)d[3], (unsigned long)d[4], (unsigned long)d[5],
              (unsigned long)(now_ms() / 1000));
     return send_json(r, out);
 }
@@ -288,6 +288,18 @@ static esp_err_t post_dummy(httpd_req_t *r)
     bool ok = n > 0;
     if (ok) { buf[n] = 0; ok = sscanf(buf, "%f,%f", &x, &y) == 2 && x >= 0 && x <= 1 && y >= 0 && y <= 1; }
     if (ok) ok = app_set_dummy((uint16_t)(x * 65535 + .5f), (uint16_t)(y * 65535 + .5f));
+    return send_json(r, ok ? "{\"ok\":1}" : "{\"ok\":0}");
+}
+
+// iOS 三指防卡視角抬手檔位（毫秒）：0（關閉）、12、18（預設）、28、45
+static esp_err_t post_retap(httpd_req_t *r)
+{
+    char buf[16];
+    int n = read_body(r, (uint8_t *)buf, sizeof buf - 1);
+    int ms = -1;
+    bool ok = n > 0;
+    if (ok) { buf[n] = 0; ok = sscanf(buf, "%d", &ms) == 1 && ms >= 0 && ms <= 255; }
+    if (ok) ok = app_set_retap((uint8_t)ms);
     return send_json(r, ok ? "{\"ok\":1}" : "{\"ok\":0}");
 }
 
@@ -391,7 +403,7 @@ static bool net_init(void)
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.core_id = 0;
     cfg.stack_size = 6144;
-    cfg.max_uri_handlers = 20;              // 目前用 19 個
+    cfg.max_uri_handlers = 22;              // 目前用 20 個
     cfg.max_open_sockets = 5;
     cfg.lru_purge_enable = true;
     httpd_handle_t srv;
@@ -410,6 +422,7 @@ static bool net_init(void)
         {.uri = "/api/wifi/off", .method = HTTP_POST, .handler = post_off},
         {.uri = "/api/output", .method = HTTP_POST, .handler = post_output},
         {.uri = "/api/dummy", .method = HTTP_POST, .handler = post_dummy},
+        {.uri = "/api/retap", .method = HTTP_POST, .handler = post_retap},
         {.uri = "/api/pair", .method = HTTP_POST, .handler = post_fresh, .user_ctx = (void *)ID_PAIR},
         {.uri = "/api/rename", .method = HTTP_POST, .handler = post_fresh, .user_ctx = (void *)ID_PRODUCT},
         {.uri = "/api/fresh", .method = HTTP_POST, .handler = post_fresh, .user_ctx = (void *)ID_SERIAL},

@@ -20,7 +20,7 @@ typedef struct {
     bool cursor_fresh;             // 下次出現時回到設定的位置（只有按切換鍵叫出來時）
     bool cursor_active, suppress_left, cursor_gap, left_prev, menu_active;
     float cursor_x, cursor_y, cursor_dx, cursor_dy;
-    uint32_t cursor_change_ms, cursor_press_ms;
+    uint32_t cursor_change_ms, cursor_press_ms, cursor_seq;
 
     // 以下為內部狀態
     bool has_base, toggle_prev;
@@ -33,6 +33,9 @@ typedef struct {
     uint8_t session;
     uint16_t base_x, base_y, base_wheel;
     uint32_t offset_seed;
+    // 按鍵手指剛放開的時間：歇一下才重用，手機才看得到抬起（見 mapper.c 的 alloc_slot）。每位一槽
+    uint8_t slot_down, slot_rest;
+    uint32_t slot_lift_ms[MAPPER_SLOTS];
     uint8_t slot_limit;            // 按鍵最多用到第幾槽（不含），預設 MAPPER_SLOTS；iOS 觸控板 7 指、留一格墊底，設成 6
     // 雙指接力的交接時間（毫秒）：新指按下後至少等 relay_min 才放開舊指，平常重疊 relay_short..relay_long（隨機）。
     // 預設照 Android 調；iOS 的觸控經縮放轉換，新指的按下晚一點才到遊戲，要重疊久一點

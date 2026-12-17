@@ -46,9 +46,9 @@ bool mouse_parse_descriptor(const uint8_t *d, size_t len, mouse_layout_t *out)
         case 0x18: umin = n == 4 ? v : (g.page << 16 | v); has_range = true; break;
         case 0x28: umax = n == 4 ? v : (g.page << 16 | v); has_range = true; break;
 
-        case 0xA0:                                    // Collection
+        case 0xA0:                                    // Collection（Mouse = 0x00010002，部分接收器／軌跡球用 Pointer = 0x00010001）
             depth++;
-            if (v == 1 && nu > 0 && usages[0] == 0x00010002 && !mouse_depth) mouse_depth = depth;
+            if (v == 1 && nu > 0 && (usages[0] == 0x00010002 || usages[0] == 0x00010001) && !mouse_depth) mouse_depth = depth;
             nu = 0; has_range = false; umin = umax = 0;
             break;
         case 0xC0:                                    // End Collection
@@ -87,6 +87,12 @@ bool mouse_parse_descriptor(const uint8_t *d, size_t len, mouse_layout_t *out)
                         if (u == 0x00090001 && g.report_size == 1 && !cur.buttons.size) {
                             uint32_t c = g.report_count - k;
                             cur.buttons = (hid_field_t){(uint16_t)bit, (uint8_t)(c > 8 ? 8 : c)};
+                        } else if (cur.buttons.size && cur.buttons.size < 8 && g.report_size == 1 &&
+                                   u == 0x00090000u + cur.buttons.size + 1 &&
+                                   bit == (uint32_t)cur.buttons.bit + cur.buttons.size) {
+                            // 部分滑鼠把左中右鍵（1..3）與側鍵（4..5）拆成兩段連續 Input 宣告
+                            uint32_t tot = (uint32_t)cur.buttons.size + (g.report_count - k);
+                            cur.buttons.size = (uint8_t)(tot > 8 ? 8 : tot);
                         } else if (relative && u == 0x00010030 && !cur.x.size) cur.x = f;
                         else if (relative && u == 0x00010031 && !cur.y.size) cur.y = f;
                         else if (relative && u == 0x00010038 && !cur.wheel.size) cur.wheel = f;

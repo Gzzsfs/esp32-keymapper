@@ -44,6 +44,8 @@ void app_cursor_rate(uint8_t fps);
 void app_cursor_state(uint8_t out[5]);
 void app_get_dummy(uint16_t *x, uint16_t *y);                                     // iOS 墊底手指位置（遊戲畫面比例 0..65535）
 bool app_set_dummy(uint16_t x, uint16_t y);
+uint8_t app_get_retap(void);                                                       // iOS 三指防卡視角抬手檔位（0/12/18/28/45 ms，預設 18）
+bool app_set_retap(uint8_t ms);
 unsigned app_usb_options(void);
 bool app_set_usb_option(unsigned option, bool on);
 

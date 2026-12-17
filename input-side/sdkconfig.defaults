@@ -11,3 +11,8 @@ CONFIG_USB_HOST_HUB_MULTI_LEVEL=y
 CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE=1024
 # 主任務除了設定鍵鼠，還要看著 USB 口、自動重試
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
+# 擴展塢重置一個口之後，等多久才開始識別上面的鍵鼠。預設 30 ms 是從「下令重置」起算，扣掉重置本身就沒剩多少，
+# 慢一點的鍵鼠、接收器第一步就失敗，驅動還會把那個口關掉（官方 esp-usb #687：30 ms 七次全失敗，100 ms 六次全成功）
+CONFIG_USB_HOST_EXT_PORT_RESET_RECOVERY_DELAY_MS=100
+# 直接插在板子上的，同樣給久一點
+CONFIG_USB_HOST_RESET_RECOVERY_MS=100
