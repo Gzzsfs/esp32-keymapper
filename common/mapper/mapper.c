@@ -27,6 +27,8 @@
 #define CATCHUP_STEPS  12       // 分攤換手積壓，當前輸入仍即時送出
 #define MIN_TAP_MS     25       // 點擊至少按住多久，避免低幀率遊戲漏掉
 #define TAP_GAP_MS     20       // 同一個按鍵抬起後至少隔多久再按下（略多於 60fps 一幀），遊戲才看得到抬起
+#define SLOT_REST_MS   20       // 手指放開後先歇這麼久，期間的新按鍵用別根手指
+#define SLOT_REST_MIN_MS 4      // 沒有別根可用時至少歇這麼久（留時間讓手機收到抬起）
 #define REPEAT_MIN_MS  (MIN_TAP_MS + TAP_GAP_MS)
 // 點「關」之後背包畫面還在。視角手指這時按下會落在背包上，遊戲不把它當視角；鼠標一直動（尤其雙指接力）手指就一直不離開，
 // 視角卡住，要呼出再隱藏游標才恢復。所以從點「關」起先等 BAG_LOOK_MS 才按，之後再重按一次，遊戲收畫面較慢也會自己恢復
@@ -171,7 +173,7 @@ static bool hand_segment(mapper_t *m, float tx, float ty, bool sprint, uint32_t 
     if (!turn) m->joy_reach = clampf(ref, 1, 1.6f);
     float k = sprint ? 1 : m->joy_reach, gx = tx * k, gy = ty * k;
     float ex = gx - fx, ey = gy - fy, d = hypotf(ex, ey);
-    if (d < 1e-3f) return false;
+    if (d < 1e-3f) { joy_segment(m, gx, gy, 0, min_len, now); return true; }   // 已經在目標上（例如放開 1 ms 又按回來）
     float ms = (h->s[a].ms * (1 - w) + h->s[b].ms * w) * (turn ? h->turn_scale : h->push_scale);
     ms *= clampf(sqrtf(d / fmaxf(ref, .1f)), .5f, 2) * (1 + .08f * offset_sample(m));
     uint32_t len = (uint32_t)clampf(ms, 20, 1500);
@@ -202,7 +204,9 @@ static void hand_at(const mapper_t *m, float u, float *along, float *side)
 // 有手勢模型時改用錄到的漂移半徑和速度（按住時的真實手抖，比內建微動小、慢）。
 static void joy_wander_next(mapper_t *m, float tx, float ty, float radius, uint32_t now)
 {
-    float x, y, gx, gy, in = 1 - radius / hypotf(tx, ty);
+    float x, y, gx, gy, len = hypotf(tx, ty);
+    if (!(len > radius)) return;                          // 停在中心附近沒有方向可算，原地不動
+    float in = 1 - radius / len;
     do {                                                  // 太近的點不要，避免看起來又停住
         disc_sample(m, &x, &y);
         gx = tx * in + x * radius;
@@ -469,22 +473,40 @@ static void step_menu(mapper_t *m, const profile_t *p, int i, int32_t dx, int32_
     m->node[i].my = y;
 }
 
-static int alloc_slot(const mapper_t *m, const profile_t *p)
+// 記下哪些手指剛放開。放開的地方很多，統一在這裡比對
+static void scan_slots(mapper_t *m, uint32_t now)
 {
+    for (int s = FIRST_TAP_SLOT; s < MAPPER_SLOTS; s++) {
+        uint8_t bit = 1 << s;
+        if (m->touch[s].down) { m->slot_down |= bit; m->slot_rest &= ~bit; continue; }
+        if (m->slot_down & bit) { m->slot_down &= ~bit; m->slot_rest |= bit; m->slot_lift_ms[s] = now; }
+        else if (m->slot_rest & bit && now - m->slot_lift_ms[s] >= SLOT_REST_MS) m->slot_rest &= ~bit;
+    }
+}
+
+// 放開 A 和按下 B 常落在同一次鍵盤回報裡。B 若接著用 A 那根手指，手機收到的是同一根手指滑過去，看不到抬起和按下，
+// B 就沒反應。所以剛放開的手指先不用；全都剛放開時用歇最久的，還不到 SLOT_REST_MIN_MS 就回傳 -1，下一圈再試
+static int alloc_slot(mapper_t *m, const profile_t *p, uint32_t now)
+{
+    scan_slots(m, now);
+    int best = -1;
+    uint32_t rest = SLOT_REST_MIN_MS;
     const int limit = m->slot_limit && m->slot_limit < MAPPER_SLOTS ? m->slot_limit : MAPPER_SLOTS;
     for (int s = FIRST_TAP_SLOT + (p->look_mode == LOOK_RELAY); s < limit; s++) {
         bool used = m->touch[s].down;
         for (int i = 0; i < PROFILE_MAX_NODES && !used; i++) used = m->node[i].slot == s;
-        if (!used) return s;
+        if (used) continue;
+        if (!(m->slot_rest >> s & 1)) return s;
+        if (now - m->slot_lift_ms[s] >= rest) { best = s; rest = now - m->slot_lift_ms[s] + 1; }
     }
-    return -1;
+    return best;
 }
 
 // 按鍵的手指按下。每次按下都在 radius 內重新取一個落點。沒有空的手指時回傳 false。
 static bool press_node(mapper_t *m, const profile_t *p, int i, uint32_t now)
 {
     const profile_node_t *n = &p->nodes[i];
-    int s = alloc_slot(m, p);
+    int s = alloc_slot(m, p, now);
     if (s < 0) return false;
     m->node[i].slot = (int8_t)s;
     m->node[i].start_ms = now;
@@ -585,7 +607,8 @@ static void step_flagged(mapper_t *m, const profile_t *p, int i, bool held, uint
 
 static void step_nodes(mapper_t *m, const profile_t *p, const kmlink_state_t *in, int32_t wheel, uint32_t now)
 {
-    // 先處理抬起，讓槽位可以馬上被新按鍵使用
+    scan_slots(m, now);                                  // 先記下上一圈按著的手指，這一圈放開的才認得出來
+    // 先處理抬起，再處理按下
     for (int pass = 0; pass < 2; pass++) {
         for (int i = 0; i < p->node_count; i++) {
             const profile_node_t *n = &p->nodes[i];
@@ -673,6 +696,7 @@ void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint
             m->cursor_fresh = false;
             m->cursor_x = frac(p->cursor_x);
             m->cursor_y = frac(p->cursor_y);
+            m->cursor_seq++;
         }
         if (cursor) {
             // 解除已按住或鎖定的左鍵，其他鍵位與搖桿繼續運作。
@@ -717,6 +741,11 @@ void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint
         }
     }
     if (m->cursor_active && m->cursor_system) {
+        float cs = p->cursor_sens ? p->cursor_sens / 256.f : 1;    // iOS 絕對游標同步套用游標靈敏度與自訂起點
+        if (p->screen_w && p->screen_h) {
+            m->cursor_x = clampf(m->cursor_x + dx * cs / p->screen_w, 0, 1);
+            m->cursor_y = clampf(m->cursor_y + dy * cs / p->screen_h, 0, 1);
+        }
         m->mouse_dx = dx;
         m->mouse_dy = dy;
         m->mouse_buttons = !m->cursor_gap && left && !m->suppress_left ? 1 : 0;

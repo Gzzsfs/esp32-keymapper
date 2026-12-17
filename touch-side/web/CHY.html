@@ -293,6 +293,9 @@ button.row:active, label.row:active { background: var(--press); transition: none
     <section class="group">
       <div class="row col"><div class="top"><span class="tile" style="background:#30D158"><svg class="i" data-i="phone"></svg></span><span class="t">S3-B 接的是</span></div>
         <div id="os"></div></div>
+      <div class="row col" id="retapRow" hidden><div class="top"><span class="tile" style="background:#3291FF"><svg class="i" data-i="eye"></svg></span><span class="t">三指防卡視角<small>開縮放同時按兩鍵以上轉視角時的抬手重落檔位</small></span></div>
+        <div id="retap"></div>
+        <p class="note" id="retapNote"></p></div>
     </section>
     <p class="foot" id="osNote"></p>
   </section>
@@ -965,7 +968,7 @@ function cursorUI() {
   box.dataset.s = s;
   box.replaceChildren();
   cursorFields(box);
-  $('#curNote').textContent = iosMode ? 'iPhone 要先打開「設定 → 輔助使用 → 觸控 → AssistiveTouch」，不然按了也看不到游標。游標出現後，移動鼠標、按左鍵點擊。'
+  $('#curNote').textContent = iosMode ? 'iPhone 要先打開「設定 → 輔助使用 → 觸控 → AssistiveTouch」（iPad 接上即有圓點）。游標每次從畫面上的十字位置出現，移動鼠標、按左鍵點擊。'
     : 'Android 要裝 APP，並打開懸浮球，游標才會出現。有裝 APP 時，APP「設定」裡的按鍵和呼出方式會蓋過這裡。';
 }
 
@@ -1013,14 +1016,20 @@ function panel() {
     const ms = [0, 2, 4, 8];
     segments(box, '觸控回報率（次／秒）', ['1000', '500', '250', '125'], Math.max(0, ms.indexOf(p.touchMs)), k => { p.touchMs = ms[k]; commit(); panel(); });
     note(box, '轉視角會卡、換手方式都試過時，調低試試。按下和放開不受影響。');
+    if (iosMode) {
+      segments(box, '三指防卡視角', RETAP_LABELS, retapIdx(), k => saveRetap(RETAP_MS[k]));
+      note(box, RETAP_NOTE);
+    }
     removeButton(box, '移除視角區域', () => p.lookOn = false);
   } else if (sel === DUMMY) {
     note(box, 'iPhone 開了縮放後，畫面上剛好 3 根手指會被縮放當成三指手勢攔下來（卡住、之後重播）。S3-B 在剛好 3 根手指時，會在這裡多按一根手指，湊成 4 根。', true);
     note(box, '拖到遊戲裡沒有按鈕、也不會轉視角的地方，例如截圖上空白的邊角。放在視角範圍裡，轉視角會變黏。拖完自動存到 S3-B，不用按保存。');
+    segments(box, '三指防卡視角', RETAP_LABELS, retapIdx(), k => saveRetap(RETAP_MS[k]));
+    note(box, RETAP_NOTE);
     box.append(el('button', { className: 'btn wide', textContent: '放回正上方', on: { click: () => { dummy.x = .5; dummy.y = .01; saveDummy(); draw(); } } }));
   } else if (sel === CURSOR) {
     note(box, (p.cursorHold ? `按住「${P.keyName(p.toggleCode)}」顯示遊戲游標，放開就隱藏。` : `按「${P.keyName(p.toggleCode)}」顯示遊戲游標，再按一次隱藏。`)
-      + (iosMode ? '用的是 iPhone 系統的圓形指標，要先打開 AssistiveTouch。它從原本的位置出現，不看這個十字。'
+      + (iosMode ? '游標每次都從這個十字出現，拖動十字可以改位置（iPhone 要先打開 AssistiveTouch）。'
         : '游標每次都從這個十字出現，拖動十字可以改位置。網頁版看不到箭頭，要裝 APP 才會顯示。'), true);
     cursorFields(box);
     slider(box, '游標靈敏度', v => P.snapCursorSens(v).toFixed(2), p.cursorSens, .3, 3.5, true, v => p.cursorSens = P.snapCursorSens(v));
@@ -1202,7 +1211,7 @@ async function poll() {
   if (polling) { pollTimer = setTimeout(poll, 50); return; }
   polling = true;
   try {
-    const r = await (await fetch(`/api/poll?since=${since}&edit=${capture ? 1 : 0}`, { cache: 'no-store', signal: P4 && AbortSignal.timeout ? AbortSignal.timeout(2500) : undefined })).json();
+    const r = await (await fetch(`/api/poll?since=${since}&edit=${capture && !document.hidden ? 1 : 0}`, { cache: 'no-store', signal: P4 && AbortSignal.timeout ? AbortSignal.timeout(2500) : undefined })).json();
     if (flags < 0) dirty();
     since = r.s;
     if (r.r !== undefined && rev >= 0 && r.r !== rev && !saving) {      // 別人（APP）寫入了新的鍵位
@@ -1216,7 +1225,7 @@ async function poll() {
     if (test && edOpen) { live = { t: r.t, c: r.c }; paint(); }
   } catch (e) { status(-1); }
   polling = false;
-  pollTimer = setTimeout(poll, document.hidden ? 2000 : capture || test ? 100 : 400);
+  if (!document.hidden) pollTimer = setTimeout(poll, capture || test ? 100 : 400);
 }
 function node(name, ic, lit) { const n = el('div', { className: 'n' + (lit ? ' on' : '') }); n.innerHTML = `<b>${icon(ic)}</b>`; n.append(name); return n; }
 function seg(s) { return el('div', { className: 's' + (s === 1 ? ' ok' : s === 2 ? ' bad' : '') }, el('i')); }
@@ -1224,7 +1233,7 @@ function seg(s) { return el('div', { className: 's' + (s === 1 ? ' ok' : s === 2
 const WHY = P4 ? ['檢查 HUSB 上的擴展塢：充電器和鍵鼠有沒有插好。', 'HUSB 上沒有偵測到任何設備。鍵盤燈不亮就是沒有電，檢查擴展塢的充電器；燈亮就換一個轉接頭或線。',
   '正在識別鍵鼠，請等幾秒。', '插上了設備但識別失敗，正在自動重試。換一個轉接頭或線，或先只插一個有線鍵盤。', '只偵測到擴展塢，上面沒有認到鍵鼠。把鍵鼠插緊，三模鍵鼠撥到有線，帶供電口的擴展塢要插充電器。',
   '插上的設備不是鍵盤或鼠標。三模鍵鼠要撥到有線，或換一套鍵鼠試試。', '插的設備太多。拔掉多餘的，只接鍵盤和鼠標。', '鍵鼠耗電太大。拔掉多餘的設備，或用帶電源的 Hub。']
-: ['沒偵測到鍵盤和鼠標。鍵盤燈不亮就檢查供電和轉接頭；燈亮就先插好鍵鼠，再把 S3-A 斷電重插。', 'S3-A 的 USB 口沒有偵測到任何設備。鍵盤燈不亮就是沒有電，檢查擴展塢的充電器和 S3-A 的供電；燈亮就換一個轉接頭或線。',
+: ['S3-A 的固件太舊，很多鍵鼠認不到。用電腦打開燒錄網頁，更新 S3-A。', 'S3-A 的 USB 口沒有偵測到任何設備。鍵盤燈不亮就是沒有電，檢查擴展塢的充電器和 S3-A 的供電；燈亮就換一個轉接頭或線。',
   '正在識別鍵鼠，請等幾秒。', '插上了設備但識別失敗，正在自動重試。換一個轉接頭或線，或先只插一個有線鍵盤。', '只偵測到 Hub，上面沒有認到鍵鼠。把鍵鼠插緊，三模鍵鼠撥到有線，帶供電口的擴展塢要插充電器。',
   '插上的設備不是鍵盤或鼠標。三模鍵鼠要撥到有線，或換一套鍵鼠試試。', '插的設備太多，S3-A 接不下。換成簡單的 USB 2.0 Hub，只接鍵盤和鼠標。', '鍵鼠耗電太大，S3-A 已限流。拔掉多餘的設備，或用帶電源的 Hub。'];
 let why = 0;
@@ -1252,7 +1261,12 @@ function status(f, d = 0) {
   $('#chain').replaceChildren(node(kb && !ms ? '鍵盤' : ms && !kb ? '鼠標' : '鍵鼠', 'keyboard', s0 === 1), seg(s0), node('S3-A', 'chip', s1 === 1), seg(s1),
     node('S3-B', 'chip', on), seg(s2), node('網頁', 'globe', on));
 }
-document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    clearTimeout(pollTimer);
+    if (capture) fetch(`/api/poll?since=${since}&edit=0`, { cache: 'no-store' }).catch(() => {});
+  } else poll();
+});
 
 // ------------------------------------------------------------ 輪盤軌跡（計算在 hand.js；採樣流程和 APP 的 HandActivity 相同）
 let hand = null, handSeen = -1, handBusy = false, handWait = null;   // handWait：錄好但還沒寫進 S3-B 的（斷線時）
@@ -1602,7 +1616,30 @@ const IOS_NOTE = 'iPhone／iPad 要打開「設定 → 輔助使用 → 縮放�
   '最多同時 6 根手指，截圖上的橙色菱形「墊底」要拖到遊戲裡的空白處。iPhone 不會告訴 S3-B 手機怎麼放，上面的「手機橫放方向」要自己選對。iPhone 上沒有 APP，鍵位都在這個網頁調。' +
   '遊戲游標用系統的圓形指標：要打開「輔助使用 → 觸控 → AssistiveTouch」，按游標鍵後鼠標移動指標、左鍵點擊，再按一次回到遊戲。';
 const AND_NOTE = P4 ? '選這塊板接的手機，按「完成」回遊戲後生效。' : '切換後 S3-B 會重新開機，熱點會自動打開，等幾秒再回到這個網頁。';
-let osNow = 0;
+const RETAP_MS = [0, 12, 18, 28, 45];
+const RETAP_LABELS = ['關閉', '12ms', '18ms', '28ms', '45ms'];
+const RETAP_NOTE = '預設 18ms。開縮放玩吃雞時，同時按兩鍵再轉視角若仍會卡住就往右調大（28ms／45ms）；覺得按鍵瞬間視角有輕微頓感可試 12ms；不卡視角的遊戲或機型可選「關閉」。';
+let osNow = 0, retapMs = 18;
+const retapIdx = () => { const k = RETAP_MS.indexOf(retapMs); return k < 0 ? 2 : k; };
+const retapTabs = tabs(RETAP_LABELS, 2, k => saveRetap(RETAP_MS[k]));
+$('#retap').append(retapTabs);
+$('#retapNote').textContent = RETAP_NOTE;
+async function saveRetap(ms) {
+  const prev = retapMs;
+  retapMs = ms;
+  retapTabs.select(retapIdx());
+  if (sel === LOOK || sel === DUMMY) panel();
+  try {
+    const r = await (await fetch('/api/retap', { method: 'POST', body: String(ms) })).json();
+    if (!r.ok) throw Error();
+    toast(P4 ? '已存好，按「完成」回遊戲後生效' : '已存好，馬上生效');
+  } catch (e) {
+    retapMs = prev;
+    retapTabs.select(retapIdx());
+    if (sel === LOOK || sel === DUMMY) panel();
+    toast('沒有存好，請再試一次');
+  }
+}
 const osTabs = tabs(['Android', 'iPhone／iPad'], 0, async k => {
   const ios = k === 1;
   if (!P4 && !await ask(`改成「${ios ? 'iPhone／iPad' : 'Android'}」？`, 'S3-B 會重新開機，手機要重新接上。鍵位會保留。', '切換')) { osTabs.select(osNow); return; }
@@ -1616,7 +1653,7 @@ const osTabs = tabs(['Android', 'iPhone／iPad'], 0, async k => {
   } catch (e) { toast('切換失敗'); osTabs.select(osNow); }
 });
 $('#os').append(osTabs);
-function showOs(ios) { osNow = ios ? 1 : 0; osTabs.select(osNow); $('#osNote').textContent = ios ? IOS_NOTE : AND_NOTE; }
+function showOs(ios) { osNow = ios ? 1 : 0; osTabs.select(osNow); $('#retapRow').hidden = !ios; $('#osNote').textContent = ios ? IOS_NOTE : AND_NOTE; }
 showOs(false);
 
 // USB 序號：有的模組會記住上次接的裝置，同一塊板子第二次接上就斷觸，換序號後會當成新接的板子
@@ -1665,6 +1702,7 @@ fetch('/api/info').then(r => r.json()).then(i => {
   iosMode = !!i.ios;
   cursorUI();
   if (i.dummy) dummy = { x: i.dummy[0], y: i.dummy[1] };
+  if (i.retap !== undefined && RETAP_MS.includes(i.retap)) { retapMs = i.retap; retapTabs.select(retapIdx()); }
   draw(true);
   if (i.up === undefined) return;                       // 舊韌體沒有診斷
   const d = $('#diag');
