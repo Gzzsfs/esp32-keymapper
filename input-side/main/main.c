@@ -120,7 +120,7 @@ static void interface_cb(hid_host_device_handle_t h, const hid_host_interface_ev
     iface_t *f = arg;
     switch (event) {
     case HID_HOST_INTERFACE_EVENT_INPUT_REPORT: {
-        uint8_t data[64];
+        uint8_t data[128];
         size_t len = 0;
         if (hid_host_device_get_raw_input_report_data(h, data, sizeof data, &len) != ESP_OK) return;
         on_input(f, data, len);
@@ -160,18 +160,21 @@ static void set_protocol(hid_host_device_handle_t h, bool boot)
         ESP_LOGW(TAG, "不接受 Boot 協議，改照描述符讀");
 }
 
-static void setup_keyboard(hid_host_device_handle_t h, iface_t *f)
+static bool setup_keyboard(hid_host_device_handle_t h, iface_t *f)
 {
     size_t len = 0;
     const uint8_t *desc = hid_host_get_report_descriptor(h, &len);
     hid_iface_t io;
     const bool boot = hid_iface_boot_keyboard(&io, desc, len);
+    if (!io.kbd && !io.mouse) return false;
     f->io = io;
     set_protocol(h, boot);
-    if (!boot) ESP_LOGI(TAG, "鍵盤照描述符讀（帶 Report ID%s）", io.mouse ? "，同一個介面也有鼠標" : "");
+    if (!io.kbd) ESP_LOGI(TAG, "標稱鍵盤介面實際只有鼠標，改照鼠標描述符讀");
+    else if (!boot) ESP_LOGI(TAG, "鍵盤照描述符讀（帶 Report ID%s）", io.mouse ? "，同一個介面也有鼠標" : "");
     // 每 100 ms（25 × 4 ms）重送一次目前狀態，不只在按鍵改變時才送：傳輸出錯被清掉的按鍵會自己恢復，
     // 不用放開重按。不支援的鍵盤會回錯誤，那就維持只在改變時送。
-    if (hid_class_request_set_idle(h, 25, 0) != ESP_OK) hid_class_request_set_idle(h, 0, 0);
+    if (io.kbd && hid_class_request_set_idle(h, 25, 0) != ESP_OK) hid_class_request_set_idle(h, 0, 0);
+    return true;
 }
 
 static void setup_mouse(hid_host_device_handle_t h, iface_t *f)
@@ -269,8 +272,13 @@ static bool open_one(const wait_t *w, int rank)
     iface_t *f = open_iface(w->handle, &p, w->boot, rank < 2);
     if (!f) return false;
     if (w->boot) {
-        if (w->proto == HID_PROTOCOL_KEYBOARD) setup_keyboard(w->handle, f);
-        else setup_mouse(w->handle, f);
+        if (w->proto == HID_PROTOCOL_KEYBOARD) {
+            if (!setup_keyboard(w->handle, f)) {
+                ESP_LOGI(TAG, "設備 %u 介面 %u 標稱 Boot 鍵盤但無鍵鼠欄位，略過並釋放通道", w->addr, w->iface);
+                if (f->handle) { hid_host_device_close(w->handle); free_iface(f); }
+                return true;
+            }
+        } else setup_mouse(w->handle, f);
     } else {
         iface_info_t o[MAX_IFACES], me = {.addr = w->addr};
         bool kbd, mouse;

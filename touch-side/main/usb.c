@@ -203,6 +203,13 @@ uint16_t usb_vid(void) { return device_desc.idVendor; }
 uint16_t usb_pid(void) { return device_desc.idProduct; }
 const char *usb_product(void) { return strings[2]; }
 
+static bool pair_safe(const usb_pair_t *p)
+{
+    // 避開與 Android 內核滑鼠專用驅動撞號的兩組（04B4:0001 被 hid-cypress 搶走、06CB:0002 在 hid_ignore_list），
+    // 不更動配對表以維持現有 APP 相容
+    return !(p->vid == 0x04B4 && p->android == 0x0001) && !(p->vid == 0x06CB && p->android == 0x0002);
+}
+
 static void rotate_id(usbid_rec_t *rec, bool enabled)
 {
     if (!enabled) { rec->magic = 0; return; }
@@ -220,6 +227,10 @@ void usb_init(bool ios_mode, unsigned options)
     // 同次上電、切換模式時共用同一個產品配對。固定模式沿用舊版。
     bool change_pair = USB_PAIR_COUNT > 1 && (options & ID_BIT(ID_PAIR));
     rotate_id(&pair_rec, change_pair);
+    while (change_pair && !pair_safe(&usb_pairs[usbid_pair_index(&pair_rec, USB_PAIR_COUNT, true)])) {
+        pair_rec.magic = 0;
+        rotate_id(&pair_rec, true);
+    }
     const usb_pair_t *pair = &usb_pairs[usbid_pair_index(&pair_rec, USB_PAIR_COUNT, change_pair)];
     device_desc.idVendor = pair->vid;
     device_desc.idProduct = ios ? pair->ios : pair->android;
