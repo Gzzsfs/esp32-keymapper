@@ -30,7 +30,7 @@ static struct { uint32_t ms; uint8_t mask, forced; } pad_log[PAD_LOG_N];
 
 static int usb_busy_pct;
 static uint32_t usb_block_until;
-static bool tud_mounted(void) { return true; }
+static bool linked(void) { return true; }
 static bool tud_hid_n_ready(int i)
 {
     (void)i;

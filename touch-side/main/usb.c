@@ -2,6 +2,7 @@
 #include "usb.h"
 #include "applink.h"
 #include "usbid.h"
+#include "phone_link.h"
 #include "bootloader_random.h"
 #include "esp_attr.h"
 #include "esp_random.h"
@@ -266,7 +267,30 @@ void usb_init(bool ios_mode, unsigned options)
 }
 
 void usb_net_mode(bool ios_mode) { ios = ios_mode; net = true; }
-bool usb_mounted(void) { return !net && tud_mounted(); }
+
+// ---------------------------------------------------------------- 手機連線：自動恢復和給網頁看的狀態（判斷規則在 phone_link.h）
+static phone_link_t phone;
+static volatile bool cut;                       // 自己斷開後，手機還沒重新認到；這段時間 tud_mounted() 仍是舊的 true
+void tud_mount_cb(void) { cut = false; }
+static bool linked(void) { return !cut && tud_mounted(); }
+
+int usb_phone_state(void)
+{
+    if (net) return 0;
+    return !linked() ? 0 : tud_suspended() ? 2 : 1;
+}
+bool usb_mounted(void) { return usb_phone_state() == 1; }
+uint16_t usb_phone_cuts(void) { return phone.cuts; }
+
+void usb_phone_watch(uint32_t now, bool waiting)
+{
+    if (net) return;
+    switch (phone_link_step(&phone, now, linked(), tud_suspended(), waiting, touch_reports)) {
+    case PHONE_CUT: cut = true; tud_disconnect(); break;
+    case PHONE_JOIN: tud_connect(); break;
+    default: break;
+    }
+}
 bool usb_ios(void) { return ios; }
 
 void usb_disconnect(void)
@@ -373,7 +397,7 @@ static bool send_pad(const touch_t t[MAPPER_SLOTS], uint32_t now, uint8_t min_ms
     static uint16_t lx[IOS_FINGERS], ly[IOS_FINGERS];
     static pad_report_t prev;
     static uint32_t prev_ms;
-    if (!tud_mounted()) {
+    if (!linked()) {
         memset(pad_reported, 0, sizeof pad_reported);
         memset(pad_padded, 0, sizeof pad_padded);
         memset(seen, 0, sizeof seen);
@@ -494,7 +518,7 @@ bool usb_send_touch(const touch_t t[MAPPER_SLOTS], uint32_t now, uint8_t min_ms)
     static uint16_t lx[MAPPER_SLOTS], ly[MAPPER_SLOTS];
     static touch_report_t prev;
     static uint32_t prev_ms;
-    if (!tud_mounted()) {                       // 重新插線後手機端沒有任何觸點
+    if (!linked()) {                       // 重新插線後手機端沒有任何觸點
         memset(reported, 0, sizeof reported);
         memset(seen, 0, sizeof seen);
         memset(flips, 0, sizeof flips);
@@ -573,7 +597,7 @@ bool usb_send_ios_cursor(bool active, uint32_t seq, uint8_t buttons, float x, fl
     static bool inited, nudge_pending;
 
     if (net || !ios) return true;
-    if (!tud_mounted()) {
+    if (!linked()) {
         inited = false;
         nudge_pending = false;
         sent_btn = 0;

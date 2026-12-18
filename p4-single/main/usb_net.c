@@ -40,6 +40,29 @@ void p4_net_reboot(bool net)
     esp_restart();
 }
 
+#define LAST_MAGIC 0x4C415354u
+static RTC_NOINIT_ATTR struct { uint32_t magic, reports; uint16_t cuts, linked, check; } last;
+static uint16_t last_sum(void) { return (uint16_t)(0x5A5A ^ last.reports ^ last.reports >> 16 ^ last.cuts ^ last.linked << 8); }
+
+void p4_session_save(bool linked, uint32_t reports, unsigned cuts)
+{
+    static bool ever;
+    ever |= linked;                         // 按 BOOT 前手機可能剛好鎖屏，這次有連上過就算
+    last.magic = LAST_MAGIC;
+    last.reports = reports;
+    last.cuts = cuts;
+    last.linked = ever;
+    last.check = last_sum();
+}
+
+void p4_session_last(int *state, uint32_t *reports, unsigned *cuts)
+{
+    const bool ok = last.magic == LAST_MAGIC && last.check == last_sum();
+    *state = ok ? last.linked != 0 : -1;
+    *reports = ok ? last.reports : 0;
+    *cuts = ok ? last.cuts : 0;
+}
+
 // ---------------------------------------------------------------- USB 描述符
 
 #define NET_VID 0x303A

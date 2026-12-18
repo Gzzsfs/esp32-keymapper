@@ -30,5 +30,8 @@ bool usb_send_mouse(uint8_t buttons, int32_t dx, int32_t dy);      // 只有 iOS
 // iOS 遊戲游標（方案 B：板端計算座標，經絕對滑鼠送出，支援自訂呼出位置與線性游標靈敏度）
 bool usb_send_ios_cursor(bool active, uint32_t seq, uint8_t buttons, float x, float y, uint32_t now_ms);
 uint32_t usb_touch_reports(void);
-bool usb_mounted(void);                     // 手機已經把板子當成 USB 裝置接上
+bool usb_mounted(void);                     // 手機已經把板子當成 USB 裝置接上，而且沒有休眠
+int usb_phone_state(void);                  // 0 = 沒連上，1 = 連上，2 = 連過但沒動靜（手機鎖屏；或板子另外供電時手機被拔掉）
+void usb_phone_watch(uint32_t now_ms, bool waiting);   // 映射迴圈每次呼叫；waiting = 這次有報告送不出去。需要時自動重接
+uint16_t usb_phone_cuts(void);              // 自動重接了幾次
 void usb_touch_stats(uint32_t *busy, uint32_t *max_gap, uint32_t *downs);
