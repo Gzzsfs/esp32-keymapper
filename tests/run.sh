@@ -6,6 +6,7 @@ cc $F tests/test_host.c common/kmlink/kmlink.c input-side/main/hid_iface.c input
 cc $F tests/test_mapper.c common/mapper/mapper.c common/mapper/profile.c common/mapper/hand.c -lm -o "$O/b" && "$O/b"
 python3 tests/ios_pad_extract.py touch-side/main/usb.c > "$O/pad.inc"
 cc $F -I"$O" tests/test_ios_pad.c common/mapper/mapper.c common/mapper/profile.c common/mapper/hand.c -lm -o "$O/i" && "$O/i"
+cc $F -Itouch-side/main tests/test_phone_link.c -o "$O/l" && "$O/l"
 cc $F -Itouch-side/main tests/test_usbid.c touch-side/main/usbid.c -o "$O/u" && "$O/u"
 J=.tools/android/jdk/Contents/Home/bin
 $J/javac -encoding UTF-8 -d "$O/j" android-app/src/com/diy/keymapper/Profile.java android-app/src/com/diy/keymapper/Keys.java android-app/src/com/diy/keymapper/Hand.java android-app/src/com/diy/keymapper/Panel.java tests/java/com/diy/keymapper/Dump.java tests/java/com/diy/keymapper/PanelCheck.java android-app/src/com/diy/keymapper/Signed.java android-app/src/com/diy/keymapper/Fetch.java tests/java/com/diy/keymapper/UpdateCheck.java android-app/src/com/diy/keymapper/BoardId.java android-app/src/com/diy/keymapper/UsbPairs.java tests/java/com/diy/keymapper/BoardIdCheck.java android-app/src/com/diy/keymapper/Moved.java tests/java/com/diy/keymapper/MovedCheck.java

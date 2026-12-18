@@ -691,8 +691,9 @@ static void map_task(void *arg)
         }
         if (probe.n) { probe_step(now, panel); min_ms = 0; }
         xSemaphoreGive(lock);
-        usb_send_touch(panel, now, min_ms);
-        if (usb_ios()) usb_send_ios_cursor(pointer, cseq, mb, cx, cy, now);
+        bool sent = usb_send_touch(panel, now, min_ms);
+        if (usb_ios()) sent &= usb_send_ios_cursor(pointer, cseq, mb, cx, cy, now);
+        usb_phone_watch(now, !sent);
     }
 }
 

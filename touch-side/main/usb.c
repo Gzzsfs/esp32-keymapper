@@ -5,6 +5,7 @@
 #include "applink.h"
 #include "usbid.h"
 #include "usb_pairs.h"
+#include "phone_link.h"
 #include "bootloader_random.h"
 #include "esp_attr.h"
 #include "esp_random.h"
@@ -17,6 +18,7 @@
 #include "esp_mac.h"
 #include "tinyusb.h"
 #include "class/hid/hid_device.h"
+#include "hal/usb_serial_jtag_ll.h"
 
 #define USB_VID 0x303A          // Espressif
 #define USB_PID 0x4010          // 開發用，等專屬 PID 下來再換
@@ -265,10 +267,37 @@ void usb_init(bool ios_mode, unsigned options)
         .string_descriptor_count = sizeof(strings) / sizeof(strings[0]),
         .configuration_descriptor = ios ? ios_config_desc : config_desc,
     };
+    // 剛通電時手機先看到的是晶片內建的序列埠（303A:1001）。直接換成觸控裝置，中間只隔幾微秒，有的手機跟不上、停在舊的那個，
+    // 所以先把 D+、D- 拉低 200 ms，讓手機清楚看到拔掉了。切換後要還原，不然 APP 燒錄進下載模式時序列埠出不來
+    static const usb_serial_jtag_pull_override_vals_t unplug = {.dp_pd = true, .dm_pd = true};
+    usb_serial_jtag_ll_phy_enable_pull_override(&unplug);
+    vTaskDelay(pdMS_TO_TICKS(200));
     ESP_ERROR_CHECK(tinyusb_driver_install(&cfg));
+    usb_serial_jtag_ll_phy_disable_pull_override();
 }
 
-bool usb_mounted(void) { return tud_mounted(); }
+
+// ---------------------------------------------------------------- 手機連線：自動恢復和給網頁看的狀態（判斷規則在 phone_link.h）
+static phone_link_t phone;
+static volatile bool cut;                       // 自己斷開後，手機還沒重新認到；這段時間 tud_mounted() 仍是舊的 true
+void tud_mount_cb(void) { cut = false; }
+static bool linked(void) { return !cut && tud_mounted(); }
+
+int usb_phone_state(void)
+{
+    return !linked() ? 0 : tud_suspended() ? 2 : 1;
+}
+bool usb_mounted(void) { return usb_phone_state() == 1; }
+uint16_t usb_phone_cuts(void) { return phone.cuts; }
+
+void usb_phone_watch(uint32_t now, bool waiting)
+{
+    switch (phone_link_step(&phone, now, linked(), tud_suspended(), waiting, touch_reports)) {
+    case PHONE_CUT: cut = true; tud_disconnect(); break;
+    case PHONE_JOIN: tud_connect(); break;
+    default: break;
+    }
+}
 bool usb_ios(void) { return ios; }
 
 void usb_disconnect(void)
@@ -375,7 +404,7 @@ static bool send_pad(const touch_t t[MAPPER_SLOTS], uint32_t now, uint8_t min_ms
     static uint16_t lx[IOS_FINGERS], ly[IOS_FINGERS];
     static pad_report_t prev;
     static uint32_t prev_ms;
-    if (!tud_mounted()) {
+    if (!linked()) {
         memset(pad_reported, 0, sizeof pad_reported);
         memset(pad_padded, 0, sizeof pad_padded);
         memset(seen, 0, sizeof seen);
@@ -493,7 +522,7 @@ bool usb_send_touch(const touch_t t[MAPPER_SLOTS], uint32_t now, uint8_t min_ms)
     static uint16_t lx[MAPPER_SLOTS], ly[MAPPER_SLOTS];
     static touch_report_t prev;
     static uint32_t prev_ms;
-    if (!tud_mounted()) {                       // 重新插線後手機端沒有任何觸點
+    if (!linked()) {                       // 重新插線後手機端沒有任何觸點
         memset(reported, 0, sizeof reported);
         memset(seen, 0, sizeof seen);
         memset(flips, 0, sizeof flips);
@@ -571,7 +600,7 @@ bool usb_send_ios_cursor(bool active, uint32_t seq, uint8_t buttons, float x, fl
     static bool inited, nudge_pending;
 
     if (!ios) return true;
-    if (!tud_mounted()) {
+    if (!linked()) {
         inited = false;
         nudge_pending = false;
         sent_btn = 0;

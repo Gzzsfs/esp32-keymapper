@@ -192,7 +192,11 @@ static esp_err_t get_poll(httpd_req_t *r)
     static char out[1024];
     uint8_t rev[2];
     app_profile_rev(rev);
-    int n = snprintf(out, sizeof out, "{\"f\":%u,\"a\":%u,\"p\":%d,\"i\":%d,\"r\":%u,\"w\":%u,\"s\":%lu,\"k\":[", app_on_flags(), app_on_diag(), usb_mounted(), usb_ios(), rev[0], rev[1], (unsigned long)count);
+    // p：手機 0 沒連上、1 連上、2 連過但沒動靜；n：手機收走幾筆觸控；q：自動重接幾次
+    int state = usb_phone_state();
+    uint32_t count_n = usb_touch_reports();
+    unsigned cuts = usb_phone_cuts();
+    int n = snprintf(out, sizeof out, "{\"f\":%u,\"a\":%u,\"p\":%d,\"n\":%lu,\"q\":%u,\"i\":%d,\"r\":%u,\"w\":%u,\"s\":%lu,\"k\":[", app_on_flags(), app_on_diag(), state, (unsigned long)count_n, cuts, usb_ios(), rev[0], rev[1], (unsigned long)count);
     for (uint32_t i = 0; i < count - from; i++)
         n += snprintf(out + n, sizeof out - n, "%s[%u,%u]", i ? "," : "", keys[i][0], keys[i][1]);
     touch_t t[MAPPER_SLOTS];
