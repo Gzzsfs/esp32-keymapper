@@ -375,8 +375,7 @@ struct CapButton { D2D1_RECT_F r{}; Spring hover, press; bool hot = false, down 
 static CapButton caps[2];                               // 標題列右邊：0 縮小、1 關閉
 // 燒錄頁
 static bool fboard_b = true;
-static int fmode = flash::AUTO;
-static Widget *fboard_tabs, *fport_tabs, *fmode_tabs, *fprogress, *fhelp;
+static Widget *fboard_tabs, *fport_tabs, *fprogress, *fhelp;
 static Slide *fslide;
 static std::vector<PortInfo> fports;
 static std::vector<std::wstring> fport_names;
@@ -687,7 +686,7 @@ static float paint_scene(bool draw)
     // ---------------- 固件版本校驗：板子的固件太舊才出現，點了到燒錄頁
     fw_row->r = D2D1::RectF(-100, -100, -100, -100);
     if (fw_old() && fs.state != flash::RUNNING) {
-        std::wstring s = L"板子上是" + std::wstring(st.fw > 0 ? L" " : L"") + fw_name(st.fw) + L"，需要 " + fw_name(update::want_fw()) + L"。舊固件會讓部分設定沒有作用。點這裡到「燒錄」更新，鍵位會保留。";
+        std::wstring s = L"板子上是" + std::wstring(st.fw > 0 ? L" " : L"") + fw_name(st.fw) + L"，需要 " + fw_name(update::want_fw()) + L"。舊固件會讓部分設定沒有作用。點這裡到「燒錄」更新，燒完鍵位會清空，要重新寫入。";
         y += 12 * dp;
         float fh = g.para(s, l + 58 * dp, 0, r - l - 78 * dp, 13, 0, false), ft = y;
         y += 40 * dp + fh + 14 * dp;
@@ -1097,7 +1096,6 @@ struct Help : Widget {
 static void build_flash()
 {
     fboard_tabs = make_tabs({L"S3-B", L"S3-A"}, 0, [](int k) { fboard_b = k == 0; flash::reset(); });   // 換了選項：收起上一次的結果
-    fmode_tabs = make_tabs({L"自動", L"更新", L"全量"}, 0, [](int k) { fmode = k; flash::reset(); });
     fslide = make_slide(L"滑動開始燒錄", L"正在燒錄", L"燒錄完成", false);
     fslide->confirm = [](Slide *s) {
         flash::Firmware fw;
@@ -1105,22 +1103,22 @@ static void build_flash()
         bool rom = false;
         if (!flash::firmware(fboard_b, &fw) || !flash_target(&port, &rom, &title, &why)) { s->unlock(); return; }
         end_capture();
-        trace("燒錄 %s 到 %ls（方式 %d）", fw.id.c_str(), port.c_str(), fmode);
-        flash::start(hwnd, fw, fboard_b, fmode, port, rom);
+        trace("燒錄 %s 到 %ls", fw.id.c_str(), port.c_str());
+        flash::start(hwnd, fw, fboard_b, port, rom);
     };
     fslide->stop = [] { flash::reset(); fslide->unlock(); };
     fprogress = new FlashProgress();
     Help *h = new Help();
     h->items = {
-        {L"開始使用", L"用 USB 線把板子的 COM 口（CH343 那個）接到電腦，選好板子和方式，滑到最右邊。程式會自己讓板子進入下載模式，不用按按鍵。燒錄時控制頁的連線會暫停，燒完板子重新開機，程式自動連回去。"},
+        {L"開始使用", L"用 USB 線把板子的 COM 口（CH343 那個）接到電腦，選好板子，滑到最右邊。程式會自己讓板子進入下載模式，不用按按鍵。燒錄時控制頁的連線會暫停，燒完板子重新開機，程式自動連回去。"},
         {L"S3-B 怎麼燒", L"接 S3-B 的 COM 口就行，接手機的那條 USB 線可以不拔，燒完手機會重新連上。\n如果 COM 口沒反應：按住 BOOT 鍵，把 S3-B 的 USB 口插到電腦再放開，板子會變成「下載模式的 USB 串口」，這裡會自動找到它。"},
-        {L"S3-A 怎麼燒", L"S3-A 只能接 COM 口燒錄。它的 USB 口是給鍵盤滑鼠用的，會往外供電，不要接到電腦或手機。\n兩塊板子都接著電腦時，在「串口」選 S3-A 的那一個。選錯了也不怕：程式會先讀板上的韌體，和選的板子不同就停下來，不會改動。"},
-        {L"第一次燒錄還是更新", L"「自動」會先比對板上的分區表和韌體名稱：板上已經是這套韌體，就只寫有變動的部分，鍵位、Wi-Fi 和設定都保留；第一次燒或分區不同，就整片寫入。\n「更新」一定保留設定，板上不是這套韌體時會改用全量。「全量」整片重寫，設定會清空，換板子用途或板子壞掉時用。"},
+        {L"S3-A 怎麼燒", L"S3-A 只能接 COM 口燒錄。它的 USB 口是給鍵盤滑鼠用的，會往外供電，不要接到電腦或手機。\n兩塊板子都接著電腦時，在「串口」選 S3-A 的那一個。選錯了也不怕：程式會先讀板上的韌體，和選的板子不同就先停下來，不會改動；確定沒選錯，再滑一次才寫入。"},
+        {L"為什麼鍵位會清空", L"每次都從 0x0 把完整固件整片寫入，新板、舊版、別的程式都燒得好，不會留下舊資料。板上的鍵位、Wi-Fi 密碼和手機模式會一起清空，燒完請把鍵位再寫入一次。"},
         {L"固件從哪裡來", L"從 chenhaoyue.top 的固件庫下載，和網頁燒錄器是同一份。下載後核對大小和 SHA-256，存在 %LOCALAPPDATA%\\CHY-keymapper，同一版不會重複下載。寫入後會再讀回校驗，不一致會告訴你。"},
         {L"燒不進去時", L"串口打不開：關掉 Arduino、串口監視器這類占著串口的程式，或拔掉重插。\n板子沒有進入下載模式：按住 BOOT、按一下 RST、放開 BOOT，再滑一次。\n找不到 COM 口：電腦要有 CH343 的驅動（Windows 10 以上通常會自己裝）。"},
     };
     fhelp = h;
-    pages[1] = {fboard_tabs, fport_tabs, fmode_tabs, fslide, fprogress, fhelp};
+    pages[1] = {fboard_tabs, fport_tabs, fslide, fprogress, fhelp};
     page_tabs = make_tabs({L"控制", L"燒錄"}, 0, [](int k) { go_page(k); });
     bar_widgets = {page_tabs};
 }
@@ -1182,16 +1180,16 @@ static float paint_flash(bool draw)
     if (draw) g.text(L"固件", l + 20 * dp, y + 30 * dp, 13, g.pal.sub);
     y += 44 * dp;
     float t = y, rowh = 52 * dp, m = 8 * dp;
-    float rows[4] = {t + rowh / 2, t + rowh * 1.5f, t + rowh * 2.5f, t + rowh * 3.5f};
-    Widget *tabs[3] = {fboard_tabs, fport_tabs, fmode_tabs};
-    float tab_row[3] = {rows[0], rows[2], rows[3]};
-    for (int i = 0; i < 3; i++) {
+    float rows[3] = {t + rowh / 2, t + rowh * 1.5f, t + rowh * 2.5f};
+    Widget *tabs[2] = {fboard_tabs, fport_tabs};
+    float tab_row[2] = {rows[0], rows[2]};
+    for (int i = 0; i < 2; i++) {
         float tw = tabs[i]->width(g), th = tabs[i]->height(g, tw);
         tabs[i]->r = D2D1::RectF(r - 16 * dp + m - tw, tab_row[i] - th / 2, r - 16 * dp + m, tab_row[i] + th / 2);
         tabs[i]->enabled = !running;
     }
     if (draw) {
-        g.fill_round(l, t, r, t + rowh * 4, 26 * dp, g.pal.card);
+        g.fill_round(l, t, r, t + rowh * 3, 26 * dp, g.pal.card);
         row_icon(l, rows[0], IC_CHIP, BLUE);
         g.text(L"板子", l + 58 * dp, rows[0], 16, g.pal.text);
         fboard_tabs->paint(g);
@@ -1208,23 +1206,14 @@ static float paint_flash(bool draw)
             g.text(have_port ? L"自動：" + port : L"自動：沒找到", l + 58 * dp, rows[2] + 11 * dp, 13, have_port ? g.pal.sub : g.pal.warn);
         } else g.text(L"串口", l + 58 * dp, rows[2], 16, g.pal.text);
         fport_tabs->paint(g);
-        separator(l, r, t + rowh * 3);
-        row_icon(l, rows[3], IC_LAYERS, ORANGE);
-        g.text(L"方式", l + 58 * dp, rows[3], 16, g.pal.text);
-        fmode_tabs->paint(g);
     }
-    y = t + rowh * 4 + 8 * dp;
-    static const wchar_t *MODE_FOOT[3] = {
-        L"自動：板上已經是這套韌體時只更新程式，鍵位和設定保留；第一次燒就整片寫入。",
-        L"更新：只寫有變動的部分，鍵位和設定保留。板上不是這套韌體時會改用全量。",
-        L"全量：整片重寫，鍵位、Wi-Fi 和設定都會清空。"};
-    std::wstring foot = std::wstring(fboard_b ? L"S3-B 接 COM 口燒錄。" : L"S3-A 只能接 COM 口燒錄，不要把它的 USB 口接到電腦。") + MODE_FOOT[fmode];
-    y += g.para(foot, l + 20 * dp, y, r - l - 40 * dp, 13, fmode == flash::FULL ? g.pal.warn : g.pal.sub, draw);
+    y = t + rowh * 3 + 8 * dp;
+    std::wstring foot = std::wstring(fboard_b ? L"S3-B 接 COM 口燒錄。" : L"S3-A 只能接 COM 口燒錄，不要把它的 USB 口接到電腦。") + L"每次都從 0x0 寫入完整固件，鍵位、Wi-Fi 和設定會清空，燒完要重新寫入鍵位。";
+    y += g.para(foot, l + 20 * dp, y, r - l - 40 * dp, 13, g.pal.warn, draw);
 
     // ---------------- 滑動開始
     fslide->enabled = running || fslide->done() || (have_fw && have_port);
-    fslide->set_labels(!have_fw ? (loading ? L"正在讀取固件" : L"讀不到固件") : !have_port ? L"先接上板子"
-                       : fmode == flash::FULL ? L"滑動全量燒錄" : L"滑動開始燒錄",
+    fslide->set_labels(!have_fw ? (loading ? L"正在讀取固件" : L"讀不到固件") : !have_port ? L"先接上板子" : L"滑動開始燒錄",
                        L"正在燒錄", L"燒錄完成");
     y += 22 * dp;
     y += place(fslide, l - 16 * dp, y - 14 * dp, r - l + 32 * dp) - 28 * dp;

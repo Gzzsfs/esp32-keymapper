@@ -13,8 +13,8 @@
 #include <string>
 #include <vector>
 
-#define APP_VERSION L"1.3.2"
-#define APP_BUILD 10302             // 主×10000＋次×100＋修，和伺服器 update.json 的 code、min 比
+#define APP_VERSION L"1.3.5"
+#define APP_BUILD 10305             // 主×10000＋次×100＋修，和伺服器 update.json 的 code、min 比
 #define NEED_FW 2026121402          // 這版程式需要的 S3-B 固件（touch-side/main/version.h 的 FW_BUILD）
 #define APP_NOTICE L"本軟件為抖音（我是學生）閒魚（我是學生）QQ（陈皓月）開發，如果你是通過購買得來那麼恭喜妳被騙了"
 
@@ -66,7 +66,6 @@ void rates(int *mouse_hz, int *frames_per_s);
 
 namespace flash {
 enum { IDLE, RUNNING, DONE, FAILED };
-enum { AUTO, UPDATE, FULL };        // 自動判斷、只更新程式（保留鍵位）、全量（清空）
 const int STEPS = 6;
 extern const wchar_t *STEP_NAMES[STEPS];
 
@@ -88,8 +87,8 @@ void load_list(HWND notify, bool force);    // 背景下載 manifest.json
 bool loading();
 std::wstring list_error();
 bool firmware(bool board_b, Firmware *out);
-// port = 要燒的 COM 口；rom_port = 那是已經在下載模式的 USB 口（303A:1001）
-void start(HWND notify, const Firmware &fw, bool target_b, int mode, const std::wstring &port, bool rom_port);
+// 一律從 0x0 整片寫入（鍵位和設定會清空）。port = 要燒的 COM 口；rom_port = 那是已經在下載模式的 USB 口（303A:1001）
+void start(HWND notify, const Firmware &fw, bool target_b, const std::wstring &port, bool rom_port);
 State state();
 float overall(const State &s);              // 0–1，各步驟加權
 void reset();                               // 完成／失敗後回到平常
