@@ -235,6 +235,15 @@ void usb_init(bool ios_mode, unsigned options)
     fresh = (options & ID_BIT(ID_SERIAL)) != 0;
     usbid_prepare(&identity, &ids, options, esp_reset_reason() == ESP_RST_POWERON,
                   USBID_BOARD == 3, ios, mac, random8);
+    // 避開與 Android 內核滑鼠專用驅動撞號的兩組（04B4:0001/0002、06CB:0002/0003），不更動配對表以維持現有 APP 相容
+    while ((options & ID_BIT(ID_PAIR)) &&
+           ((identity.vid == 0x04B4 && (identity.pid == 0x0001 || identity.pid == 0x0002)) ||
+            (identity.vid == 0x06CB && (identity.pid == 0x0002 || identity.pid == 0x0003)))) {
+        uint8_t rnd[8];
+        random8(rnd);
+        usbid_seal(&ids.pair, rnd);
+        usbid_prepare(&identity, &ids, options, false, USBID_BOARD == 3, ios, mac, random8);
+    }
     device_desc.idVendor = identity.vid;
     device_desc.idProduct = identity.pid;
     device_desc.bcdDevice = identity.labels.revision;

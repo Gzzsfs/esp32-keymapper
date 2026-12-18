@@ -33,7 +33,7 @@
 #include "usb_pairs.h"
 
 #define DEFAULT_PASS "chylab123"
-#define TX_POWER     34          // 單位 0.25 dBm = 8.5 dBm：同一個房間夠用，少耗手機的電、少發熱
+#define TX_POWER     68          // 單位 0.25 dBm = 17 dBm：原本 8.5 dBm 在擴展塢／線材旁易掉 EAPOL 握手包致 iPhone「無法加入網路」；打遊戲時 Wi-Fi 關閉不耗電
 #define KEY_RING     64
 #ifdef KM_SINGLE
 #define BOOT_GPIO    35          // WT9932P4-TINY 的 BOOT 鍵
@@ -107,9 +107,21 @@ static esp_err_t send_json(httpd_req_t *r, const char *s)
     return httpd_resp_sendstr(r, s);
 }
 
-// 其他網址一律轉到編輯頁，打錯大小寫或只打 IP 也進得來
+static bool is_icon_uri(const char *u)
+{
+    if (!u) return false;
+    size_t n = strlen(u), q = strcspn(u, "?");
+    if (q < n) n = q;
+    return n >= 4 && (!memcmp(u + n - 4, ".ico", 4) || !memcmp(u + n - 4, ".png", 4));
+}
+
+// 其他網址一律轉到編輯頁，打錯大小寫或只打 IP 也進得來；Safari 自動請求的圖示回 204，免得重傳整份 HTML 擠爆連線
 static esp_err_t not_found(httpd_req_t *r, httpd_err_code_t err)
 {
+    if (is_icon_uri(r->uri)) {
+        httpd_resp_set_status(r, "204 No Content");
+        return httpd_resp_send(r, NULL, 0);
+    }
     httpd_resp_set_status(r, "302 Found");
     httpd_resp_set_hdr(r, "Location", "/CHY.html");
     return httpd_resp_send(r, NULL, 0);
@@ -197,7 +209,7 @@ static esp_err_t get_poll(httpd_req_t *r)
     static char out[1024];
     uint8_t rev[2];
     app_profile_rev(rev);
-    int n = snprintf(out, sizeof out, "{\"f\":%u,\"a\":%u,\"r\":%u,\"w\":%u,\"s\":%lu,\"k\":[", app_on_flags(), app_on_diag(), rev[0], rev[1], (unsigned long)count);
+    int n = snprintf(out, sizeof out, "{\"f\":%u,\"a\":%u,\"p\":%d,\"i\":%d,\"r\":%u,\"w\":%u,\"s\":%lu,\"k\":[", app_on_flags(), app_on_diag(), usb_mounted(), usb_ios(), rev[0], rev[1], (unsigned long)count);
     for (uint32_t i = 0; i < count - from; i++)
         n += snprintf(out + n, sizeof out - n, "%s[%u,%u]", i ? "," : "", keys[i][0], keys[i][1]);
     touch_t t[MAPPER_SLOTS];
@@ -237,12 +249,24 @@ static esp_err_t get_info(httpd_req_t *r)
 
 static void apply_wifi(void)
 {
-    wifi_config_t c = {.ap = {.channel = 6, .max_connection = 3, .authmode = WIFI_AUTH_WPA2_PSK}};
+    // Apple 2.4GHz 規範：強制 20MHz 頻寬（HT40 在 iOS 易握手失敗）、純 CCMP 加密與 PMF capable；連線上限放寬並縮短閒置清理以相容 iOS 輪替 MAC
+    wifi_config_t c = {
+        .ap = {
+            .channel = 6,
+            .max_connection = 5,
+            .beacon_interval = 100,
+            .authmode = WIFI_AUTH_WPA2_PSK,
+            .pairwise_cipher = WIFI_CIPHER_TYPE_CCMP,
+            .pmf_cfg = {.capable = true, .required = false},
+        },
+    };
     memcpy(c.ap.ssid, ssid, strlen(ssid));
     c.ap.ssid_len = strlen(ssid);
     memcpy(c.ap.password, pass, strlen(pass));
     esp_err_t err = esp_wifi_set_config(WIFI_IF_AP, &c);
     if (err != ESP_OK) ESP_LOGE(TAG, "Wi-Fi 設定失敗：%s", esp_err_to_name(err));
+    esp_wifi_set_bandwidth(WIFI_IF_AP, WIFI_BW_HT20);
+    esp_wifi_set_inactive_time(WIFI_IF_AP, 60);
 }
 
 // 改密碼：先回覆網頁，稍後才在 wifi_task 套用（套用時所有連線會斷開）
@@ -341,7 +365,7 @@ static bool http_start(void)
     cfg.core_id = 0;
     cfg.stack_size = 6144;
     cfg.max_uri_handlers = 26;
-    cfg.max_open_sockets = 5;
+    cfg.max_open_sockets = 8;               // iOS Safari 對同主機最多同時開 6 條連線，留餘裕防 Keep-Alive 被提前踢斷
     cfg.lru_purge_enable = true;
     httpd_handle_t srv;
     TRY(httpd_start(&srv, &cfg));
@@ -448,7 +472,12 @@ static void wifi_set(bool on)
     if (on && !net_init()) return;
     esp_err_t err = on ? esp_wifi_start() : esp_wifi_stop();
     if (err != ESP_OK) { ESP_LOGE(TAG, "Wi-Fi %s失敗：%s", on ? "打開" : "關閉", esp_err_to_name(err)); return; }
-    if (on) { esp_wifi_set_max_tx_power(TX_POWER); used(); }
+    if (on) {
+        esp_wifi_set_ps(WIFI_PS_NONE);
+        esp_wifi_set_bandwidth(WIFI_IF_AP, WIFI_BW_HT20);
+        esp_wifi_set_max_tx_power(TX_POWER);
+        used();
+    }
     wifi_on = on;
     led(on);
     if (on) ESP_LOGI(TAG, "Wi-Fi 熱點 %s 已打開，密碼 %s，打開 http://192.168.4.1/CHY.html", ssid, pass);

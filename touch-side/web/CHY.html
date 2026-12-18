@@ -9,6 +9,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="鍵鼠映射">
+<link rel="icon" href="data:,">
 <title>鍵鼠映射</title>
 <style>
 /* 和 APP 2.5 一樣：素色背景、分組清單、主色 #3291FF；控件（分段選擇、開關、滑桿）是清玻璃，只有對話框和面板用霧白。顏色見 Ui.java */
@@ -320,7 +321,7 @@ button.row:active, label.row:active { background: var(--press); transition: none
       <button class="btn" id="passBtn">更改密碼</button></div>
     <button class="row danger" id="offBtn"><span class="tile" style="background:#FF453A"><svg class="i" data-i="power"></svg></span><span class="t">關閉 Wi-Fi</span></button>
   </section>
-  <p class="foot">網址 http://192.168.4.1/CHY.html。S3-B 開機時熱點是關的：按一下板上的 BOOT 鍵打開，燈會亮藍色；再按一次、按「關閉 Wi-Fi」，或 5 分鐘沒人用這個網頁就會關閉。打遊戲時熱點關著，不影響延遲。</p>
+  <p class="foot">網址 http://192.168.4.1/CHY.html。S3-B 開機時熱點是關的：按一下板上的 BOOT 鍵打開，燈會亮藍色；再按一次、按「關閉 Wi-Fi」，或 5 分鐘沒人用這個網頁就會關閉。打遊戲時熱點關著，不影響延遲。蘋果設備若連上卻打不開網頁：網址請加 http://，跳出無網路提示選「繼續使用 Wi-Fi」，並暫時關閉 VPN／加速器或行動數據。</p>
   <!-- /wifi -->
   <p class="foot" id="diag" hidden></p>
 
@@ -348,6 +349,7 @@ button.row:active, label.row:active { background: var(--press); transition: none
     <button id="undoBtn"><svg class="i" data-i="undo"></svg>復原</button>
     <button id="testBtn"><svg class="i" data-i="hand"></svg>測試</button>
     <button class="main" id="saveBtn"><svg class="i" data-i="check"></svg>保存</button>
+    <button class="main" id="edDoneBtn" hidden><svg class="i" data-i="play"></svg>回遊戲</button>
   </div>
   <button class="gl" id="zoomChip"><svg class="i" data-i="zoom"></svg><span>1.0×</span></button>
   <section class="sheet" id="panel"></section>
@@ -1105,8 +1107,26 @@ function undo() {
   $('#undoBtn').disabled = hist.length < 2;
 }
 $('#undoBtn').onclick = undo;
-$('#testBtn').onclick = () => { test = !test; $('#testBtn').classList.toggle('on', test); if (test) { toast('按鍵盤和鼠標，截圖上會顯示手指的位置'); poll(); } draw(); };
+$('#testBtn').onclick = () => {
+  test = !test; $('#testBtn').classList.toggle('on', test);
+  if (test) {
+    toast(P4 ? '按鍵盤滑鼠預覽位置（調鍵位時不會點手機，測完點「回遊戲」才生效）'
+      : unsaved() ? '有修改還沒點「保存」，目前預覽的是上次保存的鍵位'
+      : !phoneOk ? '網頁預覽中（手機還沒連上 S3-B 的 USB 口，進遊戲不會有反應）'
+      : '按鍵盤和鼠標，截圖上會顯示手指的位置');
+    poll();
+  }
+  draw();
+};
 $('#saveBtn').onclick = $('#syncBtn').onclick = save;
+if (P4) { $('#edDoneBtn').hidden = false; $('#saveBtn').classList.remove('main'); }
+$('#edDoneBtn').onclick = async () => {
+  if (unsaved()) { await save(); if (unsaved()) return; }
+  closeEditor();
+  try { await fetch('/api/wifi/off', { method: 'POST' }); } catch (e) {}
+  status(-1);
+  toast('已保存並回遊戲模式，燈變綠就能進遊戲');
+};
 
 // ------------------------------------------------------------ 全螢幕編輯器：從預覽圖展開
 let from = null, turnOk = false, pushed = false;
@@ -1221,7 +1241,8 @@ async function poll() {
     }
     for (const [code, down] of r.k) if (down && capture) { capture.done(code); break; }
     if (r.h !== undefined && r.h !== handSeen && !handBusy && !hrOn) loadHand();
-    status(r.f, r.a || 0);
+    if (r.i !== undefined && !!r.i !== iosMode) { iosMode = !!r.i; showOs(iosMode); cursorUI(); draw(true); }
+    status(r.f, r.a || 0, r.p === undefined ? 1 : r.p);
     if (test && edOpen) { live = { t: r.t, c: r.c }; paint(); }
   } catch (e) { status(-1); }
   polling = false;
@@ -1236,30 +1257,39 @@ const WHY = P4 ? ['檢查 HUSB 上的擴展塢：充電器和鍵鼠有沒有插�
 : ['S3-A 的固件太舊，很多鍵鼠認不到。用電腦打開燒錄網頁，更新 S3-A。', 'S3-A 的 USB 口沒有偵測到任何設備。鍵盤燈不亮就是沒有電，檢查擴展塢的充電器和 S3-A 的供電；燈亮就換一個轉接頭或線。',
   '正在識別鍵鼠，請等幾秒。', '插上了設備但識別失敗，正在自動重試。換一個轉接頭或線，或先只插一個有線鍵盤。', '只偵測到 Hub，上面沒有認到鍵鼠。把鍵鼠插緊，三模鍵鼠撥到有線，帶供電口的擴展塢要插充電器。',
   '插上的設備不是鍵盤或鼠標。三模鍵鼠要撥到有線，或換一套鍵鼠試試。', '插的設備太多，S3-A 接不下。換成簡單的 USB 2.0 Hub，只接鍵盤和鼠標。', '鍵鼠耗電太大，S3-A 已限流。拔掉多餘的設備，或用帶電源的 Hub。'];
-let why = 0;
+let why = 0, phoneOk = true, lastIos = null;
 /** P4 單板：鍵鼠 → P4 → 網頁，調鍵位時不會點手機 */
 function statusP4(on, kb, ms, edit) {
-  const km = kb || ms;
-  $('#state').textContent = !on ? '連不到板子' : edit ? '等你按鍵' : km ? '調鍵位中' : '沒偵測到鍵鼠';
+  const km = kb || ms, modeName = iosMode ? 'iPhone／iPad' : 'Android';
+  $('#state').textContent = !on ? '連不到板子' : edit ? '等你按鍵' : km ? `調鍵位中 · ${modeName}` : '沒偵測到鍵鼠';
   $('#detail').textContent = !on ? '按一下板上的 BOOT，燈變青色後這裡會自動連上。' : !km ? WHY[why] || WHY[0]
-    : '現在是有線網卡，不會點到手機。調好後按「完成」，約 3 秒後變回觸控，就能進遊戲。';
+    : '現在是有線網卡，不會點到手機。' + (iosMode ? '蘋果設備需開「輔助使用 → 縮放」；' : isIOS ? '若接的是蘋果設備請在下方改成 iPhone／iPad；' : '') + '調好後按「完成」，約 3 秒後變回觸控，就能進遊戲。';
   $('#dot').style.background = on && km ? 'var(--good)' : 'var(--warn)';
   $('#doneBtn').hidden = !on;
   $('#chain').replaceChildren(node(kb && !ms ? '鍵盤' : ms && !kb ? '鼠標' : '鍵鼠', 'keyboard', km), seg(!on ? 0 : km ? 1 : 2), node('P4', 'chip', on), seg(on ? 1 : 2), node('網頁', 'globe', on));
 }
-function status(f, d = 0) {
-  const changed = f !== flags || d !== why;
-  flags = f; why = d;
+function status(f, d = 0, phone = 1) {
+  const pOk = !!phone, changed = f !== flags || d !== why || pOk !== phoneOk || iosMode !== lastIos;
+  flags = f; why = d; phoneOk = pOk; lastIos = iosMode;
   if (!changed && $('#chain').childElementCount) return;
-  const on = f >= 0, a = on && f & 1, kb = on && f & 2, ms = on && f & 4, edit = on && f & 8, game = on && f & 16;
+  const on = f >= 0, a = on && f & 1, kb = on && f & 2, ms = on && f & 4, edit = on && f & 8, game = on && f & 16, km = kb || ms;
   if (P4) { statusP4(on, !!kb, !!ms, edit); return; }
-  $('#state').textContent = !on ? '連不到 S3-B' : edit ? '編輯中，觸控暫停' : !a ? '找不到 S3-A' : game ? '映射中' : '沒有鍵位';
-  $('#detail').textContent = !on ? '連上 S3-B 的 Wi-Fi 後重新整理。' : !a ? '檢查兩塊板之間的連線和 S3-A 的電源。' : !(kb || ms) ? WHY[why] || WHY[0]
-    : edit ? '綁定按鍵時手機上的觸控會暫停，綁好自動恢復。' : '鍵盤滑鼠的操作正在送到手機。';
-  $('#dot').style.background = !on || !a || !(kb || ms) ? 'var(--warn)' : 'var(--good)';
-  const s0 = !on ? 0 : kb || ms ? 1 : 2, s1 = !on ? 0 : a ? 1 : 2, s2 = on ? 1 : 2;
+  const modeName = iosMode ? 'iPhone／iPad' : 'Android';
+  $('#state').textContent = !on ? '連不到 S3-B' : edit ? '編輯中，觸控暫停' : !a ? '找不到 S3-A' : !km ? '沒偵測到鍵鼠'
+    : !game ? '還沒有保存鍵位' : !pOk ? '手機還沒連上 S3-B' : `映射中 · ${modeName}`;
+  $('#detail').textContent = !on ? '連上 S3-B 的 Wi-Fi 後重新整理。'
+    : !a ? '檢查兩塊板之間的連線和 S3-A 的電源。'
+    : !km ? WHY[why] || WHY[0]
+    : edit ? '綁定按鍵時手機上的觸控會暫停，綁好自動恢復。'
+    : !game ? '擺好按鍵後點「保存」寫入 S3-B，遊戲裡才會有觸控。'
+    : !pOk ? (iosMode ? '目前為 iPhone／iPad 模式：確認手機接在 S3-B 的 USB 口（非 COM 口），且使用的是可傳資料的數據線。'
+      : '目前為 Android 模式：確認手機已開「OTG 連接」、接在 S3-B 的 USB 口（非 COM 口）且非純充電線。')
+    : iosMode ? '正在送到手機（iPhone／iPad 系統設定需開啟「輔助使用 → 縮放」並保持 1 倍）。'
+      : '鍵盤滑鼠的操作正在送到手機' + (isIOS ? '（若接遊戲的也是蘋果設備，請在下方切為 iPhone／iPad）' : '') + '。';
+  $('#dot').style.background = on && a && km && !edit && game && pOk ? 'var(--good)' : 'var(--warn)';
+  const s0 = !on ? 0 : km ? 1 : 2, s1 = !on ? 0 : a ? 1 : 2, s2 = !on ? 0 : pOk ? 1 : 2;
   $('#chain').replaceChildren(node(kb && !ms ? '鍵盤' : ms && !kb ? '鼠標' : '鍵鼠', 'keyboard', s0 === 1), seg(s0), node('S3-A', 'chip', s1 === 1), seg(s1),
-    node('S3-B', 'chip', on), seg(s2), node('網頁', 'globe', on));
+    node('S3-B', 'chip', on), seg(s2), node(iosMode ? '蘋果' : '安卓', 'phone', on && pOk));
 }
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {

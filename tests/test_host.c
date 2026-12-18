@@ -129,6 +129,23 @@ static void test_kbd(void)
     assert(!kbd_parse_descriptor(d, n, &m));
     n = unhex("05010980a101850205011981298315002501950375018102950175058101c0", d);
     assert(!kbd_parse_descriptor(d, n, &m));
+
+    // LED (Page 0x08) 之後先寫 Usage Min/Max 再切回 Usage Page 0x07，且外層集合為自定義 0xFF00：不能漏認
+    n = unhex("0600ff0901a101050719e029e715002501750195088102050819012905950575019102950175039103150026ff007508950619002aff0005078100c0", d);
+    assert(kbd_parse_descriptor(d, n, &m) && !m.has_id);
+    const uint8_t led_first[] = {0x01, 0x1A, 0x07, 0, 0, 0, 0};                    // Ctrl + W + D（沒有保留 byte）
+    mods = 0; memset(k, 0, sizeof k);
+    assert(kbd_decode(&m, led_first, sizeof led_first, &mods, k) && mods == 1 && k[0] == 0x1A && k[1] == 0x07 && !k[2]);
+
+    // 16-bit 鍵碼陣列（Report Size = 16）＋超過 12 個前置獨立按鍵位元欄位
+    n = unhex("05010906a10185020507"
+              "09e009e109e209e309e409e509e609e709680969096a096b096c096d096e096f"
+              "15002501750195108102"
+              "150026ff0019002aff00751095048100c0", d);
+    assert(kbd_parse_descriptor(d, n, &m) && m.has_id && m.n == 17);
+    const uint8_t k16[] = {2, 0x05, 0x00, 0x1A, 0x00, 0x04, 0x00, 0, 0, 0, 0};     // 左 Ctrl + 左 Alt + W + A
+    mods = 0; memset(k, 0, sizeof k);
+    assert(kbd_decode(&m, k16, sizeof k16, &mods, k) && mods == 5 && k[0] == 0x1A && k[1] == 4 && !k[2]);
     srand(3);
     for (int i = 0; i < 200000; i++) {                                           // 真的描述符隨機改壞，配合 ASan
         uint8_t src[256]; size_t l = unhex("05010906a1018501050719e029e71500250175019508810205071900296f95708102c0", src);
@@ -202,6 +219,28 @@ static void test_iface(void)
     const uint8_t bm[3] = {0x02, 0x05, 0xFB};
     assert(hid_iface_input(&f, bm, 3, &s) && s.buttons == 2 && s.dx == 5 && s.dy == -5);
     assert(hid_iface_boot_mouse(&f, NULL, 0) && f.layout.x.size == 8);                       // 沒有描述符也用 Boot
+
+    // 6. 雙 Boot 鍵盤介面的附帶介面（燈效／多媒體，帶 Report ID 1 但無鍵盤鍵）：絕不能當成 8 byte 鍵盤把 0x01 讀成左 Ctrl 常按
+    n = unhex("0600ff0901a10185010902150026ff00750895088102c0", d);
+    assert(!hid_iface_boot_keyboard(&f, d, n) && !f.kbd && !f.mouse && !f.fixed);
+    s = (hid_state_t){0};
+    const uint8_t idle_id1[9] = {0x01, 0, 0, 0, 0, 0, 0, 0, 0};
+    assert(!hid_iface_input(&f, idle_id1, sizeof idle_id1, &s) && s.mods == 0);
+    // 讀不到描述符時才退回 8 byte Boot，且收到 9 byte（帶 Report ID）時仍不能誤把首 byte 當成 Ctrl
+    assert(hid_iface_boot_keyboard(&f, NULL, 0) && f.kbd && f.fixed && !f.parsed);
+    {   // 有鍵盤按鍵但排法看不懂（按鍵陣列沒對齊 byte）：退回標準 8 byte，不能整把沒反應
+        static const uint8_t odd[] = {0x05,1,0x09,6,0xA1,1,0x75,4,0x95,1,0x81,1,0x05,7,0x19,0,0x29,0x65,0x15,0,0x25,0x65,0x75,8,0x95,6,0x81,0,0xC0};
+        const uint8_t w[8] = {0, 0, 0x1A}, id[2] = {1, 0};
+        hid_state_t k = {0};
+        assert(hid_iface_boot_keyboard(&f, odd, sizeof odd) && f.kbd && f.fixed && !f.parsed);
+        hid_iface_input(&f, w, 8, &k);
+        assert(k.keys[0] == 0x1A && !k.mods);
+        hid_iface_input(&f, id, 2, &k);                     // 不是 8 byte 的不讀，Report ID 1 不會變成左 Ctrl
+        assert(k.keys[0] == 0x1A && !k.mods);
+    }
+    assert(!hid_iface_input(&f, idle_id1, sizeof idle_id1, &s) && s.mods == 0);
+    const uint8_t boot_ctrl[8] = {0x01, 0, 0x06, 0, 0, 0, 0, 0};
+    assert(!hid_iface_input(&f, boot_ctrl, sizeof boot_ctrl, &s) && s.mods == 1 && s.keys[0] == 0x06);
 
     srand(5);                                                                                 // 隨機改壞描述符和報告，配合 ASan
     for (int i = 0; i < 100000; i++) {
@@ -341,10 +380,11 @@ typedef struct { iface_info_t w[12], o[6]; char wt[12], ot[6]; bool wf[12], of[6
 static void sim_plug(sim_t *s, const char *dev, uint8_t addr)
 {
     s->used++;
+    // 'z' 代表標稱 Boot 鍵盤的無效廠商介面（與 'K' 一樣是 Boot 鍵盤參數，但打開讀完描述符會被關掉）
     bool first = true;
     for (; *dev; dev++) {
-        const bool boot = *dev == 'K' || *dev == 'M';
-        s->w[s->n] = (iface_info_t){.addr = addr, .used = true, .boot = boot, .first = boot && first, .kbd = *dev == 'K', .mouse = *dev == 'M'};
+        const bool boot = *dev == 'K' || *dev == 'M' || *dev == 'z';
+        s->w[s->n] = (iface_info_t){.addr = addr, .used = true, .boot = boot, .first = boot && first, .kbd = *dev == 'K' || *dev == 'z', .mouse = *dev == 'M'};
         if (boot) first = false;
         s->wt[s->n] = *dev;
         if (dev[1] == 'f') { s->wf[s->n] = true; dev++; }
@@ -372,6 +412,7 @@ static bool sim_open(sim_t *s)                             // 同 main.c 的 ope
             continue;
         }
         s->w[best].used = false;
+        if (s->wt[best] == 'z') continue;                  // 標稱 Boot 鍵盤但描述符無鍵鼠欄位：打開看過後立刻關閉釋放通道
         bool k = s->wt[best] == 'K', m = s->wt[best] == 'M', hk, hm;
         if (s->wt[best] == 'm') { iface_have(&s->w[best], s->o, 6, &hk, &hm); m = !hm; }
         if (!k && !m) continue;
@@ -421,6 +462,13 @@ static void test_order(void)
     // 鍵鼠套裝接收器單獨用，標準和非標準的鼠標都要開
     sim_t s = {.used = 2}; sim_plug(&s, "KMx", 1); sim_open(&s); assert(works(&s, 1, false) && works(&s, 1, true));
     s = (sim_t){.used = 2}; sim_plug(&s, "Km", 1); sim_open(&s); assert(works(&s, 1, false) && works(&s, 1, true));
+    // 雙 Boot 鍵盤介面的電競／磁軸鍵盤：同一設備只開第一個真鍵盤，不再重複開第二個 Boot 鍵盤；若第一個是假廠商介面 (z) 關掉後，第二個仍能接手
+    s = (sim_t){.used = 2}; sim_plug(&s, "KKf", 1); sim_plug(&s, "M", 2); sim_open(&s);
+    int kcnt = 0; for (int i = 0; i < 6; i++) if (s.o[i].used && s.o[i].addr == 1 && s.o[i].kbd) kcnt++;
+    assert(kcnt == 1 && works(&s, 1, false) && works(&s, 2, true));
+    s = (sim_t){.used = 2}; sim_plug(&s, "zK", 1); sim_plug(&s, "M", 2); sim_open(&s);
+    kcnt = 0; for (int i = 0; i < 6; i++) if (s.o[i].used && s.o[i].addr == 1 && s.o[i].kbd) kcnt++;
+    assert(kcnt == 1 && works(&s, 1, false) && works(&s, 2, true));
     // 兩層擴展塢＋有線鍵盤＋無線接收器：通道剛好不夠。在有線鍵盤按過鍵，就把接收器沒用過的鍵盤讓給它的鼠標
     for (int order = 0; order < 2; order++) for (int std = 0; std < 2; std++) {
         s = (sim_t){.used = 4};

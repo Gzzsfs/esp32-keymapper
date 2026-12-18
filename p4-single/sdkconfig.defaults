@@ -16,9 +16,10 @@ CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE=1024
 # 分區表和 S3-B 相同（程式區 3MB，之後放 Wi-Fi 和網頁）
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../touch-side/partitions.csv"
-# 調鍵位模式：FUSB 變成 USB 網卡（usb_net.c）。DHCP 不給 DNS，免得手機拿板子來查網域
+# 調鍵位模式：FUSB 變成 USB 網卡（usb_net.c）。DHCP 不給 DNS，免得手機拿板子來查網域；加大 Socket 數配合 Safari 多連線
 CONFIG_TINYUSB_NET_MODE_NCM=y
 # CONFIG_LWIP_DHCPS_ADD_DNS is not set
+CONFIG_LWIP_MAX_SOCKETS=16
 # 擴展塢重置一個口之後，等多久才開始識別上面的鍵鼠。預設 30 ms 是從「下令重置」起算，扣掉重置本身就沒剩多少，
 # 慢一點的鍵鼠、接收器第一步就失敗，驅動還會把那個口關掉（官方 esp-usb #687：30 ms 七次全失敗，100 ms 六次全成功）
 CONFIG_USB_HOST_EXT_PORT_RESET_RECOVERY_DELAY_MS=100
