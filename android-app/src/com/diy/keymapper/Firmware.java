@@ -23,7 +23,6 @@ final class Firmware {
 
     final String id, name, version, description;
     final String sha256;                                 // 有好幾個檔案時是最後一個（程式）的
-    final int offset;                                    // 整份從哪裡開始寫；P4 的三個檔案會拼成從 0 開始的一整片
     private final Part[] parts;                          // null = APK 內建的測試固件
 
     private static final class Part {
@@ -53,7 +52,7 @@ final class Firmware {
         }
     }
 
-    private final boolean whole;                         // P4：拼成一整片
+    private final boolean whole;                         // P4：固件庫分成三個檔案時，拼成從 0x0 開始的一整片
 
     private Firmware(JSONObject f, Part[] parts, boolean whole) {
         id = f.optString("id");
@@ -63,7 +62,6 @@ final class Firmware {
         this.parts = parts;
         this.whole = whole;
         sha256 = parts[parts.length - 1].sha256;
-        offset = whole ? 0 : parts[0].offset;
     }
 
     /** 測試版 APK 內建的 S3-B 完整固件（build.sh 的 TEST_FW_B 放進去的），不用先傳到伺服器就能給別人試。正式版沒有，回傳 null。 */
@@ -90,7 +88,6 @@ final class Firmware {
     private Firmware(String version, String sha256) {
         id = "esp32-b-test"; name = "S3-B 測試固件"; description = ""; parts = null; whole = false;
         this.version = version; this.sha256 = sha256;
-        offset = 0;
     }
 
     /** board = {@link Flash#B}（esp32-b…）、{@link Flash#A}（esp32-a…）或 {@link Flash#P4}（esp32-p4…）。 */
@@ -120,7 +117,7 @@ final class Firmware {
                     files[j] = new Part(part);
                     ok &= !files[j].path.isEmpty() && files[j].offset >= 0;
                 }
-                if (!ok) continue;
+                if (!ok || "ESP32-S3".equals(chip) && files[0].offset != 0) continue;   // 只燒從 0x0 開始的完整固件
                 java.util.Arrays.sort(files, (p, q) -> Integer.compare(p.offset, q.offset));
                 Firmware x = new Firmware(f, files, "ESP32-P4".equals(chip));
                 boolean dup = false;

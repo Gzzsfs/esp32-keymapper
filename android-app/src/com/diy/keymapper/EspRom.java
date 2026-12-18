@@ -257,31 +257,10 @@ final class EspRom {
         Region(int offset, byte[] data) { this.offset = offset; this.data = data; }
     }
 
-    /**
-     * 要寫的區段。keepData = true 時跳過映像裡分區表標成資料分區（NVS、phy_init 等）的範圍，板上的鍵位和設定會留著。
-     * 映像要從 0x0 開始（含分區表）才看得懂；看不懂就整片寫。
-     */
-    static List<Region> regions(byte[] image, int offset, boolean keepData) { return regions(image, offset, keepData, 0); }
-
-    /** head：最前面這麼多不寫（P4 的 {@link #P4_BOOT}）。 */
-    static List<Region> regions(byte[] image, int offset, boolean keepData, int head) {
+    /** 要寫的區段：整片照 0x0 排好的映像重寫（鍵位和設定會清空）。P4 最前面 8 KB 是晶片保留的，跳過（{@link #P4_BOOT}）。 */
+    List<Region> regions(byte[] image) {
         List<Region> out = new ArrayList<>();
-        List<int[]> skip = new ArrayList<>();
-        if (head > 0) skip.add(new int[]{0, head});
-        if (keepData && offset == 0 && image.length > 0x9000) {
-            for (int at = 0x8000; at + 32 <= 0x8C00; at += 32) {
-                if ((image[at] & 0xFF) != 0xAA || (image[at + 1] & 0xFF) != 0x50) break;
-                if (image[at + 2] == 1) skip.add(new int[]{u32(image, at + 4), u32(image, at + 4) + u32(image, at + 8)});
-            }
-        }
-        skip.sort((a, b) -> Integer.compare(a[0], b[0]));
-        int pos = 0;
-        for (int[] s : skip) {
-            int a = Math.max(pos, Math.min(s[0], image.length)), b = Math.min(s[1], image.length);
-            if (a > pos) out.add(new Region(offset + pos, java.util.Arrays.copyOfRange(image, pos, a)));
-            pos = Math.max(pos, b);
-        }
-        if (pos < image.length) out.add(new Region(offset + pos, java.util.Arrays.copyOfRange(image, pos, image.length)));
+        out.add(head == 0 ? new Region(0, image) : new Region(head, java.util.Arrays.copyOfRange(image, head, image.length)));
         return out;
     }
 
@@ -342,18 +321,7 @@ final class EspRom {
             throw new Fail(String.format("校驗不符：0x%X 開始的 %d KB 寫入後內容不對", r.offset, r.data.length / 1024));
     }
 
-    // ------------------------------------------------------------ 第一次燒還是更新
-
-    static final int AUTO = 0, UPDATE = 1, FULL = 2;
-
-    /** 燒錄計畫：要寫哪些段、是不是全量、為什麼。 */
-    static final class Plan {
-        List<Region> regions;
-        boolean full;                                   // 全量：整片重寫，板上的鍵位和設定清空
-        boolean fresh;                                  // 板上沒有這套韌體（空板、別的韌體、分區表不同）
-        boolean same;                                   // 更新時沒有任何一段需要寫（板上已經是這個版本）
-        String why = "";
-    }
+    // ------------------------------------------------------------ 板上是什麼
 
     /** 板上 app 分區的程式描述裡，專案名稱是不是 project（touch_side = S3-B、input_side = S3-A、p4_single = P4）。 */
     boolean boardIs(int app, String project) throws IOException {
@@ -370,41 +338,6 @@ final class EspRom {
             if (img[at + 2] == 0) return u32(img, at + 4);
         }
         return -1;
-    }
-
-    /**
-     * 比對板上的內容決定怎麼燒（要先 attachFlash）：
-     *   分區表（0x8000 那一格）一樣、程式描述裡的專案名稱一樣 → 板上已經有這套韌體，可以更新：
-     *   只寫 MD5 不同的段（通常只有程式），跳過資料分區（鍵位、設定）；
-     *   否則是第一次燒（空板、別的韌體、版面不同）→ 全量。
-     * mode = UPDATE 但板上不是這套韌體時也改成全量（版面不同時留著舊資料反而危險）。
-     */
-    Plan plan(byte[] img, int offset, int mode) throws IOException {
-        Plan p = new Plan();
-        int app = offset == 0 ? appOffset(img) : -1;
-        int desc = app + 0x20, name = desc + 0x30;      // esp_app_desc_t：magic、安全版本、保留、版本號 32 byte，再來是專案名稱 32 byte
-        boolean layout = app > 0 && img.length >= name + 32 && u32(img, desc) == 0xABCD5432;
-        boolean ours = false;
-        if (layout) {
-            boolean table = md5(0x8000, 0x1000).equals(md5(img, 0x8000, 0x1000));
-            ours = table && md5(name, 32).equals(md5(img, name, 32));
-        }
-        p.fresh = !ours;
-        if (mode == FULL || !ours) {
-            p.full = true;
-            p.regions = regions(img, offset, false, head);
-            p.why = mode == FULL ? "全量寫入，鍵位和設定會清空"
-                    : !layout ? "看不懂這個固件的分區，全量寫入"
-                    : mode == UPDATE ? "板上不是這套韌體（或分區不同），改用全量寫入"
-                    : "第一次燒這套韌體，全量寫入";
-            return p;
-        }
-        p.regions = new ArrayList<>();
-        for (Region r : regions(img, offset, true, head))
-            if (!md5(r.data, 0, r.data.length).equals(md5(r.offset, r.data.length))) p.regions.add(r);
-        p.same = p.regions.isEmpty();
-        p.why = p.same ? "板上已經是這個版本" : "板上已有這套韌體，只更新有變動的部分，鍵位和設定保留";
-        return p;
     }
 
     /** 燒完重新開機：清掉「強制下載開機」，再用 RTC 看門狗重置（USB-Serial-JTAG 不能靠 RTS）。最後幾個命令可能收不到回覆。 */

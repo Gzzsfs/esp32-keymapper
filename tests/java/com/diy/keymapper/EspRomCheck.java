@@ -25,7 +25,6 @@ public class EspRomCheck {
         final Map<Integer, Integer> regs = new HashMap<>();
         final StringBuilder log = new StringBuilder();
         boolean powered, attached;
-        int written;
         private byte[] out = new byte[0];
         private final ByteArrayOutputStream z = new ByteArrayOutputStream();
         private int at, size, blocks, next;
@@ -67,7 +66,7 @@ public class EspRomCheck {
                     z.write(d, 16, d.length - 16);
                     if (next == blocks) try {
                         java.util.zip.Inflater f2 = new java.util.zip.Inflater(); f2.setInput(z.toByteArray());
-                        int n = f2.inflate(flash, at, flash.length - at); check(f2.finished() && n <= size, "解壓"); written += n;
+                        int n = f2.inflate(flash, at, flash.length - at); check(f2.finished() && n <= size, "解壓");
                     } catch (java.util.zip.DataFormatException e) { throw new AssertionError(e); }
                     break;
                 }
@@ -107,7 +106,7 @@ public class EspRomCheck {
     }
 
     /** 和 Flash.run 同樣的順序。 */
-    static EspRom.Plan flash(Rom r, byte[] img, int chip, int mode) throws Exception {
+    static void flash(Rom r, byte[] img, int chip) throws Exception {
         EspRom rom = new EspRom(r);
         check(rom.sync(5) && rom.chipId() == chip, "晶片型號");
         rom.chip(chip);
@@ -115,10 +114,8 @@ public class EspRomCheck {
         rom.disableWatchdogs();
         if (chip == EspRom.CHIP_P4) { int v = rom.p4Revision(); check(EspRom.p4Problem(img, v) == null, "晶片版本 " + v); rom.p4PowerFlash(v); }
         rom.attachFlash(16 << 20);
-        EspRom.Plan p = rom.plan(img, 0, mode);
-        for (EspRom.Region g : p.regions) { rom.write(g, 0, 1, (s, d, t) -> { }); rom.verify(g); }
+        for (EspRom.Region g : rom.regions(img)) { rom.write(g, 0, 1, (s, d, t) -> { }); rom.verify(g); }
         rom.watchdogReset();
-        return p;
     }
 
     static void u16(byte[] b, int at, int v) { b[at] = (byte) v; b[at + 1] = (byte) (v >> 8); }
@@ -145,38 +142,32 @@ public class EspRomCheck {
 
     static void p4Cycle(byte[] v1, byte[] v2) throws Exception {
         Rom r = p4(3, 2, false);
-        EspRom.Plan p = flash(r, v1, EspRom.CHIP_P4, EspRom.AUTO);
-        check(p.full && p.fresh && same(r, v1, 0x2000, v1.length), "第一次全量");
+        flash(r, v1, EspRom.CHIP_P4);
+        check(same(r, v1, 0x2000, v1.length), "第一次全量");
         check(all(r, 0, 0x2000, 0x5A), "前 8 KB 不能動");
         check(r.log.toString().equals(WDT_OFF + POWER + "50110008=0/4 " + RESET), "暫存器順序和 esptool 不同：" + r.log);
         check((r.regs.get(0x50110008) & 4) == 0, "燒完要清掉強制下載");
         Arrays.fill(r.flash, 0x9000, 0x10000, (byte) 0x77);                      // 用戶的鍵位和設定
-        r.written = 0; r.powered = r.attached = false;
-        p = flash(r, v1, EspRom.CHIP_P4, EspRom.AUTO);
-        check(p.same && r.written == 0, "同版本不寫");
         r.powered = r.attached = false;
-        p = flash(r, v2, EspRom.CHIP_P4, EspRom.UPDATE);
-        check(!p.full && p.regions.size() == 1 && p.regions.get(0).offset == 0x10000 && same(r, v2, 0x10000, v2.length), "只更新程式");
-        check(all(r, 0x9000, 0x10000, 0x77), "更新要保留鍵位");
-        r.powered = r.attached = false;
-        p = flash(r, v2, EspRom.CHIP_P4, EspRom.FULL);
-        check(p.full && all(r, 0x9000, 0x10000, 0xFF) && all(r, 0, 0x2000, 0x5A), "全量清掉鍵位");
+        flash(r, v2, EspRom.CHIP_P4);
+        check(same(r, v2, 0x2000, v2.length) && all(r, 0x9000, 0x10000, 0xFF), "再燒一次也是整片重寫，鍵位清空");
+        check(all(r, 0, 0x2000, 0x5A), "再燒一次前 8 KB 也不能動");
     }
 
     public static void main(String[] a) throws Exception {
         byte[] v1 = fake(0x2000, EspRom.CHIP_P4, "p4_single", 2), v2 = fake(0x2000, EspRom.CHIP_P4, "p4_single", 3);
         p4Cycle(v1, v2);
-        Rom r = p4(3, 2, true); flash(r, v1, EspRom.CHIP_P4, EspRom.AUTO);
+        Rom r = p4(3, 2, true); flash(r, v1, EspRom.CHIP_P4);
         check(r.log.toString().equals(WDT_OFF + "501153fc=0 50110008=0/4 " + RESET), "v3.2 已上電：" + r.log);
-        r = p4(3, 1, false); flash(r, v1, EspRom.CHIP_P4, EspRom.AUTO);
+        r = p4(3, 1, false); flash(r, v1, EspRom.CHIP_P4);
         check(r.log.toString().startsWith(WDT_OFF + POWER), "v3.1：" + r.log);
         check(EspRom.p4Problem(v1, 300).contains("v3.0") && EspRom.p4Problem(v1, 103) != null && EspRom.p4Problem(v1, 302) == null, "晶片版本");
         byte[] s3 = fake(0, EspRom.CHIP_S3, "touch_side", 4);
         check(EspRom.p4Problem(s3, 302) != null && EspRom.p4Problem(new byte[100], 302) != null, "S3 或壞掉的固件不能燒 P4");
         // S3 照舊：從 0 開始、暫存器是 S3 的
         r = new Rom(EspRom.CHIP_S3);
-        EspRom.Plan p = flash(r, s3, EspRom.CHIP_S3, EspRom.AUTO);
-        check(p.full && same(r, s3, 0, s3.length), "S3 全量");
+        flash(r, s3, EspRom.CHIP_S3);
+        check(same(r, s3, 0, s3.length), "S3 從 0x0 整片寫入");
         check(r.log.toString().equals("600080b0=50d83aa1 60008098=0 600080b0=0 600080b8=8f1d312a 600080b4=80000000 600080b8=0 "
                 + "6000812c=0/1 600080b0=50d83aa1 6000809c=7d0 60008098=d0000102 600080b0=0 "), "S3 暫存器：" + r.log);
         if (a.length == 3) {                                                    // 真的固件

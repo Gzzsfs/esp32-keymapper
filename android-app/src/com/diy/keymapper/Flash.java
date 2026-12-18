@@ -50,7 +50,7 @@ final class Flash {
     volatile boolean indeterminate;                     // 不知道進度（ROM 擦除時）
     volatile String title = "", detail = "";
     volatile int target = B;
-    volatile int mode = EspRom.AUTO;                    // 自動／更新／全量
+    private String swap = "";                           // 問過要不要換成另一種韌體的板子（MAC＋目標），再燒一次就照做
     List<Firmware> firmwares;
     String listError;
     private boolean loading;
@@ -164,10 +164,9 @@ final class Flash {
         post(true);
     }
 
-    void start(Firmware fw, int board, int how) {
+    void start(Firmware fw, int board) {
         if (state == RUNNING) return;
         target = board;
-        mode = how;
         state = RUNNING;
         set(S_DOWNLOAD, 0, "正在下載韌體", fw.name + " · " + fw.version);
         new Thread(() -> run(fw), "flash").start();
@@ -200,7 +199,7 @@ final class Flash {
         try {
             byte[] img = fw.fetch(ctx, (d, t) -> progress(t > 0 ? (float) d / t : 0, kb(d) + (t > 0 ? " / " + kb(t) : "")));
             if (t0 == P4) { String bad = EspRom.p4Problem(img, -1); if (bad != null) throw new IOException(bad); }
-            else if (fw.offset == 0 && (img.length < 16 || (img[0] & 0xFF) != 0xE9 || img[12] != EspRom.CHIP_S3))
+            else if (img.length < 16 || (img[0] & 0xFF) != 0xE9 || img[12] != EspRom.CHIP_S3)
                 throw new IOException("這個固件不是給 ESP32-S3 的");
 
             set(S_CONNECT, 0, "正在連接板子", "");
@@ -279,21 +278,14 @@ final class Flash {
 
             progress(.85f, "檢查板上的韌體");
             int app = EspRom.appOffset(img);
-            if (t0 != P4 && mode != EspRom.FULL && app > 0 && fw.offset == 0 && rom.boardIs(app, PROJECT[t0 == B ? A : B])) {   // 板上是另一塊板的韌體
+            if (t0 != P4 && !swap.equals(mac + t0) && app > 0 && rom.boardIs(app, PROJECT[t0 == B ? A : B])) {   // 板上是另一塊板的韌體
+                swap = mac + t0;
                 reboot(rom, native_);
                 throw new IOException("接著的板子上是 " + BOARDS[t0 == B ? A : B] + " 的韌體，和選的「" + name
-                        + "」不同，板子沒有被改動。選錯板子的話請改選；確定要把這塊改成" + name + "，方式選「全量」再燒一次。");
+                        + "」不同，板子沒有被改動。選錯板子的話請改選；確定要把這塊改成 " + name + "，再滑動燒錄一次就會寫入。");
             }
-            EspRom.Plan plan = rom.plan(img, fw.offset, mode);
-            if (plan.same) {
-                set(S_RESET, 0, "正在重新開機", plan.why);
-                reboot(rom, native_);
-                finish(DONE, "已經是最新版本", "板上已經是 " + fw.version + "，沒有改動");
-                return;
-            }
-            String how = plan.full ? "（全量）" : "（更新）";
-            progress(1, plan.why);
-            List<EspRom.Region> regions = plan.regions;
+            progress(1, "從 0x0 完整寫入");
+            List<EspRom.Region> regions = rom.regions(img);
             long total = 0, done = 0;
             for (EspRom.Region r : regions) total += r.data.length;
             final long all = total;
@@ -301,11 +293,11 @@ final class Flash {
                 long before = done;
                 rom.write(r, before, all, (stage, d, t) -> {
                     if (stage == EspRom.STAGE_ERASE) {
-                        if (step != S_ERASE) set(S_ERASE, 0, "正在擦除" + how, plan.why);
+                        if (step != S_ERASE) set(S_ERASE, 0, "正在擦除", "從 0x0 完整寫入");
                         indeterminate = true;
                         post(true);
                     } else {
-                        if (step != S_WRITE) set(S_WRITE, 0, "正在寫入" + how, null);
+                        if (step != S_WRITE) set(S_WRITE, 0, "正在寫入", null);
                         progress((float) d / t, kb(d) + " / " + kb(t));
                     }
                 });
@@ -318,9 +310,8 @@ final class Flash {
             }
             set(S_RESET, 0, "正在重新開機", "");
             reboot(rom, native_);
-            String note = plan.full ? (plan.fresh && mode != EspRom.FULL ? "第一次燒錄，全量寫入" : "全量寫入，鍵位和設定已清空")
-                    : "只更新了程式（" + kb(total) + "），鍵位和設定保留";
-            finish(DONE, "燒錄完成", fw.version + " · " + note);
+            swap = "";
+            finish(DONE, "燒錄完成", fw.version + (t0 == A ? "" : " · 板上的鍵位和設定已清空。等板子重新接上，按畫面下方的「寫入」把鍵位送回去"));
         } catch (IOException | RuntimeException e) {
             String m = e.getMessage();
             finish(FAILED, "燒錄沒有完成", m == null ? e.toString() : m);

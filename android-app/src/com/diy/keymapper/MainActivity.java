@@ -1108,11 +1108,6 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         ui.pressable(ver, () -> { if (flash.firmware(flash.target) == null) { flash.loadList(true); updateFlash(); } });
         fwBoard = ui.text("", 15, ui.sub, false);
         ui.row(g, R.drawable.ic_chip, INDIGO, "板上固件").addView(fwBoard);
-        ui.choice(g, R.drawable.ic_keyboard, ORANGE, "方式", new String[]{"自動", "更新", "全量"}, flash.mode, k -> {
-            if (flash.state == Flash.RUNNING) return;
-            flash.mode = k;
-            updateFlash();
-        });
         flashFoot = ui.footer(l, "");
         updateFw();
 
@@ -1165,11 +1160,11 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         ui.header(l, "說明");
         Accordion help = new Accordion(ui);
         l.addView(help, Ui.lp(-1, -2, 0));
-        help(help, R.drawable.ic_book, PINK, "開始使用", "1. 上面選要燒的板子（S3-B、S3-A 或 P4），方式保持「自動」。\n2. 接線：S3-B、P4 照常接手機平常用的 USB 口；S3-A 接 COM 口。\n3. 狀態卡片顯示「已接上」後，滑動開始燒錄。第一次會跳出 USB 權限視窗，按「允許」。\n4. 等六個步驟都打勾（約半分鐘到一分半），板子會自己重新開機。燒錄時不要拔線、不要關掉 APP。\n\n燒完點滑塊右邊的勾收起進度。");
+        help(help, R.drawable.ic_book, PINK, "開始使用", "1. 上面選要燒的板子（S3-B、S3-A 或 P4）。\n2. 接線：S3-B、P4 照常接手機平常用的 USB 口；S3-A 接 COM 口。\n3. 狀態卡片顯示「已接上」後，滑動開始燒錄。第一次會跳出 USB 權限視窗，按「允許」。\n4. 等六個步驟都打勾（約半分鐘到一分半），板子會自己重新開機。燒錄時不要拔線、不要關掉 APP。\n5. S3-B、P4 燒完後板上沒有鍵位：等板子重新接上，按畫面下方的「寫入」送回去。\n\n燒完點滑塊右邊的勾收起進度。");
         help(help, R.drawable.ic_chip, BLUE, "S3-B 怎麼燒", "手機接 S3-B 平常接手機的那個 USB 口就好，APP 會讓 S3-B 自己進入下載模式，不用按按鍵。\n\n板子上的韌體是 2026-12-09 以前的版本時還不支援這樣做：這一次改接 S3-B 的 COM 口燒，之後就能直接用 USB 口。");
         help(help, R.drawable.ic_keyboard, ORANGE, "S3-A 怎麼燒", "手機接 S3-A 的 COM 口。不要接 S3-A 的 USB 口：那個口的焊盤短接過，會對外輸出 5V，接手機可能倒灌。\n\nAPP 會用 COM 口的自動下載電路讓板子進入下載模式；燒 A 時鍵盤滑鼠可以先拔掉。");
         help(help, R.drawable.ic_chip, PINK, "P4 怎麼燒", "手機照常接 P4 的 FUSB，上面會自動選到 P4，滑動就開始，APP 會讓 P4 自己進入下載模式。\n\n板上的固件是 2026-12-16 以前的版本時，第一次要自己按：按住 BOOT，按一下 RESET，再放開 BOOT，狀態變成「板子在下載模式」後選 P4、滑動燒錄。之後就不用再按。\n\n燒之前會先核對晶片，P4 和 S3 的固件不會寫錯板子。");
-        help(help, R.drawable.ic_flip, INDIGO, "第一次燒錄還是更新", "選「自動」時，APP 連上板子後先比對板上的分區表和程式名稱：和要燒的固件是同一套，就只寫有變動的部分（通常只有程式），鍵位、Wi-Fi 密碼、iPhone 模式都留著；板上沒有韌體或是別的韌體，就整片寫入。板上已經是同一個版本時什麼都不寫，直接重開。");
+        help(help, R.drawable.ic_flip, INDIGO, "燒錄後鍵位還在嗎", "每次燒錄都從 0x0 開始寫入完整固件，和網頁燒錄器一樣。板上的鍵位、Wi-Fi 密碼、iPhone 模式都會清空，回到剛燒好的狀態。\n\n存在手機裡的鍵位不受影響：燒完按畫面下方的「寫入」就會送回板子。用網頁調過的鍵位只存在板上，燒之前先按「讀回」存到手機。iPhone 模式要重新切換。");
         help(help, R.drawable.ic_cloud, GREEN, "固件從哪裡來", "和網頁燒錄器（chenhaoyue.top/flasher）用同一份固件，下載後會核對 SHA-256，對不上就不燒。下載過的固件留在手機上，下次不用再下載。");
         help(help, R.drawable.ic_eye, GRAY, "燒不進去時", "換一條能傳資料的線（有些線只能充電），確認手機支援 OTG。COM 口燒不進去時按住板子的 BOOT 鍵、按一下 RST，放開 BOOT 再試。燒到一半斷掉板子不會壞，重新燒一次就好。");
         updateFlash();
@@ -1194,13 +1189,10 @@ public class MainActivity extends Activity implements UsbLink.Listener {
             h.postDelayed(s::unlock, 500);
             return;
         }
-        if (flash.mode == EspRom.FULL) {                // 全量會清掉鍵位：先問一次
-            new AlertDialog.Builder(this).setTitle("全量燒錄？").setMessage("整片重寫，板上的鍵位" + (flash.target == Flash.P4 ? "" : "、Wi-Fi 密碼") + "和 iPhone 模式設定都會清空。只想更新程式請選「自動」或「更新」。")
-                    .setNegativeButton("取消", (d, w) -> s.unlock()).setOnCancelListener(d -> s.unlock())
-                    .setPositiveButton("全量燒錄", (d, w) -> flash.start(fw, flash.target, EspRom.FULL)).show();
-            return;
-        }
-        flash.start(fw, flash.target, flash.mode);
+        if (flash.target == Flash.A) { flash.start(fw, flash.target); return; }   // S3-A 上沒有鍵位
+        new AlertDialog.Builder(this).setTitle("開始燒錄？").setMessage("板上的鍵位" + (flash.target == Flash.P4 ? "" : "、Wi-Fi 密碼") + "和 iPhone 模式設定都會清空。\n\n存在手機裡的鍵位不受影響，燒完按「寫入」就能送回板子。用網頁調過的鍵位，請先「讀回」到手機再燒。")
+                .setNegativeButton("取消", (d, w) -> s.unlock()).setOnCancelListener(d -> s.unlock())
+                .setPositiveButton("燒錄", (d, w) -> flash.start(fw, flash.target)).show();
     }
 
     private void updateFlash() {
@@ -1234,11 +1226,8 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         Firmware fw = f.firmware(f.target);
         flashVersion.setText(fw != null ? fw.version : f.loading() ? "讀取中…" : f.listError != null ? "讀不到，點一下重試" : "伺服器上沒有");
         flashVersion.setTextColor(fw == null && !f.loading() && f.listError != null ? ui.warn : ui.sub);
-        String[] how = {"自動：連上後先檢查板子。已經有這套韌體就只更新程式、保留鍵位；空板或原本是別的韌體就全量寫入。",
-                "更新：只寫有變動的部分，鍵位和設定保留。板上不是這套韌體時會改成全量。",
-                "全量：整片重寫，等於網頁燒錄器的完整燒錄，鍵位和設定會清空。"};
         flashFoot.setText((p4 ? "P4 單板，一塊取代 S3-A 和 S3-B，手機照常接 FUSB。" : b ? "S3-B 觸控輸出端，Android／iPhone 通用，單板、雙板都用這一個。"
-                : "S3-A 鍵鼠輸入端（雙板方案），手機要接 S3-A 的 COM 口。") + "\n" + how[Math.max(0, Math.min(2, flash.mode))]);
+                : "S3-A 鍵鼠輸入端（雙板方案），手機要接 S3-A 的 COM 口。") + "\n從 0x0 寫入完整固件" + (b || p4 ? "，板上的鍵位和設定會清空，燒完按「寫入」送回。" : "。"));
 
         boolean show = f.state != Flash.IDLE;
         if (show != flashShown) {
@@ -1739,7 +1728,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         if (fwCard != null) {
             if (old) {
                 String t = usb.name() + " 固件要更新", d = "板子上是" + (usb.fw > 0 ? " " : "") + Update.fwName(usb.fw) + "，需要 " + Update.fwName(update.wantFw(usb.p4())) + "。舊固件會讓部分設定沒有作用。"
-                        + "點這裡到「燒錄」更新，鍵位會保留。";
+                        + "點這裡到「燒錄」更新，燒完要重新寫入鍵位。";
                 if (!t.contentEquals(fwTitle.getText())) fwTitle.setText(t);
                 if (!d.contentEquals(fwDetail.getText())) fwDetail.setText(d);
             }

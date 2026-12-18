@@ -9,8 +9,8 @@ import java.util.List;
 
 /**
  * 在電腦上用 APP 的燒錄核心（EspRom）燒板子，驗證協議：
- *   selftest                         只測區段切分（不用板子）
- *   <tty> <固件> <usb|uart> [auto|update|full]    板子要已經在下載模式（uart：先用 esptool --after no_reset 讓它停在 ROM）
+ *   selftest                         只測壓縮（不用板子）
+ *   <tty> <固件> <usb|uart>    板子要已經在下載模式（uart：先用 esptool --after no_reset 讓它停在 ROM）
  * tty 要先 stty -f <tty> 115200 raw。DTR／RTS 在這裡不能控制，最後用看門狗重開。
  */
 public class FlashTty {
@@ -35,11 +35,6 @@ public class FlashTty {
     public static void main(String[] a) throws Exception {
         if (a[0].equals("selftest")) {
             byte[] img = Files.readAllBytes(Paths.get(a[1]));
-            List<EspRom.Region> keep = EspRom.regions(img, 0, true), full = EspRom.regions(img, 0, false);
-            check(full.size() == 1 && full.get(0).data.length == img.length, "完整燒錄是一整段");
-            check(keep.size() == 2 && keep.get(0).offset == 0 && keep.get(0).data.length == 0x9000
-                    && keep.get(1).offset == 0x10000 && keep.get(1).data.length == img.length - 0x10000, "保留鍵位：跳過 NVS 和 phy_init（0x9000–0x10000）");
-            check(EspRom.regions(img, 0x10000, true).size() == 1, "不是從 0x0 開始的映像不切");
             byte[] z = EspRom.deflate(img);
             java.util.zip.Inflater inf = new java.util.zip.Inflater();
             inf.setInput(z);
@@ -51,7 +46,6 @@ public class FlashTty {
         }
         byte[] img = Files.readAllBytes(Paths.get(a[1]));
         boolean usb = a[2].equals("usb");
-        int mode = a.length < 4 ? EspRom.AUTO : a[3].equals("full") ? EspRom.FULL : a[3].equals("update") ? EspRom.UPDATE : EspRom.AUTO;
         EspRom rom = new EspRom(new Tty(a[0]));
         long t0 = System.currentTimeMillis();
         check(rom.sync(20), "同步");
@@ -70,9 +64,7 @@ public class FlashTty {
         rom.attachFlash(16 << 20);
         int app = EspRom.appOffset(img);
         System.out.println("  板上是 touch_side：" + rom.boardIs(app, "touch_side") + "，input_side：" + rom.boardIs(app, "input_side"));
-        EspRom.Plan plan = rom.plan(img, 0, mode);
-        System.out.println("  計畫：" + plan.why + "（" + (plan.full ? "全量" : "更新") + "，" + plan.regions.size() + " 段）");
-        List<EspRom.Region> regions = plan.regions;
+        List<EspRom.Region> regions = rom.regions(img);
         long total = 0, done = 0;
         for (EspRom.Region r : regions) total += r.data.length;
         int[] last = {-1};
