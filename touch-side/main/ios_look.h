@@ -78,6 +78,7 @@ static inline void ios_look_step(ios_look_t *s, mapper_t *m, const profile_t *p,
             if (m->bag_look == 3) m->bag_look = 0;
             m->look_rejoin = true;
         }
+        m->suppress_relay = false;
         *s = (ios_look_t){.prev_pad_seq = pad_seq};
         mapper_step(m, p, in, now);
         return;
@@ -137,7 +138,14 @@ static inline void ios_look_step(ios_look_t *s, mapper_t *m, const profile_t *p,
         saved_cy += (int16_t)(in->y - m->base_y) * (p->sens_y / 256.0f);
     }
 
+    // 單按 1 個方向鍵（如 W）且墊底指尚未鎖定時，雙指接力重疊會湊出「1 方向鍵 + 2 視角指 = 3 指」，
+    // 迫使 send_pad 在視角滑動半途拍下 PAD_DUMMY 而搶走《和平精英》視角；此時暫改走無丟失位移的快速單指換手
+    bool was_wrap_lifting = m->look_lifting && !s->lifting;
+    m->suppress_relay = (p->look_mode == LOOK_RELAY && dummy_wait_ms > 0 && s->prev_keys == 1);
+
     mapper_step(m, p, in, now);
+    m->suppress_relay = false;
+    if (was_wrap_lifting && !m->look_lifting) s->fast_settle = true;
 
     if (!ios_look_playing(m)) {
         uint32_t seq = s->prev_pad_seq;
@@ -146,6 +154,24 @@ static inline void ios_look_step(ios_look_t *s, mapper_t *m, const profile_t *p,
     }
 
     uint8_t keys = ios_non_look_count(m, p);
+
+    // 若在無按鍵雙指接力重疊中途（兩根視角指同時按著）突然按下第 1 個方向鍵，立即完成視角交接退回單根視角指，避免湊成 3 指觸發半途補墊底
+    if (p->look_mode == LOOK_RELAY && keys == 1 && dummy_wait_ms > 0 && m->touch[1].down && m->touch[2].down) {
+        uint8_t old_s = m->look_slot, new_s = old_s == 1 ? 2 : 1;
+        if (!m->relay_moving && p->screen_w && p->screen_h) {
+            m->carry_x += m->look_px - m->relay_ax;
+            m->carry_y += m->look_py - m->relay_ay;
+            m->look_press_ms = m->relay_ms;
+        }
+        m->touch[old_s].down = false;
+        m->look_slot = new_s;
+        m->look_px = m->touch[new_s].x * p->screen_w;
+        m->look_py = m->touch[new_s].y * p->screen_h;
+        m->relay = false;
+        m->relay_moving = false;
+        m->relay_ms = now;
+        m->catchup_steps = IOS_LOOK_CATCHUP_STEPS;
+    }
 
     if (s->lifting && keys < 2) {
         s->lifting = false;

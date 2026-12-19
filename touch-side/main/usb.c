@@ -314,7 +314,7 @@ static uint16_t coord(float v) { return (uint16_t)lroundf((v < 0 ? 0 : v > 1 ? 1
 // 當非視角鍵 >=2 且視角指抬起（如先按 W+Q 或大鳥自動抬手期間）時，臨時借用一格空閒按鍵槽放副墊底湊滿 4 指（跳過 iOS 縮放的 3 指攔截），
 // 並在整個多鍵按住期間鎖定墊底不重按，確保後續視角指落下、雙指接力或第 4 鍵放開時，絕不會有新墊底觸點搶走《和平精英》視角控制權。
 #define PAD_DUMMY (IOS_FINGERS - 1)
-static uint16_t dummy_x[2] = {2048, 1884}, dummy_y[2] = {20, 20};
+static uint16_t dummy_x[2] = {1433, 1270}, dummy_y[2] = {41, 41};
 static bool pad_look_relay = true;
 static bool pad_reported[IOS_FINGERS], pad_padded[IOS_FINGERS];
 static uint32_t pad_dummy_since_ms, pad_sent_seq;

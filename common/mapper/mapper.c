@@ -39,8 +39,27 @@
 #define CURSOR_OFFSET_PX 2.f    // 游標點擊的隨機偏移半徑
 #define FIRST_TAP_SLOT 2
 
+#define JOY_SAFE_LEFT  0.028f   // 左側防誤觸安全邊距（避開 Android/iOS 系統側滑返回與遊戲助手邊緣抑制區）
+#define JOY_SAFE_TOP   0.030f   // 頂部安全邊距（避開頂部狀態列／通知中心下拉區）
+#define JOY_SAFE_BOT   0.962f   // 底部防誤觸安全邊距（避開 Android 全面屏手勢白條與 iOS 底部 Home 橫條）
+#define JOY_SAFE_MID   0.440f   // 右側中線硬上限（絕不跨入右半屏視角分區）
+#define JOY_SAFE_LOOK  0.035f   // 與視角框左緣（look_x）保持的最小安全隔離帶
+
 static float frac(uint16_t v) { return v / 65535.0f; }
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+// 依當前輪盤中心 (ox, oy) 與視角框位置，計算四向不觸發系統邊緣手勢、不侵入視角框的最大安全螢幕範圍
+static void joy_safe_rect(const profile_t *p, float ox, float oy,
+                          float *x_min, float *x_max, float *y_min, float *y_max)
+{
+    *x_min = fminf(JOY_SAFE_LEFT, ox * 0.5f);
+    *y_min = fminf(JOY_SAFE_TOP, oy * 0.5f);
+    *y_max = fmaxf(JOY_SAFE_BOT, 1.f - (1.f - oy) * 0.5f);
+    float look_wall = p->look_w ? (frac(p->look_x) - JOY_SAFE_LOOK) : JOY_SAFE_MID;
+    float xm = fminf(JOY_SAFE_MID, look_wall);
+    if (xm < ox + 0.04f) xm = fminf(0.48f, ox + 0.04f);
+    *x_max = xm;
+}
 
 void mapper_init(mapper_t *m)
 {
@@ -592,8 +611,16 @@ static void step_joystick_classic(mapper_t *m, const profile_t *p, const kmlink_
         m->joy_sp_active = false;
     }
     t->down = true;
-    t->x = clampf(m->joy_cx + m->joy_dx + out_px * r / p->screen_w, 0, 1);
-    t->y = clampf(m->joy_cy + m->joy_dy + out_py * r / p->screen_h, 0, 1);
+    float ox = m->joy_cx + m->joy_dx, oy = m->joy_cy + m->joy_dy;
+    if (custom_slide) {
+        float x_min, x_max, y_min, y_max;
+        joy_safe_rect(p, ox, oy, &x_min, &x_max, &y_min, &y_max);
+        t->x = clampf(ox + out_px * r / p->screen_w, x_min, x_max);
+        t->y = clampf(oy + out_py * r / p->screen_h, y_min, y_max);
+    } else {
+        t->x = clampf(ox + out_px * r / p->screen_w, 0, 1);
+        t->y = clampf(oy + out_py * r / p->screen_h, 0, 1);
+    }
 }
 
 // ---------------------------------------------------------------- 擬真 360° 移動輪盤（路徑 1+2：自由游走橢圓海＋無尖角髮夾彎筆鋒）
@@ -624,8 +651,8 @@ static joy_cfg_t build_joy_cfg(const joy_tune_t *tn)
     float arc = tn->arc_pct / 100.f;
     float spd = clamp_u8(tn->speed_pct, 10, 100) / 100.f;
     float sv = clamp_u8(tn->speed_var, 0, 100) / 100.f;
-    float r_lo = 0.94f - 0.48f * roam;
-    float r_hi = 0.98f + 0.66f * roam;
+    float r_lo = 0.94f - 0.38f * roam;
+    float r_hi = 0.98f + 0.36f * roam;
     return (joy_cfg_t){
         .roam_norm = roam,
         .arc_norm = arc,
@@ -636,19 +663,19 @@ static joy_cfg_t build_joy_cfg(const joy_tune_t *tn)
         .r_lo = r_lo,
         .r_hi = r_hi,
         .r_span = fmaxf(0.04f, r_hi - r_lo - 0.04f),
-        .ell_max = 0.36f * roam,
-        .roam_amp = 0.48f * roam,
-        .orb_amp = 0.22f * roam,
-        .v_stretch = 1.f + 0.28f * roam,
-        .bow_lo = 0.01f + 0.33f * arc,
-        .bow_hi = 0.02f + 0.64f * arc,
-        .uturn_k = 0.50f * arc,
-        .arch_span = 0.02f + 0.64f * arc,
+        .ell_max = 0.25f * roam,
+        .roam_amp = 0.26f * roam,
+        .orb_amp = 0.15f * roam,
+        .v_stretch = 1.f + 0.14f * roam,
+        .bow_lo = 0.01f + 0.30f * arc,
+        .bow_hi = 0.02f + 0.56f * arc,
+        .uturn_k = 0.44f * arc,
+        .arch_span = 0.02f + 0.56f * arc,
         .tau_a = 10.5f - 6.5f * spd,
         .w_pad = 0.070f + 0.060f * spd,
         .z_pad = 0.54f + 0.16f * spd,
         .ou_ang = ang * 0.017f,
-        .ou_rad = 0.70f * roam,
+        .ou_rad = 0.42f * roam,
         .yaw_max = ang * 0.0112f,
         .tail_ms = (uint8_t)clampf(23.8f - 17.f * spd + 0.5f, 4.f, 24.f),
         .sprint_jitter = tn->sprint_jitter,
@@ -663,15 +690,16 @@ static float random_bow_range(mapper_t *m, float lo, float hi)
     return s < 0.f ? -b : b;
 }
 
-// 柔性橢圓人體工學包絡：漸進壓縮極端外甩幅度，完全不產生矩形方框硬邊
-static void soft_ellipse_bound(float *ax, float *ay, float rx, float ry_up, float ry_dn)
+// 非對稱四象限柔性橢圓安全包絡：漸進圓弧收彎（漸近上限 < 1.0），絕不撞上螢幕邊緣手勢區或右半屏視角框，也不產生硬裁切直線
+static void soft_quad_bound(float *ax, float *ay, float rx_l, float rx_r, float ry_u, float ry_d, float knee)
 {
-    float ry = *ay < 0.f ? ry_up : ry_dn;
-    float nx = *ax / rx, ny = *ay / ry;
+    float rx = *ax < 0.f ? rx_l : rx_r;
+    float ry = *ay < 0.f ? ry_u : ry_d;
+    float nx = *ax / fmaxf(rx, 0.15f), ny = *ay / fmaxf(ry, 0.15f);
     float u = hypotf(nx, ny);
-    if (u > 0.75f) {
-        float ex = u - 0.75f;
-        float u_soft = 0.75f + 0.42f * (ex / sqrtf(0.18f + ex * ex));
+    if (u > knee) {
+        float ex = u - knee, span = 0.995f - knee;
+        float u_soft = knee + span * (ex / sqrtf(0.12f + ex * ex));
         float sc = u_soft / u;
         *ax *= sc;
         *ay *= sc;
@@ -870,7 +898,8 @@ static void step_joystick_human(mapper_t *m, const profile_t *p, const kmlink_st
     bool sprint_mode = p->sprint_percent != 0 && sprint;
     bool sprinting = sprint_mode && ky < 0;
     bool diag_sprint = sprinting && kx != 0;
-    float sprint_reach = sprint_mode ? fmaxf(1.f, fminf(p->sprint_percent / 100.f, m->joy_cy * p->screen_h / r)) : 1.f;
+    float max_sp = fmaxf(1.f, (m->joy_cy - JOY_SAFE_TOP - 0.005f) * p->screen_h / r);
+    float sprint_reach = sprint_mode ? fmaxf(1.f, fminf(p->sprint_percent / 100.f, max_sp)) : 1.f;
     float base_key_theta;
     if (sprinting) {
         float sa0 = (kx != 0 ? (float)p->sprint_angle : 0.f) * 0.01745329f;
@@ -1092,25 +1121,25 @@ static void step_joystick_human(mapper_t *m, const profile_t *p, const kmlink_st
     float theta = wrap_angle(live_key_theta + m->joy_turn_lead + ang_wander + yaw_bias);
     // 左下掌根（CMC 關節）微偏心疊加隨機進動橢圓與不規則擺線花瓣，兼顧生理解剖傾向與每圈不重複形狀
     float cmc_proj = cosf(theta + 0.78539816f);
-    float cmc = 1.f + 0.045f * cfg->roam_norm * cmc_proj;
+    float cmc = 1.f + 0.058f * cfg->roam_norm * cmc_proj;
     float petal = (!hand_outer && (m->joy_seg_algo == CURVE_SWAVE || cfg->curve_algo == CURVE_SWAVE))
                 ? (0.085f * cfg->arc_norm * sinf(3.f * theta + m->joy_sw_phase)) : 0.f;
     float ell = hand_outer ? (1.f + 0.03f * cmc_proj) : (cmc + m->joy_ell_aspect * cosf(2.f * (theta - m->joy_ell_rot)) + petal);
     float base_r = m->joy_reach * ell + (hand_outer ? m->joy_ou_rf * 0.35f : m->joy_ou_rf);
 
-    if (sprint_mode) {
+    if (sprinting) {
         float up = clampf(-sinf(theta), 0.f, 1.f);
         float dome = up * up * (3.f - 2.f * up);
-        float sp_lo_k = spinning ? 0.52f : 0.96f;
-        float norm_r = clampf((m->joy_reach - cfg->r_lo) / fmaxf(0.2f, cfg->r_span), 0.f, 1.f);
-        float sp_var = sprint_reach * (sp_lo_k + 0.58f * norm_r + 0.24f * m->joy_ou_rf);
+        float sp_lo_k = spinning ? 0.62f : 0.96f;
+        float norm_r = clampf((m->joy_reach - cfg->r_lo) / fmaxf(0.15f, cfg->r_span), 0.f, 1.f);
+        float sp_var = sprint_reach * (sp_lo_k + 0.08f * norm_r + 0.05f * m->joy_ou_rf);
         base_r = base_r * (1.f - dome) + sp_var * dome;
     }
 
     float r_lo = (sprinting && !spinning) ? fmaxf(0.92f, sprint_reach * 0.95f)
                : hand_outer ? fmaxf(1.05f, m->joy_reach * 0.90f) : cfg->r_lo;
-    float r_hi = sprint_mode ? fmaxf(cfg->r_hi, sprint_reach * 1.38f)
-               : hand_outer ? fmaxf(1.55f, m->joy_reach * 1.15f) : cfg->r_hi;
+    float r_hi = sprinting ? fmaxf(cfg->r_hi, sprint_reach * 1.05f)
+               : hand_outer ? fmaxf(1.50f, m->joy_reach * 1.15f) : cfg->r_hi;
     float target_r = clampf(base_r, r_lo, r_hi);
 
     float v_str = (sprinting || hand_outer) ? (steady_diag ? 1.f : 1.04f) : cfg->v_stretch;
@@ -1143,10 +1172,21 @@ static void step_joystick_human(mapper_t *m, const profile_t *p, const kmlink_st
 
     int steps = (int)dt;
     if (steps < 1) steps = 1;
-    float bound_rx = sprint_mode ? fmaxf(1.55f, sprint_reach * 1.35f)
-                   : hand_outer ? fmaxf(1.90f, m->joy_reach * 1.48f) : 1.38f;
-    float bound_up = sprint_mode ? fmaxf(1.85f, sprint_reach * 1.35f) : (hand_outer ? bound_rx : 1.72f);
-    float bound_dn = hand_outer ? bound_rx : 1.48f;
+    float ox = m->joy_cx + m->joy_dx, oy = m->joy_cy + m->joy_dy;
+    float x_min, x_max, y_min, y_max;
+    joy_safe_rect(p, ox, oy, &x_min, &x_max, &y_min, &y_max);
+    float rx_unit = r / p->screen_w, ry_unit = r / p->screen_h;
+    float cap_l = fmaxf(0.25f, (ox - x_min) / rx_unit);
+    float cap_r = fmaxf(0.25f, (x_max - ox) / rx_unit);
+    float cap_u = fmaxf(0.25f, (oy - y_min) / ry_unit);
+    float cap_d = fmaxf(0.25f, (y_max - oy) / ry_unit);
+
+    float base_rx = hand_outer ? fmaxf(1.55f, m->joy_reach * 1.25f) : 1.34f;
+    float sp_rx = sprint_reach * 1.10f;
+    float bound_l = fminf(cap_l, (sprinting && kx < 0) ? fmaxf(base_rx, sp_rx) : (hand_outer ? base_rx : 1.28f));
+    float bound_r = fminf(cap_r, (sprinting && kx > 0) ? fmaxf(base_rx, sp_rx) : base_rx);
+    float bound_up = fminf(cap_u, sprinting ? fmaxf(1.46f, sprint_reach * 1.10f) : (hand_outer ? base_rx : 1.44f));
+    float bound_dn = fminf(cap_d, hand_outer ? base_rx : 1.24f);
     for (int s = 0; s < steps; s++) {
         float rf = hypotf(m->joy_px, m->joy_py);
         if (m->joy_launching && rf > target_r * 0.78f) m->joy_launching = false;
@@ -1171,7 +1211,7 @@ static void step_joystick_human(mapper_t *m, const profile_t *p, const kmlink_st
                 ay += ny * arch * fminf(1.05f, d * 0.72f);
             }
         }
-        soft_ellipse_bound(&ax, &ay, bound_rx, bound_up, bound_dn);
+        soft_quad_bound(&ax, &ay, bound_l, bound_r, bound_up, bound_dn, 0.78f);
 
         float v_mod = 1.f;
         if (!use_guide && cfg->spd_var > 0.f && hypotf(gx - m->joy_px, gy - m->joy_py) > 0.08f) {
@@ -1195,11 +1235,12 @@ static void step_joystick_human(mapper_t *m, const profile_t *p, const kmlink_st
         m->joy_vy += dvy;
         m->joy_px += m->joy_vx;
         m->joy_py += m->joy_vy;
+        soft_quad_bound(&m->joy_px, &m->joy_py, cap_l, cap_r, cap_u, cap_d, 0.88f);
     }
 
     t->down = true;
-    t->x = clampf(m->joy_cx + m->joy_dx + m->joy_px * r / p->screen_w, 0, 1);
-    t->y = clampf(m->joy_cy + m->joy_dy + m->joy_py * r / p->screen_h, 0, 1);
+    t->x = clampf(ox + m->joy_px * rx_unit, x_min, x_max);
+    t->y = clampf(oy + m->joy_py * ry_unit, y_min, y_max);
 }
 
 static void step_joystick(mapper_t *m, const profile_t *p, const kmlink_state_t *in, int32_t look_dx, uint32_t now)
@@ -1231,7 +1272,7 @@ static void step_look(mapper_t *m, const profile_t *p, int32_t dx, int32_t dy, u
     if (!p->look_w || !p->look_h) { t->down = false; return; }
     float x0 = frac(p->look_x) * p->screen_w, y0 = frac(p->look_y) * p->screen_h;
     float w = frac(p->look_w) * p->screen_w, h = frac(p->look_h) * p->screen_h;
-    bool relay_mode = p->look_mode == LOOK_RELAY, steady = p->look_mode == LOOK_STEADY;
+    bool relay_mode = p->look_mode == LOOK_RELAY && !m->suppress_relay, steady = p->look_mode == LOOK_STEADY;
     float mx = dx * (p->sens_x / 256.0f), my = dy * (p->sens_y / 256.0f);
 
     m->carry_x += mx;
@@ -1634,7 +1675,7 @@ void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint
     m->mouse_dx = m->mouse_dy = m->mouse_wheel = 0;
     m->mouse_buttons = 0;
 
-    if (m->look_lifting) m->touch[1].down = false;         // 上一步已送出邊界位置
+    if (m->look_lifting) lift_look(m, p);                  // 上一步已送出邊界位置
     int menu = m->cursor_active ? -1 : held_menu(m, p, now);
     step_joystick(m, p, in, (!m->cursor_active && menu < 0) ? dx : 0, now);
     if ((menu >= 0) != m->menu_active) {                 // 多功能鍵長按：視角手指先抬起，鼠標改拖選單

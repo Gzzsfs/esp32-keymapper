@@ -437,8 +437,8 @@ static void cmd_feed(cmd_rx_t *c, uint8_t b)
 }
 
 // iOS 墊底手指的位置（遊戲畫面比例，和鍵位同一個座標），存在 NVS "usb"/"dummy"（x 高 16 位、y 低 16 位）。
-// 網頁上拖動「墊底」標記設定；預設遊戲畫面正上方邊緣
-static volatile uint16_t dummy_gx = 32768, dummy_gy = 655;
+// 網頁上拖動「墊底」標記設定；預設遊戲畫面左半部上方空白邊緣（避開 0.50 左右半屏視角分界線、左上隊友欄與頂部中間通知中心）
+static volatile uint16_t dummy_gx = 22938, dummy_gy = 655;
 // iOS 開縮放三指防卡視角抬手檔位（0 關閉／12／18／28／45 ms，預設 0 關閉），存在 NVS "usb"/"retap"
 static volatile uint8_t ios_retap_ms = IOS_LOOK_RETAP_DEFAULT;
 

@@ -122,11 +122,11 @@ static bool tud_hid_n_report(int i, int id, const void *v, int size)
         last_look_move_ms = T;
     }
 
-    if (check_camera_law && real_keys_down >= 2) {
-        // 鐵律 2a：三指以上戰鬥態中，視角指按住期間，任何墊底指絕不能新按下（0->1）搶走《和平精英》視角控制權！
+    if (check_camera_law) {
+        // 鐵律 2a：無論按著幾個鍵（含單按 1 個方向鍵 W + 雙指接力！），只要視角指在畫面上，任何墊底指絕不能新按下（0->1）搶走《和平精英》視角控制權！
         if (look_down) assert(!dummy_began);
-        // 鐵律 2b：視角指新按下（0->1）時，主墊底必須早已在先前報告中落定（絕不同幀競爭 NSSet 順序）！
-        if (look_began) {
+        // 鐵律 2b：三指以上多鍵態中視角指新按下（0->1）時，主墊底必須早已在先前報告中落定（絕不同幀競爭 NSSet 順序）！
+        if (look_began && real_keys_down >= 2) {
             assert((r->f[PAD_DUMMY].flags & 1) != 0);
             assert(!dummy_began);
         }
@@ -187,7 +187,7 @@ static void step_ios_1ms(ios_look_t *il, mapper_t *m, const profile_t *p, const 
                   usb_ios_look_reported(relay),
                   usb_ios_pad_seq());
 
-    float gx0 = 0.50f, gy0 = 0.01f, gx1 = 0.46f;
+    float gx0 = 0.35f, gy0 = 0.01f, gx1 = 0.31f;
     float dx0, dy0, dx1, dy1;
     mapper_to_panel(p->rotation, gx0, gy0, &dx0, &dy0);
     mapper_to_panel(p->rotation, gx1, gy0, &dx1, &dy1);
@@ -519,6 +519,31 @@ static void verify_five_retap_gears(void)
     cur_retap_ms = IOS_LOOK_RETAP_DEFAULT;
 }
 
+// 回歸測試：單按 1 個方向鍵（W）＋雙指接力連續大幅轉視角（及開啟延遲抬手鬆開 W 期間），絕不半途拍下墊底指搶視角
+static void verify_single_dir_relay_no_steal(void)
+{
+    flush_all_up(LOOK_RELAY);
+    profile_t p = make_pubg_ipad_profile(LOOK_RELAY);
+    mapper_t m;
+    init_ios_mapper(&m);
+    m.joy_style = JOY_NATURAL;
+    m.joy_tune = joy_preset_tune(JOY_NATURAL);
+    m.joy_tune.hold_ms = 260;
+    m.joy_tune_custom = true;
+    ios_look_t il = {0};
+    kmlink_state_t in = {.session = 1, .flags = KMLINK_F_KEYBOARD | KMLINK_F_MOUSE};
+
+    check_camera_law = true;
+    total_look_travel = 0;
+    // 1) 先不按鍵雙指接力滑動，再於接力中途按下 W 並持續轉視角 1 秒，再鬆開 W（進入 260ms 延遲抬手）繼續轉視角
+    for (int t = 0; t < 1500; t++) {
+        in.keys[0] = (t >= 140 && t < 1050) ? 0x1A : 0;
+        if (t % 4 == 0) in.x += 12;
+        step_ios_1ms(&il, &m, &p, &in);
+    }
+    assert(total_look_travel > 2500.0f);
+}
+
 int main(void)
 {
     srand(20261218);
@@ -538,6 +563,7 @@ int main(void)
     }
     verify_low_latency_retap();
     verify_displacement_preserved();
+    verify_single_dir_relay_no_steal();
     verify_random_mash();
     verify_five_retap_gears();
 
