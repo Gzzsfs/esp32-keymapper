@@ -95,10 +95,32 @@ static void handle(uint8_t cmd, const uint8_t *d, uint16_t len)
         edit_heard = xTaskGetTickCount();
         break;
     case APP_PING: {
-        uint8_t r[9] = {APP_PROTOCOL_VERSION, app_on_flags(), [8] = app_on_diag()};
+        uint8_t r[11] = {APP_PROTOCOL_VERSION, app_on_flags(), [8] = app_on_diag()};
         app_profile_rev(r + 2);
         for (int i = 0; i < 4; i++) r[4 + i] = (uint32_t)FW_BUILD >> 8 * i;
+        app_joy_rev(r + 9);
         send_frame(0x84, r, sizeof r);
+        break;
+    }
+    case APP_SET_JOY_CFG: {
+        uint8_t ok = 0;
+        if (len == 10) {
+            uint16_t cfg[8] = {d[1], d[2], d[3], d[4], d[5], (uint16_t)(d[6] | ((uint16_t)d[7] << 8)), d[8], d[9]};
+            ok = app_set_joy_cfg(EDIT_APP, d[0], cfg);
+        }
+        send_frame(0x92, &ok, 1);
+        break;
+    }
+    case APP_GET_JOY_CFG: {
+        uint8_t st;
+        uint16_t jc[8];
+        app_get_joy_cfg(&st, jc);
+        uint8_t r[10] = {
+            st, (uint8_t)jc[0], (uint8_t)jc[1], (uint8_t)jc[2], (uint8_t)jc[3],
+            (uint8_t)jc[4], (uint8_t)(jc[5] & 0xFF), (uint8_t)(jc[5] >> 8),
+            (uint8_t)jc[6], (uint8_t)jc[7],
+        };
+        send_frame(0x93, r, sizeof r);
         break;
     }
     case APP_SET_ROTATION:

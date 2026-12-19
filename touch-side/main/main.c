@@ -53,6 +53,9 @@ static bool ext_on;                         // 有用 ext_map；否則照 profil
 static hand_t hand;                         // 輪盤手勢模型（所有遊戲共用），mapper.hand 指向這裡
 static uint8_t hand_raw[HAND_MAX_LEN];      // 原始格式，供網頁讀回
 static uint16_t hand_raw_len;
+static uint8_t joy_style = JOY_STYLE_DEFAULT; // 輪盤擬真風格（存在 NVS "keymap"/"joycfg"，預設 JOY_NATURAL）
+static joy_tune_t joy_tune;                 // 輪盤擬真細調參數與延遲抬手設定
+static volatile uint8_t joy_rev, joy_writer; // 輪盤參數版本與最後寫入者（供 APP 與網頁自動同步）
 static bool edit_mode;
 static uint8_t edit_src;                    // EDIT_APP | EDIT_WEB
 static uint32_t web_edit_ms;                // 網頁最後一次要求保持編輯的時間
@@ -146,13 +149,111 @@ void app_hand_info(uint8_t out[5])
 
 static void load_hand(void)
 {
+    joy_rev = (uint8_t)esp_random();
+    joy_tune = joy_preset_tune(joy_style);
+    mapper.joy_style = joy_style;
+    mapper.joy_tune = joy_tune;
+    mapper.joy_tune_custom = true;
     static uint8_t buf[HAND_MAX_LEN];
     size_t len = sizeof buf;
     nvs_handle_t h;
     if (nvs_open("keymap", NVS_READONLY, &h) != ESP_OK) return;
+    uint8_t jblob[10];
+    size_t jlen = sizeof jblob;
+    uint8_t js;
+    if (nvs_get_blob(h, "joycfg", jblob, &jlen) == ESP_OK && (jlen == 10 || jlen == 8) && joy_style_valid(jblob[0])) {
+        joy_style = jblob[0];
+        joy_tune_t def = joy_preset_tune(joy_style);
+        joy_tune = (joy_tune_t){
+            .roam_pct = jblob[1], .angle_deg = jblob[2], .arc_pct = jblob[3],
+            .speed_pct = jblob[4], .sprint_jitter = jblob[5],
+            .hold_ms = (uint16_t)(jblob[6] | ((uint16_t)jblob[7] << 8)),
+            .curve_algo = jlen == 10 ? jblob[8] : def.curve_algo,
+            .speed_var = jlen == 10 ? jblob[9] : def.speed_var,
+        };
+        joy_tune_sanitize(&joy_tune);
+        mapper.joy_style = joy_style;
+        mapper.joy_tune = joy_tune;
+    } else if (nvs_get_u8(h, "joy", &js) == ESP_OK && joy_style_valid(js)) {
+        joy_style = mapper.joy_style = js;
+        joy_tune = mapper.joy_tune = joy_preset_tune(js);
+    }
     bool ok = nvs_get_blob(h, "hand", buf, &len) == ESP_OK && apply_hand(buf, len);
     nvs_close(h);
     if (ok) ESP_LOGI(TAG, "已載入輪盤手勢：%u 條推出、%u 條轉向", hand.n_push, hand.n_turn);
+}
+
+void app_joy_rev(uint8_t out[2]) { out[0] = joy_rev; out[1] = joy_writer; }
+
+void app_get_joy_cfg(uint8_t *style, uint16_t out[8])
+{
+    xSemaphoreTake(lock, portMAX_DELAY);
+    *style = joy_style;
+    out[0] = joy_tune.roam_pct;
+    out[1] = joy_tune.angle_deg;
+    out[2] = joy_tune.arc_pct;
+    out[3] = joy_tune.speed_pct;
+    out[4] = joy_tune.sprint_jitter;
+    out[5] = joy_tune.hold_ms;
+    out[6] = joy_tune.curve_algo;
+    out[7] = joy_tune.speed_var;
+    xSemaphoreGive(lock);
+}
+
+uint8_t app_set_joy_cfg(uint8_t source, uint8_t style, const uint16_t cfg[8])
+{
+    if (!joy_style_valid(style)) return 0;
+    xSemaphoreTake(lock, portMAX_DELAY);
+    joy_tune_t tn;
+    if (cfg) {
+        tn = (joy_tune_t){
+            .roam_pct = cfg[0] > 255 ? 255 : (uint8_t)cfg[0],
+            .angle_deg = cfg[1] > 255 ? 255 : (uint8_t)cfg[1],
+            .arc_pct = cfg[2] > 255 ? 255 : (uint8_t)cfg[2],
+            .speed_pct = cfg[3] > 255 ? 255 : (uint8_t)cfg[3],
+            .sprint_jitter = cfg[4] > 255 ? 255 : (uint8_t)cfg[4],
+            .hold_ms = cfg[5],
+            .curve_algo = cfg[6] > 255 ? 255 : (uint8_t)cfg[6],
+            .speed_var = cfg[7] > 255 ? 255 : (uint8_t)cfg[7],
+        };
+    } else {
+        tn = joy_preset_tune(style);
+        tn.hold_ms = joy_tune.hold_ms;
+        if (style == JOY_CLASSIC) tn.sprint_jitter = joy_tune.sprint_jitter;
+    }
+    joy_tune_sanitize(&tn);
+    if (mapper.joy_style != style) {
+        mapper.joy_style = style;
+        mapper.joy_launching = mapper.joy_releasing = false;
+    }
+    if (!tn.hold_ms && mapper.joy_holding) {
+        mapper.joy_holding = mapper.joy_hold_sprint = false;
+        mapper.touch[0].down = false;
+        mapper.joy_px = mapper.joy_py = mapper.joy_vx = mapper.joy_vy = mapper.joy_hx = mapper.joy_hy = mapper.joy_ahx = mapper.joy_ahy = 0;
+    }
+    joy_style = style;
+    joy_tune = tn;
+    mapper.joy_tune = tn;
+    mapper.joy_tune_custom = true;
+    joy_writer = source;
+    joy_rev++;
+    xSemaphoreGive(lock);
+
+    uint8_t blob[10] = {
+        style, tn.roam_pct, tn.angle_deg, tn.arc_pct, tn.speed_pct, tn.sprint_jitter,
+        (uint8_t)(tn.hold_ms & 0xFF), (uint8_t)(tn.hold_ms >> 8), tn.curve_algo, tn.speed_var,
+    };
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("keymap", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_blob(h, "joycfg", blob, sizeof blob);
+        if (err == ESP_OK) err = nvs_set_u8(h, "joy", style);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    ESP_LOGI(TAG, "%s寫入輪盤設定 風格=%u 曲線=%u 游走=%u 偏角=%u 不規則=%u 速度=%u 變速=%u 斜跑=%u 延遲抬手=%ums，存檔 %s",
+             source == EDIT_WEB ? "網頁" : "APP ", style, tn.curve_algo, tn.roam_pct, tn.angle_deg, tn.arc_pct, tn.speed_pct, tn.speed_var, tn.sprint_jitter, tn.hold_ms, esp_err_to_name(err));
+    return err == ESP_OK ? 1 : 2;
 }
 
 static void load_profile(void)

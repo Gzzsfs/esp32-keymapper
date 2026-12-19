@@ -276,6 +276,12 @@ button.row:active, label.row:active { background: var(--press); transition: none
   <p class="foot" id="curNote"></p>
 
   <div class="hdr">輪盤軌跡</div>
+  <section class="group" style="margin-bottom:10px">
+    <div class="row col"><div class="top"><span class="tile" style="background:#3291FF"><svg class="i" data-i="joy"></svg></span><span class="t">輪盤擬真風格<small>不規則貝塞爾／擺線、動態變速、斜跑游走與延遲抬手</small></span></div>
+      <div id="joyStyle"></div>
+      <p class="note" id="joyNote"></p>
+      <div id="joyTune"></div></div>
+  </section>
   <section class="card pv">
     <div id="hp"><canvas id="hpc"></canvas></div>
     <div id="handSt"></div>
@@ -999,7 +1005,12 @@ function panel() {
       note(box, '輪盤和奔跑鈕分開調大小，也可以拖兩個圓右邊的藍點。只用來對準遊戲圖示，奔跑時手指一樣推到奔跑鈕中心。');
       slider(box, '奔跑時斜向角度', v => Math.round(v) + '°', p.sprintAngle, 0, 80, false, v => p.sprintAngle = Math.round(v));
       note(box, '奔跑中按左或右鍵，手指繞輪盤中心往側邊轉這個角度。斜跑時停下來，就調小一點。');
+      renderSprintJitter(box);
     }
+    segments(box, '輪盤擬真風格', JOY_LABELS, joyStyle, k => applyJoyPreset(k));
+    note(box, JOY_NOTES[joyStyle]);
+    renderJoySliders(box);
+    renderJoyHold(box);
     toggle(box, '輪盤位置隨機', p.joyRangeOn, v => { p.joyRangeOn = v; if (v) P.fitRange(p); commit(); panel(); });
     note(box, p.joyRangeOn ? '每次按下方向鍵，輪盤中心在虛線框內隨機。拖動虛線框移動，拖右下角的點改大小。框比輪盤小時，輪盤固定在框的中心。'
       : '給浮動輪盤的遊戲用：每次按下方向鍵，輪盤中心在框內隨機。固定輪盤的遊戲不要開，按到圈外會沒反應。');
@@ -1624,7 +1635,108 @@ const AND_NOTE = '切換後 S3-B 會重新開機，熱點會自動打開，等�
 const RETAP_MS = [0, 12, 18, 28, 45];
 const RETAP_LABELS = ['關閉', '12ms', '18ms', '28ms', '45ms'];
 const RETAP_NOTE = '預設 18ms。開縮放玩吃雞時，同時按兩鍵再轉視角若仍會卡住就往右調大（28ms／45ms）；覺得按鍵瞬間視角有輕微頓感可試 12ms；不卡視角的遊戲或機型可選「關閉」。';
-let osNow = 0, retapMs = 18;
+const JOY_LABELS = ['經典', '競技', '自然', '深度'];
+const CURVE_LABELS = ['生理弧', '貝塞爾', 'S 擺線', '渦旋弧', '混合'];
+const CURVE_NOTES = [
+  '指腹四階肌肉阻尼單弧，貼近拇指關節自然擺動。',
+  '非對稱雙控點三階貝塞爾曲線，每次滑動隨機切換前拱、尾鉤或微反曲控點。',
+  '三階貝塞爾疊加非整數頻率手搓諧波，滑動途中走出不規則 S 型波浪微擺。',
+  '外甩螺旋膨脹＋末端迴旋收鉤，模擬快速甩指畫圈手感。',
+  '每次起步、換向與延遲抬手滑動時，在四種不規則曲線間隨機切換組合。',
+];
+// [游走%(0), 偏角°(1), 不規則度%(2), 跟手速度%(3), 斜跑±°(4), 曲線算法(5->idx6), 速度隨機%(6->idx7)]
+const JOY_PRESETS = [[0, 0, 0, 70, 0, 0, 0], [35, 6, 45, 82, 5, 1, 35], [70, 13, 72, 58, 10, 4, 62], [92, 18, 90, 44, 15, 4, 85]];
+const presetToCfg = (pr, sp, hold) => [pr[0], pr[1], pr[2], pr[3], sp, hold, pr[5], pr[6]];
+const JOY_NOTES = [
+  '經典 8 向分段圓弧與微動（舊版手感；下方亦可自由切換貝塞爾／S 擺線、動態變速、斜跑隨機與延遲抬手）。',
+  '雙控點貝塞爾＋35% 動態變速，起步與急停最俐落（適度游走橢圓、無尖角折返）。',
+  '預設推薦。混合不規則曲線＋62% 滑動動態變速＋游走圓心自由橢圓海（每圈不重疊）＋U 型掉頭無尖角，兼具真手軌跡與跟手操控。',
+  '最大跨度游走圓心＋混合不規則手搓曲線＋85% 大幅忽快忽慢動態變速，指針軌跡變化最奔放。',
+];
+let osNow = 0, retapMs = 18, joyStyle = 2, joyCfg = presetToCfg(JOY_PRESETS[2], 10, 0), joyHoldMem = 300;
+const joyTabs = tabs(JOY_LABELS, 2, k => applyJoyPreset(k));
+$('#joyStyle').append(joyTabs);
+$('#joyNote').textContent = JOY_NOTES[joyStyle];
+function joyCustom() {
+  const pr = JOY_PRESETS[joyStyle] || JOY_PRESETS[2];
+  return [0, 1, 2, 3].some(i => joyCfg[i] !== pr[i]) || (joyStyle > 0 && joyCfg[4] !== pr[4]) || joyCfg[6] !== pr[5] || joyCfg[7] !== pr[6];
+}
+function joySlider(to, name, fmt, idx, lo, hi, step = 1) {
+  const snap = v => clamp(Math.round(v / step) * step, lo, hi);
+  const out = el('span', {}, fmt(joyCfg[idx]));
+  field(to, name, out, sliderEl(clamp((joyCfg[idx] - lo) / (hi - lo), 0, 1),
+    t => { const v = snap(lo + t * (hi - lo)); joyCfg[idx] = v; out.textContent = fmt(v); },
+    () => saveJoyCfg()));
+}
+function renderJoySliders(to) {
+  segments(to, '滑動曲線算法', CURVE_LABELS, joyCfg[6], c => {
+    joyCfg[6] = c;
+    if (c > 0 && !joyCfg[2]) joyCfg[2] = 55;
+    saveJoyCfg();
+  });
+  note(to, CURVE_NOTES[joyCfg[6]] || CURVE_NOTES[4]);
+  if (joyStyle > 0) {
+    joySlider(to, '圈幅與圓心游走', v => v + '%', 0, 0, 100, 1);
+    joySlider(to, '方向隨機偏角', v => v + '°', 1, 0, 25, 1);
+  }
+  if (joyStyle > 0 || joyCfg[6] > 0) {
+    joySlider(to, '曲線彎曲與不規則度', v => v + '%', 2, 0, 100, 1);
+  }
+  if (joyStyle > 0) {
+    joySlider(to, '整體跟手速度', v => v + '%', 3, 10, 100, 1);
+  }
+  joySlider(to, '滑動速度隨機變化', v => v ? v + '%' : '固定', 7, 0, 100, 1);
+  note(to, '控制單次滑動過程中的忽快忽慢程度（起手爆發、中途微頓與次段加速）以及每筆快慢差異，拒絕固定等速滑動；不規則度控制貝塞爾控點歪斜與擺線波幅。');
+  if (joyCustom()) to.append(el('button', { className: 'btn wide', style: 'margin-top:12px', textContent: '恢復此檔預設參數', on: { click: () => applyJoyPreset(joyStyle) } }));
+}
+function renderSprintJitter(to) {
+  joySlider(to, '斜向奔跑隨機範圍', v => v ? '±' + v + '°' : '關閉', 4, 0, 30, 1);
+  note(to, '單次按住斜向奔跑（Shift＋左前／右前）期間，角度在此範圍內持續平滑往復游走，而非只在按下時抽一次；0° 為固定角度。');
+}
+function renderJoyHold(to) {
+  toggle(to, '輪盤延遲抬手', joyCfg[5] > 0, on => {
+    if (on) joyCfg[5] = joyHoldMem || 300;
+    else { if (joyCfg[5] > 0) joyHoldMem = joyCfg[5]; joyCfg[5] = 0; }
+    saveJoyCfg();
+  });
+  if (joyCfg[5] > 0) joySlider(to, '延遲抬手時間', v => v + ' ms', 5, 40, 2000, 20);
+  note(to, '模擬真手拇指不頻繁離屏：放開方向鍵後先滑回輪盤中心停住（角色立即停步），在延遲時間內按其他方向鍵會直接滑過去而不重新抬手按下；超過時間未按鍵才抬起手指。');
+}
+function refreshJoyUI() {
+  joyTabs.select(joyStyle);
+  $('#joyNote').textContent = JOY_NOTES[joyStyle];
+  const box = $('#joyTune');
+  box.replaceChildren();
+  renderJoySliders(box);
+  renderSprintJitter(box);
+  renderJoyHold(box);
+  if (sel === JOY) panel();
+}
+refreshJoyUI();
+function applyJoyPreset(k) {
+  const pr = JOY_PRESETS[k] || JOY_PRESETS[2];
+  const keepHold = joyCfg[5], keepSp = k === 0 ? joyCfg[4] : pr[4];
+  joyStyle = k;
+  joyCfg = presetToCfg(pr, keepSp, keepHold);
+  saveJoyCfg();
+}
+let joySaved = [joyStyle, ...joyCfg];
+async function saveJoyCfg() {
+  const prev = joySaved;
+  refreshJoyUI();
+  const cur = [joyStyle, ...joyCfg];
+  try {
+    const r = await (await fetch('/api/joy', { method: 'POST', body: cur.join(',') })).json();
+    if (!r.ok) throw Error();
+    joySaved = cur;
+    toast('已存好，馬上生效');
+  } catch (e) {
+    joyStyle = prev[0];
+    joyCfg = prev.slice(1);
+    refreshJoyUI();
+    toast('沒有存好，請再試一次');
+  }
+}
 const retapIdx = () => { const k = RETAP_MS.indexOf(retapMs); return k < 0 ? 2 : k; };
 const retapTabs = tabs(RETAP_LABELS, 2, k => saveRetap(RETAP_MS[k]));
 $('#retap').append(retapTabs);
@@ -1698,6 +1810,18 @@ fetch('/api/info').then(r => r.json()).then(i => {
   cursorUI();
   if (i.dummy) dummy = { x: i.dummy[0], y: i.dummy[1] };
   if (i.retap !== undefined && RETAP_MS.includes(i.retap)) { retapMs = i.retap; retapTabs.select(retapIdx()); }
+  if (i.joy !== undefined && i.joy >= 0 && i.joy < JOY_LABELS.length) {
+    joyStyle = i.joy;
+    const pr = JOY_PRESETS[joyStyle] || JOY_PRESETS[2];
+    if (Array.isArray(i.joycfg) && i.joycfg.length === 8) {
+      joyCfg = i.joycfg.map(x => Number(x) || 0);
+      if (joyCfg[5] > 0) joyHoldMem = joyCfg[5];
+    } else {
+      joyCfg = presetToCfg(pr, pr[4], 0);
+    }
+    joySaved = [joyStyle, ...joyCfg];
+    refreshJoyUI();
+  }
   draw(true);
   if (i.up === undefined) return;                       // 舊韌體沒有診斷
   const d = $('#diag');
