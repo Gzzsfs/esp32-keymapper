@@ -46,7 +46,7 @@ void app_cursor_rate(uint8_t fps);
 void app_cursor_state(uint8_t out[5]);
 void app_get_dummy(uint16_t *x, uint16_t *y);                                     // iOS 墊底手指位置（遊戲畫面比例 0..65535）
 bool app_set_dummy(uint16_t x, uint16_t y);
-uint8_t app_get_retap(void);                                                       // iOS 三指防卡視角抬手檔位（0/12/18/28/45 ms，預設 18）
+uint8_t app_get_retap(void);                                                       // iOS 三指防卡視角抬手檔位（0/12/18/28/45 ms，預設 0 關閉）
 bool app_set_retap(uint8_t ms);
 void app_joy_rev(uint8_t out[2]);                                                  // [輪盤參數版本, 最後寫入者]
 void app_get_joy_cfg(uint8_t *style, uint16_t out[8]);                             // 輪盤風格與 8 項參數 [游走%, 偏角°, 不規則度%, 速度%, 斜跑±°, 延遲抬手ms, 曲線算法, 速度隨機%]

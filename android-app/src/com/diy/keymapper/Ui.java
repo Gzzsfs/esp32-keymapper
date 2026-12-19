@@ -608,7 +608,7 @@ final class Ui {
             g = group(to, null, groupColor);
             ((LinearLayout.LayoutParams) g.getLayoutParams()).topMargin = px(20);
             segments(g, "手指滑到視角區邊緣時", new String[]{"單指", "雙指接力", "單指穩定"}, p.lookMode, k -> { p.lookMode = k; changed.run(); });
-            footer(to, "單指最通用。雙指接力最順，但部分遊戲不支援。視角偶爾不動時用單指穩定。");
+            footer(to, "預設「雙指接力」轉視角最順滑無停頓，若部分遊戲不支援可改「單指」；視角偶爾不動時用「單指穩定」。");
             int[] ms = {0, 2, 4, 8};
             int at = 0;
             for (int i = 0; i < ms.length; i++) if (ms[i] == p.touchMs) at = i;
@@ -622,7 +622,7 @@ final class Ui {
         slider(to, "垂直靈敏度", "%.2f", p.sensY, .05f, 10, true, v -> p.sensY = v, changed);
         note(to, "快速轉向會卡時，先調高遊戲內的視角靈敏度，再調低這裡。手指滑的距離變短，換手就少。", sub);
         segments(to, "手指滑到視角區邊緣時", new String[]{"單指", "雙指接力", "單指穩定"}, p.lookMode, k -> { p.lookMode = k; changed.run(); });
-        note(to, "單指最通用。雙指接力最順，但部分遊戲不支援。視角偶爾不動時用單指穩定。", sub);
+        note(to, "預設「雙指接力」轉視角最順滑無停頓，若部分遊戲不支援可改「單指」；視角偶爾不動時用「單指穩定」。", sub);
         int[] ms = {0, 2, 4, 8};
         int at = 0;
         for (int i = 0; i < ms.length; i++) if (ms[i] == p.touchMs) at = i;
