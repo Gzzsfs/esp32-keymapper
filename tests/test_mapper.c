@@ -863,18 +863,32 @@ int main(void)
             P.sprint_percent = 0;
         }
 
-        // 2b. 按住單一方向時：慢速橢圓微旋渦＋游走圓心產生肉眼清楚可見的自由曲線漂移（無定點停死）
-        {
-            reset(); M.joy_style = JOY_NATURAL; M.offset_seed = 86420u;
-            S.keys[0] = 0x1A; step(200);
-            float h_rmin = 9, h_rmax = 0, h_amin = 9, h_amax = -9;
+        // 2b. 按住單一方向穩態：既有指腹活體微顫（不死點），又自動收斂在 <10px 內（遠低於 Android 24px 三指手勢閾值），且推出峰值速度溫和擬真
+        for (int st = JOY_CRISP; st <= JOY_DEEP; st++) {
+            reset(); M.joy_style = (uint8_t)st; M.offset_seed = 86420u + (uint32_t)st * 977u;
+            S.keys[0] = 0x1A;
+            float peak_push_v = 0.f;
+            touch_t prev = M.touch[0];
+            for (int i = 0; i < 260; i++) {
+                step(1);
+                if (prev.down && M.touch[0].down) {
+                    float v = hypotf((M.touch[0].x - prev.x) * P.screen_w, (M.touch[0].y - prev.y) * P.screen_h);
+                    peak_push_v = fmaxf(peak_push_v, v);
+                }
+                prev = M.touch[0];
+            }
+            assert(peak_push_v < 3.2f);   // < 3200 px/s，杜絕 6600 px/s 超音速快甩誤觸系統手勢
+            float ax0 = M.touch[0].x * P.screen_w, ay0 = M.touch[0].y * P.screen_h;
+            float xmin_px = ax0, xmax_px = ax0, ymin_px = ay0, ymax_px = ay0, max_disp = 0.f;
             for (int i = 0; i < 2400; i++) {
                 step(1);
-                float rr = hypotf(M.joy_px, M.joy_py), aa = atan2f(M.joy_py, M.joy_px);
-                h_rmin = fminf(h_rmin, rr); h_rmax = fmaxf(h_rmax, rr);
-                h_amin = fminf(h_amin, aa); h_amax = fmaxf(h_amax, aa);
+                float cx = M.touch[0].x * P.screen_w, cy = M.touch[0].y * P.screen_h;
+                xmin_px = fminf(xmin_px, cx); xmax_px = fmaxf(xmax_px, cx);
+                ymin_px = fminf(ymin_px, cy); ymax_px = fmaxf(ymax_px, cy);
+                max_disp = fmaxf(max_disp, hypotf(cx - ax0, cy - ay0));
             }
-            assert((h_rmax - h_rmin) > 0.14f && (h_amax - h_amin) > 0.12f);
+            float span_px = hypotf(xmax_px - xmin_px, ymax_px - ymin_px);
+            assert(span_px > 2.5f && max_disp < 10.5f);
             S.keys[0] = 0; step(30);
         }
 
@@ -1247,6 +1261,77 @@ int main(void)
                     assert(M.touch[0].y >= 0.025f && M.touch[0].y <= 0.966f);
                 }
             }
+        }
+
+        // 16. 群友實戰回歸：三鍵齊按（W + 左鍵 + 空白鍵）與兩鍵加移動滑鼠（W + 空白鍵 + 滑鼠視角）在競技／自然／深度三檔下
+        //     均進入與經典模式同級的三指防手勢護欄（穩態位移 <7px、滑鼠不連動拉扯輪盤指、放開方向鍵 0ms 立即抬起、斜跑游走自動凍結無跳變）
+        for (int st = JOY_CRISP; st <= JOY_DEEP; st++) {
+            // a) 三鍵同時拍下：全程 3 指在場，推出速度溫和、穩態偏移 <7px，放開 W 當拍 0ms 立即抬指
+            reset(); M.joy_style = (uint8_t)st; M.offset_seed = 202612190u + (uint32_t)st;
+            S.keys[0] = 0x1A; S.keys[1] = 0x2C; S.buttons = 1;
+            float peak_v = 0.f;
+            touch_t prev = M.touch[0];
+            for (int t = 0; t < 240; t++) {
+                step(1);
+                assert(downs() == 3 && M.touch[0].down);
+                if (prev.down) {
+                    float v = hypotf((M.touch[0].x - prev.x) * P.screen_w, (M.touch[0].y - prev.y) * P.screen_h);
+                    peak_v = fmaxf(peak_v, v);
+                }
+                prev = M.touch[0];
+            }
+            assert(peak_v < 2.8f);
+            float x0 = M.touch[0].x * P.screen_w, y0 = M.touch[0].y * P.screen_h, disp3 = 0.f;
+            for (int t = 0; t < 1500; t++) {
+                step(1);
+                assert(downs() == 3);
+                disp3 = fmaxf(disp3, hypotf(M.touch[0].x * P.screen_w - x0, M.touch[0].y * P.screen_h - y0));
+            }
+            assert(disp3 < 7.0f);
+            S.keys[0] = 0; step(1);
+            assert(!M.touch[0].down && downs() == 2);
+            S.keys[1] = 0; S.buttons = 0; step(30);
+
+            // b) 兩鍵按住（W + 空白鍵）再移動滑鼠湊成 3 指（覆蓋單指換手與雙指接力）：滑鼠大幅甩動絕不拉扯 touch[0]，且不產生瞬間跳變
+            for (int lm = 0; lm < 2; lm++) {
+                uint8_t old_lm = P.look_mode;
+                P.look_mode = lm ? LOOK_RELAY : 0;
+                reset(); M.joy_style = (uint8_t)st; M.offset_seed = 909090u + (uint32_t)st;
+                S.keys[0] = 0x1A; S.keys[1] = 0x2C; step(260);
+                assert(downs() == 2);
+                float mx0 = M.touch[0].x * P.screen_w, my0 = M.touch[0].y * P.screen_h, mdisp = 0.f;
+                for (int t = 0; t < 600; t++) {
+                    S.x += (t < 300) ? 16 : -16;
+                    step(1);
+                    assert(M.touch[0].down && (!lm || downs() >= 3));
+                    mdisp = fmaxf(mdisp, hypotf(M.touch[0].x * P.screen_w - mx0, M.touch[0].y * P.screen_h - my0));
+                }
+                assert(mdisp < 7.0f);
+                S.keys[0] = S.keys[1] = 0; step(350);
+                P.look_mode = old_lm;
+            }
+
+            // c) 斜向奔跑游走中（Shift+W+D）新按第 2、3 指（空白鍵＋滑鼠）：不跳變且立即凍結斜跑大擺幅
+            P.sprint_percent = 200; P.sprint_angle = 45;
+            reset(); M.joy_style = (uint8_t)st; M.joy_tune_custom = true;
+            M.joy_tune = joy_preset_tune((uint8_t)st); M.joy_tune.sprint_jitter = 15;
+            M.offset_seed = 717171u + (uint32_t)st;
+            S.mods = 2; S.keys[0] = 0x1A; S.keys[1] = 0x07; step(320);
+            float sx0 = M.touch[0].x * P.screen_w, sy0 = M.touch[0].y * P.screen_h;
+            S.keys[2] = 0x2C; S.buttons = 1;
+            float sdisp = 0.f, px = sx0, py = sy0;
+            for (int t = 0; t < 900; t++) {
+                S.x += (t & 1) ? 8 : -8;
+                step(1);
+                float cx = M.touch[0].x * P.screen_w, cy = M.touch[0].y * P.screen_h;
+                assert(hypotf(cx - px, cy - py) < 2.2f);
+                if (t == 80) { sx0 = cx; sy0 = cy; }
+                if (t > 80) sdisp = fmaxf(sdisp, hypotf(cx - sx0, cy - sy0));
+                px = cx; py = cy;
+            }
+            assert(sdisp < 7.0f);
+            S.keys[0] = S.keys[1] = S.keys[2] = 0; S.mods = 0; S.buttons = 0; step(350);
+            P.sprint_percent = 0;
         }
 
         // 隨機切換四檔、自訂參數、五種曲線、動態變速、延遲抬手、方向、奔跑與滑鼠位移 40000 步：座標永遠合法無 NaN

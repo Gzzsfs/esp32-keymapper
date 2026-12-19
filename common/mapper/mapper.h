@@ -108,7 +108,7 @@ typedef struct {
     bool joy_has_raw;                      // 已記錄上一次按鍵原始角度
     int8_t joy_turn_dir;                   // 連續轉向方向（+1 順時針、-1 逆時針、0 無）
     uint16_t joy_turn_gap;                 // 最近兩次同向 45° 換鍵間隔（ms）
-    uint32_t joy_last_ms, joy_rel_ms, joy_turn_ms, joy_idle_ms;
+    uint32_t joy_last_ms, joy_rel_ms, joy_turn_ms, joy_idle_ms, joy_dir_ms;
     float joy_vx, joy_vy;                  // 擬真輪盤連續速度（半徑／ms）
     float joy_ahx, joy_ahy;                // 四階筆鋒前級平滑錨點（確保加速度連續無尖角）
     float joy_bias_a, joy_arch_k;          // 自然基準角偏置（rad）、本段內外弧曲率
