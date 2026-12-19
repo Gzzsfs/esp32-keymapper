@@ -69,7 +69,7 @@ final class Profile {
     float joyRangeX = .04f, joyRangeY = .38f, joyRangeW = .3f, joyRangeH = .58f;
     float lookX = .48f, lookY = .12f, lookW = .34f, lookH = .62f;
     float sensX = 1f, sensY = 1f;                                 // 每個鼠標計數移動的像素
-    int lookMode = 0;                                             // 邊緣換手：0 單指 1 雙指接力 2 單指穩定
+    int lookMode = 1;                                             // 邊緣換手：0 單指 1 雙指接力（預設） 2 單指穩定
     int touchMs = 0;                                              // 觸控回報最短間隔（毫秒），0 = 每毫秒；有些遊戲收太密會卡
     final List<Node> nodes = new ArrayList<>();
 

@@ -380,7 +380,7 @@ static void verify_random_mash(void)
     kmlink_state_t in = {.session = 1, .flags = KMLINK_F_KEYBOARD | KMLINK_F_MOUSE};
 
     usb_busy_pct = 30;
-    check_camera_law = true;
+    check_camera_law = (cur_retap_ms > 0);
     for (int i = 0; i < 200000; i++) {
         if (rand() % 30 == 0) in.keys[0] = (rand() % 2) ? 0x1A : 0; // W
         if (rand() % 35 == 0) in.keys[1] = (rand() % 2) ? 0x14 : 0; // Q
@@ -467,51 +467,53 @@ static void verify_ios_custom_cursor(void)
 }
 
 // 驗證五個預設檔位（0 關閉／12／18／28／45 ms）：
-//   1. 僅這五個合法值通過 ios_look_retap_valid，預設為 18ms；
-//   2. 0ms（關閉）時完全不抬起視角指（0 停頓），同時 usb.c 雙墊底仍確保 0 次三指報告；
+//   1. 僅這五個合法值通過 ios_look_retap_valid，刷入韌體預設為 0ms（關閉，僅用墊底鍵）；
+//   2. 0ms（關閉）時完全不抬起視角指（0 停頓），同時 usb.c 雙墊底仍確保 0 次三指報告（含預設雙指接力 LOOK_RELAY）；
 //   3. 12 / 18 / 28 / 45 ms 四檔各自的首筆位移延遲嚴格對齊檔位區間，且全部遵守防搶視角鐵律。
 static void verify_five_retap_gears(void)
 {
-    assert(IOS_LOOK_RETAP_DEFAULT == 18);
+    assert(IOS_LOOK_RETAP_DEFAULT == 0);
     const uint8_t gears[5] = {0, 12, 18, 28, 45};
     for (int v = 0; v < 256; v++) {
         bool expect = (v == 0 || v == 12 || v == 18 || v == 28 || v == 45);
         assert(ios_look_retap_valid((uint8_t)v) == expect);
     }
 
-    for (int g = 0; g < 5; g++) {
-        cur_retap_ms = gears[g];
-        flush_all_up(LOOK_STEADY);
-        profile_t p = make_pubg_ipad_profile(LOOK_STEADY);
-        mapper_t m;
-        init_ios_mapper(&m);
-        ios_look_t il = {0};
-        kmlink_state_t in = {.session = 1, .flags = KMLINK_F_KEYBOARD | KMLINK_F_MOUSE};
-        check_camera_law = (cur_retap_ms > 0);
+    for (int mode = LOOK_RELAY; mode <= LOOK_STEADY; mode++) {
+        for (int g = 0; g < 5; g++) {
+            cur_retap_ms = gears[g];
+            flush_all_up(mode);
+            profile_t p = make_pubg_ipad_profile(mode);
+            mapper_t m;
+            init_ios_mapper(&m);
+            ios_look_t il = {0};
+            kmlink_state_t in = {.session = 1, .flags = KMLINK_F_KEYBOARD | KMLINK_F_MOUSE};
+            check_camera_law = (cur_retap_ms > 0);
 
-        step_ios_1ms(&il, &m, &p, &in);
-        in.keys[0] = 0x1A; // W
-        for (int i = 0; i < 60; i++) { in.x += 2; step_ios_1ms(&il, &m, &p, &in); }
-
-        uint32_t t_press_q = T + 1;
-        last_look_move_ms = 0;
-        in.keys[1] = 0x14; // + Q
-        uint32_t first_move = 0;
-        bool got_move = false, ever_lifted = false;
-        for (int i = 0; i < 90; i++) {
-            in.x += 2;
             step_ios_1ms(&il, &m, &p, &in);
-            if (!m.touch[1].down) ever_lifted = true;
-            if (!got_move && last_look_move_ms >= t_press_q) {
-                got_move = true;
-                first_move = last_look_move_ms - t_press_q;
+            in.keys[0] = 0x1A; // W
+            for (int i = 0; i < 60; i++) { in.x += 2; step_ios_1ms(&il, &m, &p, &in); }
+
+            uint32_t t_press_q = T + 1;
+            last_look_move_ms = 0;
+            in.keys[1] = 0x14; // + Q
+            uint32_t first_move = 0;
+            bool got_move = false, ever_lifted = false;
+            for (int i = 0; i < 90; i++) {
+                in.x += 2;
+                step_ios_1ms(&il, &m, &p, &in);
+                if (!m.touch[1].down && !(mode == LOOK_RELAY && m.touch[2].down)) ever_lifted = true;
+                if (!got_move && last_look_move_ms >= t_press_q) {
+                    got_move = true;
+                    first_move = last_look_move_ms - t_press_q;
+                }
             }
-        }
-        assert(got_move);
-        if (cur_retap_ms == 0) {
-            assert(!ever_lifted && first_move <= 8);
-        } else {
-            assert(ever_lifted && first_move >= cur_retap_ms && first_move <= (uint32_t)cur_retap_ms + 11);
+            assert(got_move);
+            if (cur_retap_ms == 0) {
+                assert(!ever_lifted && first_move <= 8);
+            } else {
+                assert(ever_lifted && first_move >= cur_retap_ms && first_move <= (uint32_t)cur_retap_ms + 11);
+            }
         }
     }
     cur_retap_ms = IOS_LOOK_RETAP_DEFAULT;
@@ -522,15 +524,22 @@ int main(void)
     srand(20261218);
     memset(report_hist, 0, sizeof report_hist);
 
+    // 1. 先測刷入韌體預設狀態（IOS_LOOK_RETAP_DEFAULT = 0 關閉三指防卡屏＋僅用墊底鍵＋預設雙指接力）
+    cur_retap_ms = IOS_LOOK_RETAP_DEFAULT;
+    assert(cur_retap_ms == 0);
+    verify_ios_custom_cursor();
+    verify_random_mash();
+
+    // 2. 再測開啟《和平精英》三指防卡視角（18ms 檔位）與五檔切換
+    cur_retap_ms = 18;
     for (int mode = 0; mode <= 2; mode++) {
         run_combat_scenarios(mode, 0, false);
         run_combat_scenarios(mode, 25, true);
     }
     verify_low_latency_retap();
-    verify_five_retap_gears();
     verify_displacement_preserved();
-    verify_ios_custom_cursor();
     verify_random_mash();
+    verify_five_retap_gears();
 
     assert(report_hist[3] == 0);
     printf("iOS 防三指卡視角與低頓挫測試全部通過（各觸點數報告分佈：1指=%d 2指=%d 3指=%d 4指=%d 5指=%d 6指=%d 7指=%d）\n",

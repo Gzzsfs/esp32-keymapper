@@ -7,6 +7,7 @@ const [p1, p2, p3, p4, p5] = process.argv.slice(2).map(f => new Uint8Array(fs.re
 
 // 和 Dump.java 的 p 相同的內容
 const p = P.defaults();
+assert.strictEqual(p.lookMode, 1);
 p.rotation = 3; p.screenW = 2712; p.screenH = 1220; p.sensX = 1.5; p.sensY = .05; p.lookMode = 1; p.sprintOn = true; p.sprintReach = 3.45;
 const n = P.node(P.SWIPE, 0xE1, 1, 0); n.x2 = .25; n.y2 = 1; p.nodes.push(n);
 p.cursorX = .25; p.cursorY = .75; p.sprintAngle = 30; p.touchMs = 4;

@@ -53,7 +53,7 @@ static volatile int8_t active_src = -1;     // 目前用哪個來源，-1 = 都�
 static portMUX_TYPE src_lock = portMUX_INITIALIZER_UNLOCKED;
 
 static SemaphoreHandle_t lock;              // 保護以下設定和映射狀態
-static profile_t profile;
+static profile_t profile = {.look_mode = LOOK_RELAY};
 static uint8_t raw[PROFILE_MAX_LEN];        // 原始 profile，供 APP 讀回
 static uint16_t raw_len;
 static volatile uint8_t revision;           // 每寫入一次加一；開機時隨機，APP 和網頁看到變了就重新讀取
@@ -280,7 +280,10 @@ static void load_profile(void)
         nvs_close(h);
     }
     revision = (uint8_t)esp_random();
-    if (!ok) mapper.game_mode = false;      // 還沒設定鍵位時不輸出觸控
+    if (!ok) {
+        profile.look_mode = LOOK_RELAY;
+        mapper.game_mode = false;      // 還沒設定鍵位時不輸出觸控
+    }
     ESP_LOGI(TAG, "%s", ok ? "已載入鍵位" : "沒有鍵位，等待 APP 寫入");
 }
 
@@ -451,7 +454,7 @@ static void cmd_feed(cmd_rx_t *c, uint8_t b)
 // iOS 墊底手指的位置（遊戲畫面比例，和鍵位同一個座標），存在 NVS "usb"/"dummy"（x 高 16 位、y 低 16 位）。
 // 網頁上拖動「墊底」標記設定；預設遊戲畫面正上方邊緣
 static volatile uint16_t dummy_gx = 32768, dummy_gy = 655;
-// iOS 開縮放三指防卡視角抬手檔位（0 關閉／12／18／28／45 ms，預設 18 ms），存在 NVS "usb"/"retap"
+// iOS 開縮放三指防卡視角抬手檔位（0 關閉／12／18／28／45 ms，預設 0 關閉），存在 NVS "usb"/"retap"
 static volatile uint8_t ios_retap_ms = IOS_LOOK_RETAP_DEFAULT;
 
 static void load_dummy(void)

@@ -1025,7 +1025,7 @@ function panel() {
     slider(box, '垂直靈敏度', v => v.toFixed(2), p.sensY, .05, 10, true, v => p.sensY = v);
     note(box, '快速轉向會卡時，先調高遊戲內的視角靈敏度，再調低這裡。手指滑的距離變短，換手就少。');
     segments(box, '手指滑到視角區邊緣時', ['單指', '雙指接力', '單指穩定'], p.lookMode, k => { p.lookMode = k; commit(); panel(); });
-    note(box, '單指最通用。雙指接力最順，但部分遊戲不支援。視角偶爾不動時用單指穩定。');
+    note(box, '預設「雙指接力」轉視角最順滑無停頓，若部分遊戲不支援可改「單指」；視角偶爾不動時用「單指穩定」。');
     const ms = [0, 2, 4, 8];
     segments(box, '觸控回報率（次／秒）', ['1000', '500', '250', '125'], Math.max(0, ms.indexOf(p.touchMs)), k => { p.touchMs = ms[k]; commit(); panel(); });
     note(box, '轉視角會卡、換手方式都試過時，調低試試。按下和放開不受影響。');
@@ -1670,7 +1670,7 @@ const IOS_NOTE = 'iPhone／iPad 要打開「設定 → 輔助使用 → 縮放�
 const AND_NOTE = P4 ? '選這塊板接的手機，按「完成」回遊戲後生效。' : '切換後 S3-B 會重新開機，熱點會自動打開，等幾秒再回到這個網頁。';
 const RETAP_MS = [0, 12, 18, 28, 45];
 const RETAP_LABELS = ['關閉', '12ms', '18ms', '28ms', '45ms'];
-const RETAP_NOTE = '預設 18ms。開縮放玩吃雞時，同時按兩鍵再轉視角若仍會卡住就往右調大（28ms／45ms）；覺得按鍵瞬間視角有輕微頓感可試 12ms；不卡視角的遊戲或機型可選「關閉」。';
+const RETAP_NOTE = '預設「關閉」（一般遊戲只用「墊底」鍵防縮放攔截，無抬手停頓）。《和平精英》等開縮放同時按兩鍵轉視角會卡屏的遊戲，請開 18ms（仍會卡可調 28ms／45ms，覺得有微頓可試 12ms）。';
 const JOY_LABELS = ['經典', '競技', '自然', '深度'];
 const CURVE_LABELS = ['生理弧', '貝塞爾', 'S 擺線', '渦旋弧', '混合'];
 const CURVE_NOTES = [
@@ -1689,7 +1689,7 @@ const JOY_NOTES = [
   '預設推薦。混合不規則曲線＋62% 滑動動態變速＋游走圓心自由橢圓海（每圈不重疊）＋U 型掉頭無尖角，兼具真手軌跡與跟手操控。',
   '最大跨度游走圓心＋混合不規則手搓曲線＋85% 大幅忽快忽慢動態變速，指針軌跡變化最奔放。',
 ];
-let osNow = 0, retapMs = 18, joyStyle = 2, joyCfg = presetToCfg(JOY_PRESETS[2], 10, 0), joyHoldMem = 300;
+let osNow = 0, retapMs = 0, joyStyle = 2, joyCfg = presetToCfg(JOY_PRESETS[2], 10, 0), joyHoldMem = 300;
 const joyTabs = tabs(JOY_LABELS, 2, k => applyJoyPreset(k));
 $('#joyStyle').append(joyTabs);
 $('#joyNote').textContent = JOY_NOTES[joyStyle];
@@ -1773,8 +1773,8 @@ async function saveJoyCfg() {
     toast('沒有存好，請再試一次');
   }
 }
-const retapIdx = () => { const k = RETAP_MS.indexOf(retapMs); return k < 0 ? 2 : k; };
-const retapTabs = tabs(RETAP_LABELS, 2, k => saveRetap(RETAP_MS[k]));
+const retapIdx = () => { const k = RETAP_MS.indexOf(retapMs); return k < 0 ? 0 : k; };
+const retapTabs = tabs(RETAP_LABELS, 0, k => saveRetap(RETAP_MS[k]));
 $('#retap').append(retapTabs);
 $('#retapNote').textContent = RETAP_NOTE;
 async function saveRetap(ms) {

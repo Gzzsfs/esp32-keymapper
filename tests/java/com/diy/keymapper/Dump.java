@@ -16,6 +16,7 @@ public class Dump {
 
     public static void main(String[] a) throws Exception {
         Profile p = Profile.defaults("t");
+        check(p.lookMode == 1);
         // 選鍵分組要剛好涵蓋全部按鍵，不漏不重
         java.util.List<Integer> all = new java.util.ArrayList<>();
         for (int[] g : Keys.GROUPS.values()) for (int c : g) all.add(c);
