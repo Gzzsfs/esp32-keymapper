@@ -78,6 +78,8 @@ typedef struct {
     // 接力重疊期間新指也跟著動（按下停 LOOK_SETTLE_MS 後和舊指同步位移）：遊戲若改跟最新按下的手指，
     // 重疊期間轉動也不會停。2026-12-10 iOS 實測接力本身沒有空檔，但新指要原地停 38–46 ms，推測是黏手的原因
     bool relay_follow;
+    // iOS 防卡視角下，單按 1 個方向鍵且墊底尚未鎖定時，暫停雙指接力重疊以避免湊出第 3 指半途拍下墊底搶視角
+    bool suppress_relay;
     // 視角手指按下（起步、換手）後，累積的位移分幾步補完（每步約 1 ms）。預設 12；iOS 用 3（2026-12-10 實測起步較跟手）
     uint8_t catchup_window;
     bool relay_moving;                     // relay_follow：新指已經開始跟動

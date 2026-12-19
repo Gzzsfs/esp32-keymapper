@@ -1219,6 +1219,36 @@ int main(void)
             assert((t_max - t_min) >= 12 && variable_strokes >= 28);
         }
 
+        // 15. 回歸測試：極端 iPad 4:3／16:9 大輪盤＋開啟切換奔跑＋深度隨機下，絕不貼死螢幕邊緣手勢區、絕不越界衝入右半屏視角框
+        {
+            profile_t ipad = P;
+            ipad.screen_w = 2388; ipad.screen_h = 1668;
+            ipad.joy_x = F(.19); ipad.joy_y = F(.78); ipad.joy_r = F(.20);
+            ipad.look_x = F(.48); ipad.look_w = F(.34);
+            ipad.sprint_percent = 280; ipad.sprint_toggle = true;
+            mapper_init(&M);
+            M.joy_style = JOY_DEEP;
+            M.sprint_latched = true;
+            M.offset_seed = 0x20261219u;
+            memset(&S, 0, sizeof S);
+            static const uint8_t dirs8[][2] = {
+                {0x1A, 0}, {0x1A, 0x07}, {0x07, 0}, {0x16, 0x07},
+                {0x16, 0}, {0x16, 0x04}, {0x04, 0}, {0x1A, 0x04},
+                {0x1A, 0}, {0x16, 0}, {0x04, 0}, {0x07, 0},
+            };
+            for (int t = 0; t < 8000; t++) {
+                int idx = (t / 110) % 12;
+                S.keys[0] = dirs8[idx][0];
+                S.keys[1] = dirs8[idx][1];
+                if (t % 4 == 0) S.x += 10;
+                mapper_step(&M, &ipad, &S, ++now);
+                if (M.touch[0].down) {
+                    assert(M.touch[0].x >= 0.025f && M.touch[0].x <= 0.450f);
+                    assert(M.touch[0].y >= 0.025f && M.touch[0].y <= 0.966f);
+                }
+            }
+        }
+
         // 隨機切換四檔、自訂參數、五種曲線、動態變速、延遲抬手、方向、奔跑與滑鼠位移 40000 步：座標永遠合法無 NaN
         P.sprint_percent = 220;
         for (int i = 0; i < 40000; i++) {

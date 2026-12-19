@@ -1039,7 +1039,7 @@ function panel() {
     note(box, '拖到遊戲裡沒有按鈕、也不會轉視角的地方，例如截圖上空白的邊角。放在視角範圍裡，轉視角會變黏。拖完自動存到 S3-B，不用按保存。');
     segments(box, '三指防卡視角', RETAP_LABELS, retapIdx(), k => saveRetap(RETAP_MS[k]));
     note(box, RETAP_NOTE);
-    box.append(el('button', { className: 'btn wide', textContent: '放回正上方', on: { click: () => { dummy.x = .5; dummy.y = .01; saveDummy(); draw(); } } }));
+    box.append(el('button', { className: 'btn wide', textContent: '放回預設上方', on: { click: () => { dummy.x = .35; dummy.y = .01; saveDummy(); draw(); } } }));
   } else if (sel === CURSOR) {
     note(box, (p.cursorHold ? `按住「${P.keyName(p.toggleCode)}」顯示遊戲游標，放開就隱藏。` : `按「${P.keyName(p.toggleCode)}」顯示遊戲游標，再按一次隱藏。`)
       + (iosMode ? '游標每次都從這個十字出現，拖動十字可以改位置（iPhone 要先打開 AssistiveTouch）。'
