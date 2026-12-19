@@ -912,6 +912,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
                     v -> { p.joyRangeOn = v; if (v) p.fitRange(); canvas.invalidate(); commit();
                            h.post(() -> { if (canvas != null) showPanel(EditorView.JOYSTICK); }); });
             if (p.joyRangeOn) ui.note(panel, "拖動虛線框移動，拖右下角的點改大小。框比輪盤小時，輪盤固定在框的中心。", ui.sub);
+            ui.note(panel, "擬真風格、貝塞爾滑動曲線、動態變速、斜跑持續游走與延遲抬手在 APP 的「曲線」分頁調整（所有遊戲共用）。", ui.sub);
             remove("移除移動輪盤", () -> p.joyOn = false);
         } else if (item == EditorView.CURSOR) {
             ui.note(panel, (p.cursorHold ? "按住「" + Keys.name(p.toggleCode) + "」顯示遊戲游標，放開就隱藏。" : "按「" + Keys.name(p.toggleCode) + "」顯示遊戲游標，再按一次隱藏。")
