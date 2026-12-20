@@ -6,7 +6,7 @@ set(EXTRA_COMPONENT_DIRS "../common" "../input-side/components")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 project(p4_single)
 
-# 一般版才用 IDF 的外接 Hub。只改建置目錄裡的副本，不換 HCD、全速鎖定或 8K 的 TinyUSB 主機。
+# 一般版才用 IDF 的外接 Hub。只改建置目錄裡的副本，含 HCD 的低速中斷輪詢排程。保留全速鎖定和 8K 的 TinyUSB 主機。
 if(NOT KM_8K)
     idf_component_get_property(usb_lib usb COMPONENT_LIB)
     idf_component_get_property(usb_dir usb COMPONENT_DIR)
@@ -15,7 +15,7 @@ if(NOT KM_8K)
     set(local_usb "${CMAKE_BINARY_DIR}/km-usb")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${hub_dir}/p4-hub.patch")
     get_target_property(usb_sources ${usb_lib} SOURCES)
-    foreach(source IN ITEMS enum.c ext_hub.c ext_port.c)
+    foreach(source IN ITEMS enum.c ext_hub.c ext_port.c hcd_dwc.c)
         configure_file("${usb_dir}/${source}" "${local_usb}/${source}" COPYONLY)
         list(FILTER usb_sources EXCLUDE REGEX "(^|/)${source}$")
         list(APPEND usb_sources "${local_usb}/${source}")

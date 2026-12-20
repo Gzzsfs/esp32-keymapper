@@ -1,11 +1,11 @@
 #!/bin/sh
-# 和 P4 一般版套用同一份修補，直接編入 IDF 5.5.6 的 enum.c、ext_port.c 與 ext_hub.c。
+# 和 P4 一般版套用同一份修補，直接編入 IDF 5.5.6 的 enum.c、ext_port.c、ext_hub.c 和低速輪詢排程。
 set -eu
 cd "$(dirname "$0")/.."
 U="${IDF_PATH:-$PWD/.tools/esp-idf-v5.5.6}/components/usb"
 D=$(mktemp -d)
 trap 'rm -rf "$D"' EXIT
-cp "$U/enum.c" "$U/ext_port.c" "$U/ext_hub.c" "$D/"
+cp "$U/enum.c" "$U/ext_port.c" "$U/ext_hub.c" "$U/hcd_dwc.c" "$D/"
 git -C "$D" apply --no-index "$PWD/p4-single/hub/p4-hub.patch"
 # 以 SDK 的完整枚舉流程驗證字串回覆，單獨使用真實 usb_private.h、usbh.h 和 usb_helpers.h。
 E="$D/enum"
@@ -43,3 +43,13 @@ cc -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-sanit
     tests/test_p4_hid.c "$K/usb_watch.c" "$K/iface_order.c" "$K/hid_iface.c" \
     "$K/kbd_parser.c" "$K/mouse_parser.c" -o "$D/hid"
 "$D/hid"
+
+# 取實際分配路徑與同版 HAL，測高編號通道、混合週期、無空相位與拔插。
+sed -n '/^static void p4_stagger_ls(/,/^}/p' "$D/hcd_dwc.c" > "$D/ls-schedule.inc"
+sed -n -e '/^void usb_dwc_hal_chan_free(/,/^}/p' \
+    -e '/^void usb_dwc_hal_chan_set_ep_char(/,/^}/p' "$U/../hal/usb_dwc_hal.c" > "$D/ls-hal.inc"
+sed -n '/^esp_err_t hcd_pipe_alloc(/,/^}/p' "$D/hcd_dwc.c" |
+    sed -n -e '/^    p4_stagger_ls(/p' -e '/^    usb_dwc_hal_chan_set_ep_char(/p' > "$D/ls-apply.inc"
+cc -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I"$D" tests/test_p4_poll.c -o "$D/poll"
+"$D/poll"

@@ -1367,3 +1367,50 @@
 +                }
 +            }
              // Loop back around to get the next stage again
+--- a/hcd_dwc.c
++++ b/hcd_dwc.c
+@@ -1868,6 +1868,36 @@
+     return ret;
+ }
+
++// 全速 Hub 下低速設備要用 PRE。拔插後 pipe 總數可能重用，原本的 offset
++// 會和仍在輪詢的設備相同。僅配置新低速中斷 IN 時，在 HCD 鎖內查 HAL 輪詢表。
++// 保留既有端點和原週期。若找不到完全錯開的相位，就保留 IDF 原有排程。
++static void p4_stagger_ls(const usb_dwc_hal_context_t *hal, usb_dwc_hal_ep_char_t *ep)
++{
++    if (ep->type != USB_DWC_XFER_TYPE_INTR || !ep->ls_via_fs_hub ||
++            !(ep->bEndpointAddress & USB_B_ENDPOINT_ADDRESS_EP_DIR_MASK)) return;
++    uint32_t mask = 0;
++    for (unsigned i = 0; i < hal->constant_config.chan_num_total; i++) {
++        usb_dwc_hal_chan_t *chan = hal->channels.hdls[i];
++        if (!chan || chan->type != USB_DWC_XFER_TYPE_INTR) continue;
++        const pipe_t *other = usb_dwc_hal_chan_get_context(chan);
++        if (other->ep_char.ls_via_fs_hub) mask |= 1u << i;
++    }
++    if (!mask) return;
++    // 與 usb_dwc_hal_chan_set_ep_char 相同，取不大於 interval 的二次冪。
++    const unsigned len = hal->frame_list_len;
++    unsigned period = len;
++    while (period > 1 && period > ep->periodic.interval) period >>= 1;
++    for (unsigned delta = 0; delta < period; delta++) {
++        unsigned slot = (ep->periodic.offset + delta) % period;
++        unsigned i = slot;
++        while (i < len && !(hal->periodic_frame_list[i] & mask)) i += period;
++        if (i >= len) {
++            if (delta) ep->periodic.offset = slot;
++            return;
++        }
++    }
++}
++
+ // ----------------------- Public --------------------------
+
+ esp_err_t hcd_pipe_alloc(hcd_port_handle_t port_hdl, const hcd_pipe_config_t *pipe_config, hcd_pipe_handle_t *pipe_hdl)
+@@ -1949,6 +1979,7 @@
+         ret = ESP_ERR_NOT_SUPPORTED;
+         goto err;
+     }
++    p4_stagger_ls(port->hal, &pipe->ep_char);
+     usb_dwc_hal_chan_set_ep_char(port->hal, pipe->chan_obj, &pipe->ep_char);
+     CACHE_SYNC_FRAME_LIST(port->frame_list);
+     // Add the pipe to the list of idle pipes in the port object
