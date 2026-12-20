@@ -59,7 +59,9 @@ struct device {
     hid_host_dev_params_t params;
     hid_host_device_config_t cfg;
     hcd_pipe_handle_t pipe, ctrl;
-    bool started, closed, dummy;
+    bool started, closed, dummy, active;
+    unsigned bad_reads, bad_starts, opens, reads, starts, stops, delay_ms;
+    bool fail_close;
 };
 typedef struct { int num_devices; } usb_host_lib_info_t;
 static uint32_t clock_ms;
@@ -89,6 +91,7 @@ static const uint8_t *hid_host_get_report_descriptor(struct device *d, size_t *l
     };
     static const uint8_t vendor[] = {6,0,0xff,9,1,0xa1,1,0xc0};
     assert(!d->closed && d->pipe);
+    if (++d->reads <= d->bad_reads) { clock_ms += d->delay_ms; *len = 0; return NULL; }
     if (transfer_ep0) ctrl_transfer(d->ctrl, true);
     if (d->type == 'M' || d->type == 'm') { *len = sizeof mouse; return mouse; }
     if (d->type == 'K' || d->type == 'k') { *len = sizeof keyboard; return keyboard; }
@@ -116,11 +119,12 @@ static int hid_host_device_get_params(struct device *d, hid_host_dev_params_t *p
     return ESP_OK;
 }
 static struct device *reject;
-static unsigned rejected;
+static unsigned rejected, reject_for = UINT32_MAX;
 static int hid_host_device_open(struct device *d, const hid_host_device_config_t *cfg)
 {
     assert(!d->closed && !d->started);
-    if (d == reject) { rejected++; return ESP_ERR_NOT_SUPPORTED; }
+    d->opens++;
+    if (d == reject && rejected < reject_for) { rejected++; return ESP_ERR_NOT_SUPPORTED; }
     hcd_pipe_config_t input = ep1;
     input.dev_addr = d->params.addr;
     int err = alloc_pipe(&input, &d->pipe);
@@ -129,13 +133,24 @@ static int hid_host_device_open(struct device *d, const hid_host_device_config_t
 }
 static int hid_host_device_start(struct device *d)
 {
-    assert(!d->closed && d->pipe);
+    assert(!d->closed && d->pipe && !d->active);
+    d->active = true;  // 1.2.1：送出失敗仍是 ACTIVE，必須先停
+    if (++d->starts <= d->bad_starts) return ESP_ERR_INVALID_STATE;
     d->started = true;
+    return ESP_OK;
+}
+enum { ESP_ERR_NOT_FOUND = 100, ESP_ERR_NOT_FINISHED };
+static int hid_host_device_stop(struct device *d)
+{
+    assert(!d->closed && d->pipe && d->active && !d->started);
+    d->active = false;
+    d->stops++;
     return ESP_OK;
 }
 static int hid_host_device_close(struct device *d)
 {
     if (d->closed) { assert(!d->pipe); return ESP_OK; }   // DISCONNECTED 回呼中的第二次 close
+    if (d->fail_close) return ESP_ERR_INVALID_STATE;
     assert(d->pipe && hcd_pipe_free(d->pipe) == ESP_OK);
     d->closed = true;
     d->started = false;
@@ -155,6 +170,17 @@ static int hid_host_device_get_raw_input_report_data(struct device *d, uint8_t *
         *len = 3;
     }
     return ESP_OK;
+}
+static struct device *detach_during_delay;
+#define pdMS_TO_TICKS(ms) (ms)
+static void vTaskDelay(unsigned ms)
+{
+    assert(!lock && !hcd_lock && (ms == 20 || ms == 80));
+    clock_ms += ms;
+    if (detach_during_delay) {
+        assert(hid_host_device_close(detach_during_delay) == ESP_OK);
+        detach_during_delay = NULL;
+    }
 }
 #define xTaskNotifyGive(t) ((void)0)
 #define portENTER_CRITICAL esp_os_enter_critical
@@ -177,7 +203,8 @@ static void plug(int dev, const char *ids)
         assert(n < sizeof hid[dev] / sizeof *hid[dev]);
         struct device *d = &hid[dev][n];
         bool kbd = *id == 'K' || *id == 'z';
-        *d = (struct device){.ctrl = control[dev], .type = *id, .params = {addr, n, kbd || *id == 'M', kbd ? 1 : *id == 'M' ? 2 : 0}, .dummy = id[1] == 'f'};
+        bool mouse = *id == 'M' || *id == 'u';  // u 標稱 Boot 鼠標，描述符只有廠商欄位
+        *d = (struct device){.ctrl = control[dev], .type = *id, .params = {addr, n, kbd || mouse, kbd ? 1 : mouse ? 2 : 0}, .dummy = id[1] == 'f'};
         if (d->dummy) id++;
         on_connected(d);
         n++;
@@ -397,8 +424,14 @@ static void test_reserve(void)
     send_input(KEYBOARD);
     plug(MOUSE, "KfM");
     reject = &hid[MOUSE][1];
-    step(5000);
+    step(700);
     assert(rejected == OPEN_TRIES && hid[MOUSE][0].started && s3_channels() == 6);
+    step(50);
+    assert(rejected == OPEN_TRIES + 1);
+    step(950);
+    assert(rejected == OPEN_TRIES + 1);
+    step(30000);
+    assert(rejected == HUB_OPEN_TRIES && hid[MOUSE][0].started && s3_channels() == 6);
     send_input(KEYBOARD);
     unplug(MOUSE);
     reject = NULL;
@@ -565,8 +598,114 @@ static void test_four_devices(void)
     printf("S3-A 四件裝置通過 %u 組、輪流拔插 %u 次\n", count, count * PORTS);
 }
 
+static void test_second_mouse(void)
+{
+    transfer_ep0 = true;
+    for (int boot = 0; boot < 2; boot++) for (int first = 0; first < 2; first++) {
+        begin(1);
+        plug(KEYBOARD, "K");
+        plug(MOUSE, boot ? "uM" : "um");
+        step(5000);
+        struct device *m = hid[MOUSE];
+        assert(m[0].started && m[1].started);
+        iface_t *a = m[first].cfg.callback_arg, *b = m[!first].cfg.callback_arg;
+        // 先收到另一個介面的按鍵，不能擋住第一筆位移；重送相同位移也不加倍。
+        uint16_t x = acc_x, y = acc_y;
+        on_input(b, (uint8_t[]){1,0,0}, 3);
+        on_input(a, (uint8_t[]){0,5,2}, 3);
+        on_input(b, (uint8_t[]){0,5,2}, 3);
+        assert(acc_x == (uint16_t)(x+5) && acc_y == (uint16_t)(y+2) && !b->buttons);
+        // 另一個獨立 USB 地址的輸入照常累加。
+        plug(2, "M");
+        step(5000);
+        send_report(2, true);
+        send_input(KEYBOARD);
+        unplug(2);
+        finish(1);
+    }
+    // 首筆 IN 一直失敗、關閉也失敗。槽位須留給原回呼，但不可再宣稱有鍵鼠。
+    begin(1);
+    plug(KEYBOARD, "K");
+    plug(MOUSE, "M");
+    struct device *m = &hid[MOUSE][0];
+    m->bad_starts = 10;
+    m->fail_close = true;
+    step(5000);
+    iface_t *f = m->cfg.callback_arg;
+    assert(m->starts == 3 && m->stops == 2 && f->handle == m && !f->started && !f->kbd && !f->mouse);
+    send_input(KEYBOARD);
+    m->fail_close = false;
+    finish(1);
+    // 慢速失敗不重用逾時的控制傳輸。直連時也不套用 Hub 重試。
+    for (int hubs = 0; hubs < 2; hubs++) {
+        begin(hubs);
+        plug(MOUSE, "m");
+        m = &hid[MOUSE][0];
+        m->bad_reads = 1;
+        m->delay_ms = hubs ? 5000 : 0;
+        step(5000);
+        assert(m->reads == 1 && m->closed && !m->starts);
+        unplug(MOUSE);
+        free_host();
+    }
+    transfer_ep0 = false;
+    puts("S3-A 同接收器分開送鍵、重複位移、獨立設備、關閉失敗、逾時及直連對照通過");
+}
+
+static void test_first_input(void)
+{
+    unsigned count = 0;
+    // 無線滑鼠的主介面是沒在用的鍵盤。後接的鍵盤失敗時不能將它的鼠標關掉。
+    for (int hubs = 1; hubs <= 2; hubs++) for (int boot = 0; boot < 2; boot++)
+    for (unsigned n = 0; n <= 4; n++) for (unsigned reads = 0; reads <= 2; reads++)
+    for (unsigned starts = 0; starts <= 2; starts++) {
+        transfer_ep0 = true;
+        begin(hubs);
+        plug(MOUSE, boot ? "KfM" : "Kfm");
+        struct device *m = &hid[MOUSE][1];
+        m->bad_reads = reads;
+        m->bad_starts = starts;
+        step(5000);
+        assert(m->started && m->reads == reads + 1 && m->starts == starts + 1 && m->stops == starts);
+        plug(KEYBOARD, "K");
+        rejected = 0;
+        reject = &hid[KEYBOARD][0];
+        reject_for = n;
+        step(5000);
+        assert(reject->opens == n + 1 && m->opens == 1 && m->started && !m->closed);
+        send_input(KEYBOARD);
+        send_input(MOUSE);
+        finish(hubs);
+        count++;
+    }
+    reject = NULL;
+    rejected = 0;
+    reject_for = UINT32_MAX;
+    for (int stage = 0; stage < 2; stage++) {
+        begin(1);
+        plug(KEYBOARD, "K");
+        plug(MOUSE, "m");
+        struct device *m = &hid[MOUSE][0];
+        if (stage) m->bad_starts = 1;
+        else m->bad_reads = 1;
+        detach_during_delay = m;
+        step(5000);
+        assert(m->closed && !detach_during_delay && m->reads == 1 && m->starts == (unsigned)stage && m->stops == 0);
+        send_input(KEYBOARD);
+        unplug(MOUSE);
+        plug(MOUSE, "m");
+        step(5000);
+        send_input(MOUSE);
+        finish(1);
+    }
+    transfer_ep0 = false;
+    printf("S3-A HID 首次開啟、讀描述符及啟動通過 %u 組，另測重試中拔出與重插\n", count);
+}
+
 int main(void)
 {
+    test_first_input();
+    test_second_mouse();
     test_alloc();
     test_ctrl();
     test_ls();
