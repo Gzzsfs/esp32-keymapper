@@ -473,7 +473,8 @@ esp_err_t __wrap_usbh_dev_set_config_desc(usb_device_handle_t dev, const usb_con
 
 static void look(usb_seen_t *s)
 {
-    *s = (usb_seen_t){.conn = USB_DWC.hprt_reg.prtconnsts, .over = !gpio_get_level(KB_FLG)};
+    *s = (usb_seen_t){.conn = USB_DWC.hprt_reg.prtconnsts,
+                      .over = !gpio_get_level(KB_FLG) || s3_hub_overcurrent()};
     bool busy = false;
     portENTER_CRITICAL(&lock);
     for (int i = 0; i < MAX_IFACES; i++) {

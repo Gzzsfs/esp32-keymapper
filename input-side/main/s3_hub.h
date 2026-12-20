@@ -12,5 +12,9 @@ unsigned s3_channels(void);
 void s3_reserve_channels(bool reserve);
 // 只在 USB 主機任務的配置描述符回呼內呼叫。
 bool s3_skip_port(const void *parent, uint8_t port);
+// 只在 Hub 的控制傳輸完成回呼內使用。回傳 false 時交回 IDF 的整座 Hub 錯誤處理。
+bool s3_port_control_error(void *port, uint8_t request, uint8_t feature);
+void s3_port_hub_overcurrent(void *port, bool over);
 unsigned s3_failed_ports(void);
 unsigned s3_pending_ports(void);
+bool s3_hub_overcurrent(void);

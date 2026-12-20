@@ -11,7 +11,7 @@ typedef struct {
     bool conn;          // USB 口上有東西（D+ 或 D- 被拉高）
     bool kbd, mouse;    // 已經能用的。鍵盤自帶的「鼠標介面」這類還沒送過資料的不算，見 iface_order.h
     bool idle;          // 這兩秒沒有按鍵也沒有移動
-    bool over;          // 過流（只有一體板讀得到）
+    bool over;          // 板上限流開關或外接 Hub 下游埠回報過流
     uint8_t devices;    // 驅動知道的設備，包括識別失敗的
     uint8_t ready;      // 其中識別完成的
     uint8_t hubs;

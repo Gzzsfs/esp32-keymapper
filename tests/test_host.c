@@ -291,6 +291,10 @@ static void test_watch(void)
     usb_seen_t s = hub; s.hubs = 0; usb_watch(&w, &s, t += 250, &d); assert(d == KMLINK_D_NOT_HID);
     s.channels = 8; usb_watch(&w, &s, t += 250, &d); assert(d == KMLINK_D_FULL);
     s.over = true; assert(run(&w, s, &t, 60000, &d) < 0 && d == KMLINK_D_OVERCURRENT);
+    // 第三個埠過流，原來的鍵鼠仍在。保持警告，等 Hub 通知，不能自動重連。
+    s = both; s.over = true; s.fails = 1; s.idle = true;
+    assert(run(&w, s, &t, 60000, &d) < 0 && d == KMLINK_D_OVERCURRENT);
+    assert(run(&w, both, &t, 1000, &d) < 0 && d == KMLINK_D_OK);
     // 只接鍵盤（正常用法）：永遠不重試
     w = (usb_watch_t){0}; t = 0;
     s = (usb_seen_t){.conn = true, .kbd = true, .idle = true, .devices = 1, .ready = 1, .channels = 2};

@@ -31,8 +31,8 @@ bool usb_watch(usb_watch_t *w, const usb_seen_t *s, uint32_t now, uint8_t *diag)
     if (s->conn) w->gone = now;
 
     const bool full = s->channels >= USB_CHANNELS, failed = s->devices > s->ready || s->fails || s->pending;
+    if (s->over) { *diag = KMLINK_D_OVERCURRENT; w->since = now; return false; }    // 等限流開關或 Hub 通知解除
     if (have == 3) { *diag = KMLINK_D_OK; return false; }
-    if (s->over) { *diag = KMLINK_D_OVERCURRENT; w->since = now; return false; }    // 限流開關自己會恢復
 
     if (have) {
         bool working = s->pending && !s->fails && now - w->since < FIRST_MS;
