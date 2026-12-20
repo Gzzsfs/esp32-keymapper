@@ -20,3 +20,16 @@ cc -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-sanit
     -DCONFIG_IDF_TARGET_ESP32P4=1 -DKM_P4_HUB=1 -I"$K" -Icommon/kmlink \
     tests/test_p4_hub_watch.c "$K/usb_watch.c" -o "$D/watch"
 "$D/watch"
+
+# 編入實際 HID 開啟與回報，測到 W 和位移，避免只看「就緒」旗標。
+sed -n -e '/^#define MAX_IFACES/,/^} event_t;/p' \
+    -e '/^static iface_t ifaces\[/,/^static uint8_t transfer_errors;/p' \
+    -e '/^#define KBD_TRACE 0/,/^static void device_cb(/{ /^static void device_cb(/!p; }' \
+    -e '/^static void look(usb_seen_t \*s)$/,/^}/p' \
+    -e '/^void kminput_snapshot(/,/^}/p' \
+    "$K/kminput.c" > "$D/open-ifaces.inc"
+cc -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -DCONFIG_IDF_TARGET_ESP32P4=1 -DKM_P4_HUB=1 -I"$D" -I"$K" -Icommon/kmlink \
+    tests/test_p4_hid.c "$K/usb_watch.c" "$K/iface_order.c" "$K/hid_iface.c" \
+    "$K/kbd_parser.c" "$K/mouse_parser.c" -o "$D/hid"
+"$D/hid"

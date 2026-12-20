@@ -5,6 +5,10 @@ int iface_rank(const iface_info_t *w, int n, int i, const iface_info_t *o, int m
     bool boot = false, kbd = false, mouse = false, same_kbd = false, same_mouse = false;
     for (int k = 0; k < n; k++) if (k != i) boot |= w[k].used && w[k].boot && w[k].addr == w[i].addr;
     for (int k = 0; k < m; k++) if (o[k].used) {
+#ifdef KM_P4_HUB
+        // 另一口可能只宣告這一類，完全不送資料。不可用它擋住本機的非 Boot 介面。
+        if (o[k].addr != w[i].addr) continue;
+#endif
         boot |= o[k].boot && o[k].addr == w[i].addr;
         kbd |= o[k].real_kbd;
         mouse |= o[k].real_mouse;
@@ -24,6 +28,10 @@ void iface_have(const iface_info_t *w, const iface_info_t *o, int m, bool *kbd, 
     bool any = false, rk = false, rm = false;
     *kbd = *mouse = false;
     for (int k = 0; k < m; k++) if (o[k].used) {
+#ifdef KM_P4_HUB
+        // 另一口可能只宣告這一類，完全不送資料。不可用它擋住本機的非 Boot 介面。
+        if (o[k].addr != w->addr) continue;
+#endif
         rk |= o[k].real_kbd;
         rm |= o[k].real_mouse;
         if (o[k].addr != w->addr) continue;

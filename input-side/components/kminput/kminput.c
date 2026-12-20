@@ -36,6 +36,9 @@ typedef struct {
     bool boot;                         // 標準的 Boot 鍵盤或鼠標；false = 靠報告描述符認出來的
     bool sure;                         // 設備的主介面；false = 附帶的，可能是從不送資料的假鍵盤、假鼠標
     bool started;
+    bool hub;                          // 已確認是外接 Hub 下游，直連設備不加重試
+    bool motion, scroll;               // 同接收器只累計一份位移、一份滾輪
+    bool fallback_mouse;               // 有描述符但找不到位移欄位，只能試 Boot
     bool kbd, mouse;                   // 能用的是哪一種（一個介面可能兩種都有）
     bool seen_kbd, seen_mouse;         // 真的送過按鍵、移動
     hid_iface_t io;                    // 報告怎麼讀，見 hid_iface.h
@@ -83,6 +86,18 @@ static void on_input(iface_t *f, const uint8_t *d, size_t len)
     hid_state_t s = {.mods = f->mods, .buttons = f->buttons};
     memcpy(s.keys, f->keys, 6);
     if (hid_iface_input(&f->io, d, len, &s)) {
+        // 有的接收器會跨介面重送位移，有的把按鍵、位移和滾輪分開送。
+        // 位移、滾輪分別由第一個有對應輸入的介面負責，按鍵仍由快照合併。
+        if (f->hub && (((s.dx || s.dy) && !f->motion) || (s.wheel && !f->scroll))) {
+            for (int i = 0; i < MAX_IFACES; i++) {
+                const iface_t *o = &ifaces[i];
+                if (o == f || !o->handle || o->addr != f->addr) continue;
+                if (o->motion) s.dx = s.dy = 0;
+                if (o->scroll) s.wheel = 0;
+            }
+            if (s.dx || s.dy) f->motion = true;
+            if (s.wheel) f->scroll = true;
+        }
         f->buttons = s.buttons;
         acc_x += s.dx;
         acc_y += s.dy;
@@ -118,8 +133,10 @@ static void release_keys(iface_t *f)
 static void interface_cb(hid_host_device_handle_t h, const hid_host_interface_event_t event, void *arg)
 {
     iface_t *f = arg;
+    if (f->handle != h) return;
     switch (event) {
     case HID_HOST_INTERFACE_EVENT_INPUT_REPORT: {
+        if (!f->started) return;
         uint8_t data[128];
         size_t len = 0;
         if (hid_host_device_get_raw_input_report_data(h, data, sizeof data, &len) != ESP_OK) return;
@@ -127,6 +144,7 @@ static void interface_cb(hid_host_device_handle_t h, const hid_host_interface_ev
         break;
     }
     case HID_HOST_INTERFACE_EVENT_TRANSFER_ERROR: {
+        if (!f->started) return;
         // 先當成全部放開（避免卡鍵）；鍵盤設了 SET_IDLE 會定時重送目前狀態，按著的鍵約 100 ms 內自己回來
 #if KBD_TRACE
         ESP_LOGW(TAG, "ERR 介面%d 傳輸錯誤，先全部放開", (int)(f - ifaces));
@@ -160,10 +178,39 @@ static void set_protocol(hid_host_device_handle_t h, bool boot)
         ESP_LOGW(TAG, "不接受 Boot 協議，改照描述符讀");
 }
 
+// 開介面和處理拔出在不同任務。只讓設定任務稍等，既有鍵鼠的輸入回呼不必等。
+// 同一個槽位只能由本任務重用，睡醒後仍須確認拔出回呼沒有清掉它。
+static bool retry_hid(iface_t *f, hid_host_device_handle_t h, unsigned attempt)
+{
+    if (attempt >= 2) return false;
+    portENTER_CRITICAL(&lock);
+    bool retry = f->hub && f->handle == h;
+    portEXIT_CRITICAL(&lock);
+    if (!retry) return false;
+    vTaskDelay(pdMS_TO_TICKS(attempt ? 80 : 20));
+    portENTER_CRITICAL(&lock);
+    retry = f->handle == h;
+    portEXIT_CRITICAL(&lock);
+    return retry;
+}
+
+static const uint8_t *read_descriptor(iface_t *f, hid_host_device_handle_t h, size_t *len)
+{
+    for (unsigned attempt = 0; ; attempt++) {
+        uint32_t before = now_ms();
+        *len = 0;
+        const uint8_t *d = hid_host_get_report_descriptor(h, len);
+        // 只重試快速失敗。驅動等到控制傳輸逾時（5 秒）後不能再重用未完成的請求。
+        if (d || now_ms() - before >= 250 || !retry_hid(f, h, attempt)) return d;
+        ESP_LOGW(TAG, "設備 %u 重讀 HID 報告描述符（%u/2）", f->addr, attempt + 1);
+    }
+}
+
 static bool setup_keyboard(hid_host_device_handle_t h, iface_t *f)
 {
     size_t len = 0;
-    const uint8_t *desc = hid_host_get_report_descriptor(h, &len);
+    const uint8_t *desc = read_descriptor(f, h, &len);
+    if (f->handle != h) return false;
     hid_iface_t io;
     const bool boot = hid_iface_boot_keyboard(&io, desc, len);
     if (!io.kbd && !io.mouse) return false;
@@ -180,9 +227,11 @@ static bool setup_keyboard(hid_host_device_handle_t h, iface_t *f)
 static void setup_mouse(hid_host_device_handle_t h, iface_t *f)
 {
     size_t len = 0;
-    const uint8_t *desc = hid_host_get_report_descriptor(h, &len);
+    const uint8_t *desc = read_descriptor(f, h, &len);
+    if (f->handle != h) return;
     hid_iface_t io;
     const bool boot = hid_iface_boot_mouse(&io, desc, len);
+    f->fallback_mouse = boot && desc && len;
     f->io = io;
     set_protocol(h, boot);
     if (boot) ESP_LOGW(TAG, "看不懂鼠標描述符，改用 Boot 格式（側鍵不可用）");
@@ -201,12 +250,12 @@ static void list_open(iface_info_t o[MAX_IFACES])
     portEXIT_CRITICAL(&lock);
 }
 
-static iface_t *open_iface(hid_host_device_handle_t h, const hid_host_dev_params_t *p, bool boot, bool sure)
+static iface_t *open_iface(hid_host_device_handle_t h, const hid_host_dev_params_t *p, bool boot, bool hub, bool sure)
 {
     iface_t *f = NULL;
     portENTER_CRITICAL(&lock);
     for (int i = 0; i < MAX_IFACES && !f; i++) if (!ifaces[i].handle) f = &ifaces[i];
-    if (f) *f = (iface_t){.handle = h, .addr = p->addr, .boot = boot, .sure = sure};
+    if (f) *f = (iface_t){.handle = h, .addr = p->addr, .boot = boot, .hub = hub, .sure = sure};
     portEXIT_CRITICAL(&lock);
     if (!f) return NULL;
 
@@ -220,17 +269,24 @@ static iface_t *open_iface(hid_host_device_handle_t h, const hid_host_dev_params
 
 static bool close_iface(iface_t *f)
 {
+    // 通道估算可能耗時，讓位前再核對這個介面是否已經收到報告。
+    portENTER_CRITICAL(&lock);
     hid_host_device_handle_t h = f->handle;
+    bool safe = h && !f->seen_kbd && !f->seen_mouse;
     bool was_started = f->started;
-    if (hid_host_device_close(h) != ESP_OK) { if (was_started) hid_host_device_start(h); return false; }
-    free_iface(f);
+    portEXIT_CRITICAL(&lock);
+    if (!safe) return false;
+    if (hid_host_device_close(h) != ESP_OK) {
+        if (was_started && f->handle == h) hid_host_device_start(h);
+        return false;
+    }
     ESP_LOGW(TAG, "USB 通道不夠，關掉一個沒用過的附帶介面，讓給真正的鍵鼠");
     return true;
 }
 
 // 還沒開的介面。報到後先不開，等 USB 安靜下來（同時插著的都認完）再照 iface_order.h 的次序開：
 // 一來真正的鍵鼠先拿到通道，二來低速鍵盤一開始讀，同一個 Hub 上的低速鼠標就容易識別失敗（晶片一個時段只能發一次低速封包）
-typedef struct { hid_host_device_handle_t handle; uint8_t addr, iface, proto, tries; bool boot, first, stuck; uint32_t at; } wait_t;   // stuck：沒有通道可開，等有空位
+typedef struct { hid_host_device_handle_t handle; uint8_t addr, iface, proto, tries; bool boot, first, stuck; uint32_t at, failed_at; } wait_t;   // stuck：沒有通道可開，等有空位
 #define WAITS     12
 static wait_t waits[WAITS];
 static uint32_t last_connect;                              // 最後一次有介面報到
@@ -238,6 +294,7 @@ static uint32_t last_connect;                              // 最後一次有介
 #define WAIT_MAX  3000      // 有設備卡在識別時最多等這麼久
 #define SETTLE_MS 2000      // 有標準介面的設備的其他介面，等 USB 安靜這麼久才看
 #define OPEN_TRIES 3
+#define HUB_OPEN_TRIES (OPEN_TRIES + 2)
 
 static bool still_there(const wait_t *w)
 {
@@ -265,17 +322,45 @@ static void on_connected(hid_host_device_handle_t h)
     *slot = (wait_t){.handle = h, .addr = p.addr, .iface = p.iface_num, .proto = p.proto, .boot = boot, .first = first, .at = last_connect};
 }
 
+// 報告帶鼠標欄位的鍵盤，或看不懂描述符的 Boot 鼠標，可能完全不送位移。
+// 還沒有位移時允許同一接收器多試一個專用鼠標，仍排在主介面後面，不搶別的設備。
+static bool try_second_mouse(uint8_t addr)
+{
+    bool allow = false;
+    portENTER_CRITICAL(&lock);
+    for (int i = 0; i < MAX_IFACES; i++) {
+        const iface_t *f = &ifaces[i];
+        if (!f->handle || f->addr != addr || !f->mouse) continue;
+        if (allow || !f->sure || f->motion || !(f->kbd || f->fallback_mouse)) { allow = false; break; }
+        allow = true;
+    }
+    portEXIT_CRITICAL(&lock);
+    return allow;
+}
+
+// close 成功時，驅動會同步回呼 DISCONNECTED 清掉槽位。失敗時仍可能收到
+// 回呼，不能把槽位交給下一個裝置，也不能把這個沒有啟動的介面計作鍵鼠。
+static void discard_iface(iface_t *f, hid_host_device_handle_t h)
+{
+    if (f->handle != h || hid_host_device_close(h) == ESP_OK) return;
+    portENTER_CRITICAL(&lock);
+    if (f->handle == h) *f = (iface_t){.handle = h, .addr = f->addr};
+    portEXIT_CRITICAL(&lock);
+    ESP_LOGW(TAG, "關閉無效介面失敗，等待拔出");
+}
+
 // 打開並設定好，先不開始讀。回傳 false = 打不開，下次再試
-static bool open_one(const wait_t *w, int rank)
+static bool open_one(const wait_t *w, int rank, bool hub)
 {
     const hid_host_dev_params_t p = {.addr = w->addr, .iface_num = w->iface};
-    iface_t *f = open_iface(w->handle, &p, w->boot, rank < 2);
+    iface_t *f = open_iface(w->handle, &p, w->boot, hub, rank < 2);
     if (!f) return false;
     if (w->boot) {
         if (w->proto == HID_PROTOCOL_KEYBOARD) {
             if (!setup_keyboard(w->handle, f)) {
+                if (f->handle != w->handle) return true;
                 ESP_LOGI(TAG, "設備 %u 介面 %u 標稱 Boot 鍵盤但無鍵鼠欄位，略過並釋放通道", w->addr, w->iface);
-                if (f->handle) { hid_host_device_close(w->handle); free_iface(f); }
+                discard_iface(f, w->handle);
                 return true;
             }
         } else setup_mouse(w->handle, f);
@@ -286,10 +371,12 @@ static bool open_one(const wait_t *w, int rank)
         o[f - ifaces].used = false;                        // 自己不算
         iface_have(&me, o, MAX_IFACES, &kbd, &mouse);
         size_t len = 0;
-        const uint8_t *desc = hid_host_get_report_descriptor(w->handle, &len);   // 驅動規定要先打開才能讀
+        const uint8_t *desc = read_descriptor(f, w->handle, &len);   // 驅動規定要先打開才能讀
+        if (f->handle != w->handle) return true;
         hid_iface_t io;
+        if (hub && mouse && try_second_mouse(w->addr)) mouse = false;
         if (!hid_iface_other(&io, desc, len, kbd, mouse)) {                      // 不是鍵鼠，把通道還回去
-            if (f->handle) { hid_host_device_close(w->handle); free_iface(f); }
+            discard_iface(f, w->handle);
             return true;
         }
         f->io = io;
@@ -299,6 +386,9 @@ static bool open_one(const wait_t *w, int rank)
     portEXIT_CRITICAL(&lock);
     return true;
 }
+
+static void look(usb_seen_t *s);
+
 
 static void open_waiting(uint32_t now)
 {
@@ -319,6 +409,12 @@ static void open_waiting(uint32_t now)
     if (!late && p4_pending_ports()) return;
 #endif
 
+#ifdef KM_P4_HUB
+    // 此主機只啟用一個根埠。地址清單包含 Hub，所以第二個已枚舉的設備必在其下。
+    const bool hub = n > 1;
+#else
+    const bool hub = false;
+#endif
     bool skip[WAITS] = {0};
     while (true) {
         iface_info_t w[WAITS], o[MAX_IFACES];
@@ -329,7 +425,14 @@ static void open_waiting(uint32_t now)
         list_open(o);
         for (int i = 0; i < WAITS; i++) {
             if (!w[i].used || skip[i]) continue;
+            // 初次連續失敗後錯開兩次重試。走完仍失敗就等拔插或釋放資源。
+            if (hub && waits[i].tries >= OPEN_TRIES) {
+                if (waits[i].tries >= HUB_OPEN_TRIES ||
+                    now - waits[i].failed_at < (waits[i].tries == OPEN_TRIES ? 250u : 1000u)) continue;
+            }
             int r = iface_rank(w, WAITS, i, o, MAX_IFACES);
+            if (r < 0 && hub && (w[i].mouse || !w[i].boot) && try_second_mouse(w[i].addr))
+                r = w[i].boot ? 2 : 3;
             if (r < 0) { waits[i].handle = NULL; continue; }
             if (waits[i].stuck && iface_victim(&w[i], r, o, MAX_IFACES) < 0) continue;
             if (r < rank && (r < 3 || now - last_connect >= SETTLE_MS)) { best = i; rank = r; }
@@ -338,23 +441,40 @@ static void open_waiting(uint32_t now)
         wait_t *l = &waits[best];
         skip[best] = true;
         if (!still_there(l)) { l->handle = NULL; continue; }
-        if (open_one(l, rank)) { l->handle = NULL; continue; }
+        if (open_one(l, rank, hub)) { l->handle = NULL; continue; }
         int v = iface_victim(&w[best], rank, o, MAX_IFACES);
+        if (hub && v >= 0) {
+            // close 會從 HID 驅動移除介面。不能因為另一件第一次打不開就永久丟掉它。
+            usb_seen_t s;
+            look(&s);
+            for (int i = 0; i < MAX_IFACES; i++) {
+                if (!o[i].used && s.channels < USB_CHANNELS) { v = -1; break; }
+            }
+        }
         if (v >= 0 && close_iface(&ifaces[v])) skip[best] = false;
-        else if (++l->tries >= OPEN_TRIES) l->stuck = true;
+        else {
+            l->failed_at = now_ms();
+            if (++l->tries >= (hub ? HUB_OPEN_TRIES : OPEN_TRIES)) l->stuck = true;
+        }
     }
 
     for (int i = 0; i < MAX_IFACES; i++) {                 // 全部設定好才一起開始讀
         iface_t *f = &ifaces[i];
         hid_host_device_handle_t h = f->handle;
-        if (!h || f->started) continue;
+        if (!h || f->started || (!f->kbd && !f->mouse)) continue;
         f->started = true;
         esp_err_t err = hid_host_device_start(h);
+        // HID 1.2.1 送出第一筆 IN 之前就設成 ACTIVE。失敗時必須先 stop 回 READY。
+        for (unsigned attempt = 0; err != ESP_OK && err != ESP_ERR_INVALID_ARG && err != ESP_ERR_NOT_FOUND &&
+                                   err != ESP_ERR_NOT_FINISHED && retry_hid(f, h, attempt); attempt++) {
+            ESP_LOGW(TAG, "設備 %u 重試第一筆 HID 輸入（%u/2）", f->addr, attempt + 1);
+            if (hid_host_device_stop(h) != ESP_OK || f->handle != h) break;
+            err = hid_host_device_start(h);
+        }
+        if (f->handle != h) continue;
         ESP_LOGI(TAG, "設備 %u：%s %s%s%s", f->addr, f->kbd && f->mouse ? "鍵盤＋鼠標" : f->kbd ? "鍵盤" : "鼠標",
                  err == ESP_OK ? "就緒" : esp_err_to_name(err), f->boot ? "" : "（非 Boot）", f->sure ? "" : "（附帶介面）");
-        if (err == ESP_OK || !f->handle) continue;
-        hid_host_device_close(h);                          // 收不到報告就不算接上，交給 watch_usb 重試
-        free_iface(f);
+        if (err != ESP_OK) discard_iface(f, h);
     }
 }
 
