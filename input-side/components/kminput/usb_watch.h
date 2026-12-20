@@ -18,6 +18,7 @@ typedef struct {
     uint8_t ready;      // 其中識別完成的
     uint8_t hubs;
 #ifdef KM_P4_HUB
+    bool hub_error;     // Hub 本身無法建立下游埠，和個別埠的失敗數分開
     uint8_t pending;    // 尚未建立 USBH 物件的埠也可能在上電或重試
 #endif
     uint8_t fails;      // P4 一般版只計仍失敗的埠，其餘版本記累積次數。驅動刪除設備後，從 devices 看不出來

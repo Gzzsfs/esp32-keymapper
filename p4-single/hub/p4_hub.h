@@ -11,3 +11,5 @@ void p4_port_hub_overcurrent(void *port, bool over);
 unsigned p4_failed_ports(void);
 unsigned p4_pending_ports(void);
 bool p4_hub_overcurrent(void);
+// 外接 Hub 在建立下游埠前失敗。僅供狀態提示，拔掉該 Hub 即清除。
+bool p4_hub_setup_failed(void);

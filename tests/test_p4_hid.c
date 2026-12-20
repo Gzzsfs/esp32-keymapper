@@ -48,6 +48,7 @@ static void (*changed)(void);
 #define client 0
 #define p4_pending_ports() 0u
 #define p4_failed_ports() 0u
+#define p4_hub_setup_failed() false
 #define p4_hub_overcurrent() false
 #define pdMS_TO_TICKS(x) (x)
 static int usb_host_lib_info(usb_host_lib_info_t *i) { i->num_devices = devices; return ESP_OK; }

@@ -40,12 +40,18 @@ bool usb_watch(usb_watch_t *w, const usb_seen_t *s, uint32_t now, uint8_t *diag)
     }
 #endif
     if (have == 3) { *diag = KMLINK_D_OK; return false; }
+    // Hub 本體讀取已在驅動重試，只更新提示。不要為了它重連另一座正在用的鍵鼠。
+#ifdef KM_P4_HUB
+    const bool report_failed = failed || s->hub_error;
+#else
+    const bool report_failed = failed;
+#endif
 #ifndef KM_P4_HUB
     if (s->over) { *diag = KMLINK_D_OVERCURRENT; w->since = now; return false; }    // 限流開關自己會恢復
 #endif
 
     if (have) {
-        *diag = full ? KMLINK_D_FULL : failed ? KMLINK_D_FAILED : KMLINK_D_OK;
+        *diag = full ? KMLINK_D_FULL : report_failed ? KMLINK_D_FAILED : KMLINK_D_OK;
 #ifdef KM_P4_HUB
         // 下游口已經個別重試。整座重連必須等到現有鍵鼠閒置，第一次也一樣。
         if (!s->idle && (s->hubs || s->pending || s->fails)) return false;
@@ -59,7 +65,7 @@ bool usb_watch(usb_watch_t *w, const usb_seen_t *s, uint32_t now, uint8_t *diag)
             *diag = KMLINK_D_NONE;
             return false;
         }
-        *diag = !w->tries || (w->best && now - w->since < FIRST_MS) ? KMLINK_D_TRYING : full ? KMLINK_D_FULL : failed || !s->devices ? KMLINK_D_FAILED
+        *diag = !w->tries || (w->best && now - w->since < FIRST_MS) ? KMLINK_D_TRYING : full ? KMLINK_D_FULL : report_failed || !s->devices ? KMLINK_D_FAILED
               : s->ready == s->hubs ? KMLINK_D_HUB_ONLY : KMLINK_D_NOT_HID;
         if (s->devices && !failed && !full && w->tries >= BLIND_MAX) return false;
         if (now - w->since < (w->tries < 3 ? FIRST_MS : w->tries < 8 ? LATER_MS : SLOW_MS)) return false;

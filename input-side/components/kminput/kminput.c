@@ -565,6 +565,7 @@ static void look(usb_seen_t *s)
     s->over |= p4_hub_overcurrent();
     s->pending = p4_pending_ports();
     s->fails = p4_failed_ports();
+    s->hub_error = p4_hub_setup_failed();
 #endif
     bool busy = false;
     portENTER_CRITICAL(&lock);

@@ -14,7 +14,9 @@
 static struct usb_device_handle_s hub[2] = {{1}, {2}};
 static unsigned frees, arms;
 static uint16_t irq_packet_size = 1;
-static bool fail_arm;
+static bool fail_arm, fail_ctrl;
+static int open_hubs;
+esp_err_t usbh_devs_num(int *n) { *n = open_hubs; return ESP_OK; }
 #include "ext_hub.h"
 struct usbh_ep_handle_s { usbh_ep_config_t config; urb_t *pending, *done; bool halted; };
 
@@ -46,6 +48,7 @@ esp_err_t usbh_ep_free(usbh_ep_handle_t ep)
 esp_err_t usbh_dev_submit_ctrl_urb(usb_device_handle_t dev, urb_t *urb)
 {
     assert(dev && !urb->usb_host_inflight && urb->transfer.num_bytes <= (int)urb->transfer.data_buffer_size);
+    if (fail_ctrl) return ESP_ERR_INVALID_STATE;
     urb->usb_host_inflight = true;
     return ESP_OK;
 }
@@ -85,10 +88,11 @@ esp_err_t usbh_ep_command(usbh_ep_handle_t ep, usbh_ep_cmd_t cmd)
     if (cmd == USBH_EP_CMD_CLEAR) ep->halted = false;
     return ESP_OK;
 }
-esp_err_t usbh_dev_close(usb_device_handle_t dev) { assert(dev); frees++; return ESP_OK; }
+esp_err_t usbh_dev_close(usb_device_handle_t dev) { assert(dev && open_hubs > 0); open_hubs--; frees++; return ESP_OK; }
 esp_err_t usbh_devs_open(uint8_t addr, usb_device_handle_t *dev)
 {
     assert(addr && addr <= 2);
+    open_hubs++;
     *dev = &hub[addr - 1];
     return ESP_OK;
 }
