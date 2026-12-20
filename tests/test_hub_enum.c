@@ -19,7 +19,13 @@
 #define heap_caps_free free
 #define unlikely(x) (x)
 #define pdMS_TO_TICKS(ms) (ms)
-static void vTaskDelay(unsigned ticks) { assert(ticks == CONFIG_USB_HOST_SET_ADDR_RECOVERY_MS); }
+static unsigned read_wait;
+static void vTaskDelay(unsigned ticks)
+{
+    if (ticks == CONFIG_USB_HOST_SET_ADDR_RECOVERY_MS) return;
+    assert(ticks == 20 || ticks == 60);
+    read_wait += ticks;
+}
 typedef void *hcd_port_handle_t;
 typedef int esp_err_t;
 enum { ESP_FAIL = -1, ESP_OK, ESP_ERR_INVALID_ARG, ESP_ERR_INVALID_STATE, ESP_ERR_NO_MEM,
@@ -145,6 +151,12 @@ static void notify(enum_event_data_t *e, void *arg)
 }
 
 enum fault { CLEAN, STALL, SHORT, WRONG, REMOVED, ABORTED, NO_REPLY, BUS_ERROR, BAD_CONFIG, BAD_DEVICE, BAD_SET };
+// 裝置與配置描述符在類別驅動開始前就可能失敗。記下收到的實際請求，逐次回覆。
+static enum_stage_t inject_at;
+static usb_transfer_status_t injected;
+static unsigned fail_first, attempts, initial_count, assigned;
+static uint8_t initial_lengths[3];
+static bool cancel_retry;
 static void reply(enum fault fault, int index, int full)
 {
     usb_transfer_t *t = &waiting->transfer;
@@ -155,7 +167,15 @@ static void reply(enum fault fault, int index, int full)
     t->status = USB_TRANSFER_STATUS_COMPLETED;
     if (r->bRequest == 6) { // GET_DESCRIPTOR
         if (r->wValue == 0x0100) {
-            assert(n == 8 || n == sizeof desc);
+            if (!device.addr) {
+                assert(n == 8 || n == 64);
+                assert(initial_count < sizeof initial_lengths);
+                initial_lengths[initial_count++] = n;
+                if (n == 64) {
+                    assert(!child && speed == USB_SPEED_FULL);
+                    n = sizeof desc;
+                }
+            } else assert(n == sizeof desc);
             memcpy(body, &desc, n);
             if (fault == BAD_DEVICE) t->status = USB_TRANSFER_STATUS_STALL;
         } else if (r->wValue == 0x0200) {
@@ -189,6 +209,15 @@ static void reply(enum fault fault, int index, int full)
         if (fault == BAD_SET) t->status = USB_TRANSFER_STATUS_STALL;
     } else {
         assert(r->bRequest == 5 && !n && r->wValue && !device.addr);
+        assigned++;
+    }
+    if (p_enum_driver->single_thread.stage == inject_at && ++attempts <= fail_first) {
+        t->status = injected;
+        if (injected == USB_TRANSFER_STATUS_COMPLETED) {
+            // 即使 64 位元組請求有舊資料，只有七個新位元組也不能取用 MPS。
+            assert(n >= 8);
+            n = 7;
+        }
     }
     t->actual_num_bytes = t->status == USB_TRANSFER_STATUS_COMPLETED ? (int)(n + sizeof(*r)) : 0;
     waiting->usb_host_inflight = false;
@@ -205,11 +234,15 @@ static void one(int kind, unsigned mask, enum fault f, int index, int full)
         .bNumConfigurations = 1, .iManufacturer = (mask & 1) ? 1 : 0,
         .iProduct = (mask & 2) ? 2 : 0, .iSerialNumber = (mask & 4) ? 3 : 0};
     started = canceled = complete = configured = strings = resets = saved = device.addr = 0;
+    read_wait = initial_count = assigned = attempts = 0;
     assert(enum_start(7) == ESP_OK);
     for (int step = 0; pending || resetting || waiting; step++) {
         assert(step < 128);
         if (pending) {
             pending = false;
+            if (cancel_retry && read_wait && p_enum_driver->single_thread.stage == ENUM_STAGE_GET_SHORT_DEV_DESC) {
+                assert(enum_cancel(7) == ESP_OK);
+            }
             assert(enum_process() == ESP_OK);
         } else if (resetting) {
             resetting = false;
@@ -257,6 +290,51 @@ int main(void)
         }
     }
     assert(recovered == 80);
+    static const enum_stage_t stage[] = {
+        ENUM_STAGE_CHECK_SHORT_DEV_DESC, ENUM_STAGE_CHECK_FULL_DEV_DESC,
+        ENUM_STAGE_CHECK_SHORT_CONFIG_DESC, ENUM_STAGE_CHECK_FULL_CONFIG_DESC,
+        ENUM_STAGE_CHECK_ADDR, ENUM_STAGE_CHECK_CONFIG
+    };
+    static const usb_transfer_status_t status[] = {
+        USB_TRANSFER_STATUS_ERROR, USB_TRANSFER_STATUS_TIMED_OUT, USB_TRANSFER_STATUS_COMPLETED,
+        USB_TRANSFER_STATUS_STALL, USB_TRANSFER_STATUS_CANCELED, USB_TRANSFER_STATUS_NO_DEVICE,
+        USB_TRANSFER_STATUS_OVERFLOW
+    };
+    unsigned checks = 0;
+    for (int kind = 0; kind < 5; kind++)
+    for (unsigned i = 0; i < sizeof stage / sizeof *stage; i++)
+    for (unsigned j = 0; j < sizeof status / sizeof *status; j++)
+    for (fail_first = 1; fail_first <= 3; fail_first++) {
+        inject_at = stage[i];
+        injected = status[j];
+        if (i >= 4 && injected == USB_TRANSFER_STATUS_COMPLETED) continue;
+        one(kind, 7, CLEAN, 0, 0);
+        const bool retry = (kind == 1 || (!kind && !i)) && i < 4 &&
+                           (injected == USB_TRANSFER_STATUS_ERROR || injected == USB_TRANSFER_STATUS_TIMED_OUT ||
+                            injected == USB_TRANSFER_STATUS_COMPLETED || (!i && injected == USB_TRANSFER_STATUS_STALL));
+        const unsigned added = retry ? (fail_first < 3 ? fail_first : 2) : 0;
+        assert(attempts == 1 + added && complete == (retry && fail_first < 3));
+        assert(read_wait == (added == 2 ? 80u : added == 1 ? 20u : 0u));
+        assert(initial_count == (i == 0 ? 1 + added : 1) && initial_lengths[0] == 8);
+        if (initial_count > 1) assert(initial_lengths[1] == 64);
+        if (initial_count > 2) assert(initial_lengths[2] == 8);
+        assert(resets <= 1 && assigned <= 1 && configured <= 1);
+        if (complete) assert(resets == 1 && assigned == 1 && configured == 1 && saved == 3);
+        checks++;
+    }
+    assert(checks == 600);
+    cancel_retry = true;
+    inject_at = ENUM_STAGE_CHECK_SHORT_DEV_DESC;
+    injected = USB_TRANSFER_STATUS_ERROR;
+    fail_first = 1;
+    one(1, 7, CLEAN, 0, 0);
+    assert(canceled && initial_count == 1 && initial_lengths[0] == 8 && !resets && !assigned && !configured && read_wait == 20);
+    // 同一個枚舉器接著識別另一件設備，不能沿用上次的重讀長度或計數。
+    cancel_retry = false;
+    inject_at = ENUM_STAGE_IDLE;
+    one(1, 7, CLEAN, 0, 0);
+    assert(complete && !read_wait && initial_count == 1 && initial_lengths[0] == 8 && assigned == 1 && configured == 1);
+    printf("根口讀取與拔線通過 %u 組，取消時未重送，下一件正常\n", checks + 2);
     assert(enum_uninstall() == ESP_OK);
     printf("Hub 枚舉與可選字串通過 %u 組，略過後繼續 %u，保留取消 %u\n", total, recovered, stops);
     return 0;

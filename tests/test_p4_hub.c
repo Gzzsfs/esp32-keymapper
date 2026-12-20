@@ -1363,6 +1363,57 @@ static void on_disable_change(port_test_t *p)
     p->no_ep0 = false;
 }
 
+// 冷啟動的內建讀卡器仍只開一次。熱插略過時若有變化且供電正常，
+// 即使同速換入也只補查一次，另一口不能重新啟動。
+enum swap_case { SKIP_ONLY, COLD_READER, HOT_READER, HOT_REPLACE, LOST_ACK, SKIP_OVER, SKIP_POWER_OFF };
+static enum swap_case change_on_skip;
+static void skipped_device_changed(port_test_t *p)
+{
+    if (p->disables != 1 || change_on_skip == SKIP_ONLY) return;
+    p->status.wPortChange.C_PORT_CONNECTION = 1;
+    if (change_on_skip == HOT_REPLACE || change_on_skip == LOST_ACK) p->skip = false;
+    if (change_on_skip == LOST_ACK) p->lost_disable_ack = true;
+    if (change_on_skip == SKIP_OVER) p->status.wPortStatus.PORT_OVER_CURRENT = 1;
+    if (change_on_skip == SKIP_POWER_OFF) p->status.wPortStatus.PORT_POWER = 0;
+}
+
+static void replace_skipped_device(void)
+{
+    unsigned cases = 0;
+    for (change_on_skip = SKIP_ONLY; change_on_skip <= SKIP_POWER_OFF; change_on_skip++)
+    for (int i = 0; i < 4; i++) for (int slow = 0; slow < 2; slow++) for (int ls = 0; ls < 2; ls++) {
+        create_hub(0);
+        port_test_t *p = &ports[0][i], *peer = &ports[0][3-i];
+        peer->status.wPortStatus.PORT_CONNECTION = 1;
+        if (change_on_skip != COLD_READER) {
+            drain();
+            assert(peer->ready == 1 && peer->resets == 2);
+            plug(p, true);
+        } else p->status.wPortStatus.PORT_CONNECTION = 1;
+        p->status.wPortStatus.PORT_LOW_SPEED = ls;
+        p->skip = true;
+        p->slow_free = slow;
+        p->echo_connection = change_on_skip == COLD_READER || change_on_skip == HOT_READER;
+        disable_hook = skipped_device_changed;
+        drain();
+        disable_hook = NULL;
+        bool swapped = change_on_skip == HOT_REPLACE || change_on_skip == LOST_ACK;
+        assert(p->ready == swapped && !p->lost_disable_ack);
+        assert(p->resets == (swapped || change_on_skip == HOT_READER ? 4 : 2));
+        assert(p->disables == (change_on_skip == HOT_READER ? 2 : 1));
+        assert(peer->ready == 1 && peer->resets == 2 && !peer->disables);
+        assert(!p4_pending_ports() && !late_recycle);
+        assert(p4_failed_ports() == (change_on_skip == SKIP_OVER));
+        assert(p4_hub_overcurrent() == (change_on_skip == SKIP_OVER));
+        remove_hub(0);
+        assert(!p4_hub_overcurrent() && !p4_failed_ports());
+        cases++;
+    }
+    assert(cases == 112);
+    printf("P4 同速換插與內建讀卡器重報通過 %u 組\n", cases);
+}
+
+
 static void replace_during_disable(void)
 {
     enum { SKIP, THIRD, NO_EP0, REPEAT, ECHO, EMPTY, RESET_EMPTY, RESET_NEW, N };
@@ -1521,6 +1572,7 @@ int main(void)
     hub_changes();
     port_changes();
     replace_during_disable();
+    replace_skipped_device();
     status_sweep();
     for (int i = 0; i < 4; i++) for (int change = 0; change <= 1; change++) {
         create_hub_timed(0, i == 3 ? 115 : 0);
