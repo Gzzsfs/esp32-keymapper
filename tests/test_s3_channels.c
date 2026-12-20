@@ -9,7 +9,7 @@ static void test_alloc(void)
     unsigned cases = 0;
     assert(!s3_channels());
     for (int n = 0; n <= 8; n++) for (int queued = 0; queued <= n; queued++)
-    for (int aux = 0; aux <= 1; aux++) for (int control = 0; control <= 1; control++)
+    for (int reserve = S3_RESERVE_NONE; reserve <= S3_RESERVE_PAIR; reserve++) for (int control = 0; control <= 1; control++)
     for (int mode = NORMAL; mode <= DEINIT; mode++) for (int failure = -1; failure < 6; failure++) {
         if (failure >= 0 && mode != NORMAL) continue;  // 對六次配置分別注入失敗，不同時切任務
         init_host();
@@ -22,19 +22,19 @@ static void test_alloc(void)
             root.num_pipes_queued++;
         }
         assert(s3_channels() == (unsigned)n);
-        s3_reserve_channels(aux);
+        s3_reserve_channels(reserve);
         fail_after = failure;
         inject = mode;
         unsigned used = n + (n < 8 && (mode == ALLOC_EP0 || mode == ALLOC_EP1));
         int expected = ESP_OK;
         if (failure >= 0) expected = ESP_ERR_NO_MEM;
         else if (mode == DISCONNECT || mode == DEINIT) expected = ESP_ERR_INVALID_STATE;
-        else if (used == 8 || (!control && aux && used >= 6)) expected = ESP_ERR_NOT_SUPPORTED;
+        else if (used == 8 || (!control && used + reserve >= 8)) expected = ESP_ERR_NOT_SUPPORTED;
         hcd_pipe_handle_t pipe = NULL;
         assert(alloc_pipe(control ? &ep0 : &ep1, &pipe) == expected);
         assert(s3_channels() == used + (expected == ESP_OK) && !inject);
         fail_after = -1;
-        s3_reserve_channels(false);
+        s3_reserve_channels(S3_RESERVE_NONE);
         if (expected == ESP_ERR_NOT_SUPPORTED && used < 8) occupy(&ep1);  // 同一任務仍可開主介面
         free_host();
         cases++;
@@ -60,9 +60,9 @@ struct device {
 typedef struct { int num_devices; } usb_host_lib_info_t;
 static uint32_t clock_ms;
 static int ready, lock;
-static unsigned pending;
+static unsigned pending, failed;
 unsigned s3_pending_ports(void) { return pending; }
-unsigned s3_failed_ports(void) { return 0; }
+unsigned s3_failed_ports(void) { return failed; }
 static uint32_t now_ms(void) { return clock_ms; }
 static int usb_host_lib_info(usb_host_lib_info_t *info) { info->num_devices = ready; return ESP_OK; }
 static int usb_host_device_addr_list_fill(int n, uint8_t *a, int *out)
@@ -98,9 +98,12 @@ static int hid_host_device_get_params(struct device *d, hid_host_dev_params_t *p
     *p = d->params;
     return ESP_OK;
 }
+static struct device *reject;
+static unsigned rejected;
 static int hid_host_device_open(struct device *d, const hid_host_device_config_t *cfg)
 {
     assert(!d->closed && !d->started);
+    if (d == reject) { rejected++; return ESP_ERR_NOT_SUPPORTED; }
     int err = alloc_pipe(&ep1, &d->pipe);
     if (!err) d->cfg = *cfg;
     return err;
@@ -214,9 +217,183 @@ static void finish(int hubs)
     free_host();
 }
 
+// 兩個設備的第一個介面同類，接收器的第二個才會送輸入。先用接收器，不能靠另一件的按鍵救回。
+static void test_receiver(void)
+{
+    const char *receivers[][2] = {
+        {"MfK", "KfM"}, {"Mfk", "Kfm"}, {"MfxK", "KfxM"}, {"Mfxk", "Kfxm"},
+        {"xMfK", "xKfM"}, {"xMfk", "xKfm"}, {"zMfK", "zKfM"}, {"zMfk", "zKfm"},
+    };
+    const char *separate[][2] = {{"K","M"}, {"k","m"}, {"xK","xM"}, {"zK","zM"}, {"xk","xm"}, {"Kx","Mx"}};
+    unsigned cases = 0;
+    for (int rx = KEYBOARD; rx < DEVICES; rx++) for (int first = KEYBOARD; first < DEVICES; first++)
+    for (size_t i = 0; i < sizeof receivers / sizeof *receivers; i++)
+    for (size_t j = 0; j < sizeof separate / sizeof *separate; j++)
+    for (int later = 0; later < 3; later++) {
+        const char *ids[DEVICES];
+        ids[rx] = receivers[i][rx];
+        ids[!rx] = separate[j][!rx];
+        begin(1);
+        plug(first, ids[first]);
+        if (later) {
+            step(5000);
+            if (later == 1) send_input(first);
+            assert(s3_channels() <= 6);
+        }
+        plug(!first, ids[!first]);
+        step(5000);
+        assert(s3_channels() <= 7);
+        send_input(rx);
+        send_input(!rx);
+        // 兩件都用過，第三件仍拿得到 EP0，不得為它關掉已送過資料的接收器。
+        hcd_pipe_handle_t next = NULL;
+        pending = 1;
+        assert(alloc_pipe(&ep0, &next) == ESP_OK);
+        step(150);
+        send_input(rx);
+        send_input(!rx);
+        assert(hcd_pipe_free(next) == ESP_OK);
+        pending = 0;
+        unplug(rx);
+        step(100);
+        send_input(!rx);
+        plug(rx, ids[rx]);
+        step(5000);
+        send_input(rx);
+        send_input(!rx);
+        finish(1);
+        cases++;
+    }
+    printf("S3-A 同類主介面與無線接收器通過 %u 組（接收器先用、第三件 EP0、拔插）\n", cases);
+}
+
+static void test_reserve(void)
+{
+    // 選好介面後，配置前有另一口開始或失敗。最後分配點也必須擋住借用，不擋 EP0。
+    for (int error = 0; error < 2; error++) {
+        begin(1);
+        for (int i = 0; i < 4; i++) occupy(&ep1);
+        s3_reserve_channels(S3_RESERVE_EP0);
+        failed = error;
+        pending = !error;
+        hcd_pipe_handle_t h = NULL;
+        assert(alloc_pipe(&ep1, &h) == ESP_ERR_NOT_SUPPORTED);
+        assert(alloc_pipe(&ep0, &h) == ESP_OK && s3_channels() == 7);
+        s3_reserve_channels(S3_RESERVE_NONE);
+        pending = failed = 0;
+        free_host();
+
+        // 同樣情況走完整等待流程，連 WAIT_MAX 過期也不能搶；故障解除後不須重插。
+        begin(1);
+        plug(KEYBOARD, "K");
+        plug(MOUSE, "KfM");
+        failed = error;
+        pending = !error;
+        step(5000);
+        assert(s3_channels() == 6 && !hid[MOUSE][1].started);
+        pending = failed = 0;
+        step(100);
+        send_input(MOUSE);
+        send_input(KEYBOARD);
+        finish(1);
+    }
+
+    // 另一口暫時有事件（還在辨識、識別失敗，或短暫佔用 EP0），沒有新主介面需要通道。
+    // 即使使用者尚未移動鼠標，唯一的鼠標介面也不該被永久關掉。
+    for (int mode = 0; mode < 4; mode++) {
+        begin(1);
+        plug(KEYBOARD, "K");
+        plug(MOUSE, "KfM");
+        step(5000);
+        assert(s3_channels() == 7 && hid[MOUSE][1].started);
+        hcd_pipe_handle_t next = NULL;
+        if (mode & 1) assert(alloc_pipe(&ep0, &next) == ESP_OK);
+        failed = (mode & 2) != 0;
+        pending = !failed;
+        step(500);
+        pending = failed = 0;
+        if (next) assert(hcd_pipe_free(next) == ESP_OK);
+        step(100);
+        send_input(MOUSE);
+        send_input(KEYBOARD);
+        finish(1);
+    }
+
+    // 第三件真鼠標已通過枚舉，開主介面確實沒有空位。可以歸還尚未用過的
+    // 附帶介面，已收過位移的則必須保留。拿不到主介面也不應干擾現有的鍵鼠。
+    for (int seen = 0; seen < 2; seen++) {
+        begin(1);
+        plug(KEYBOARD, "K");
+        plug(MOUSE, "KfM");
+        step(5000);
+        if (seen) send_input(MOUSE);
+        hcd_pipe_handle_t next = NULL;
+        struct device third = {.type = 'M', .params = {2, 0, HID_SUBCLASS_BOOT_INTERFACE, HID_PROTOCOL_MOUSE}};
+        assert(alloc_pipe(&ep0, &next) == ESP_OK);
+        ready++;
+        on_connected(&third);
+        step(5000);
+        assert(s3_channels() == 8 && third.started == !seen);
+        assert(hid[MOUSE][1].started == !!seen);
+        send_input(KEYBOARD);
+        if (seen) send_input(MOUSE);
+        else {
+            third.cfg.callback(&third, HID_HOST_INTERFACE_EVENT_INPUT_REPORT, third.cfg.callback_arg);
+            assert(((iface_t *)third.cfg.callback_arg)->seen_mouse);
+            assert(hid_host_device_close(&third) == ESP_OK);
+        }
+        third.closed = true;
+        assert(hcd_pipe_free(next) == ESP_OK);
+        ready--;
+        finish(1);
+    }
+
+    // 只有一件設備時，即使它有兩個 Boot，也要留兩條給下一件。
+    begin(2);
+    plug(MOUSE, "KfM");
+    step(5000);
+    assert(s3_channels() == 6 && !hid[MOUSE][1].started);
+    plug(KEYBOARD, "K");
+    step(5000);
+    send_input(KEYBOARD);
+    step(100);
+    send_input(MOUSE);
+    finish(2);
+
+    // 驅動一直拒絕附帶介面時，要有重試上限。拔掉再插回可重試。
+    begin(1);
+    plug(KEYBOARD, "K");
+    step(5000);
+    send_input(KEYBOARD);
+    plug(MOUSE, "KfM");
+    reject = &hid[MOUSE][1];
+    step(5000);
+    assert(rejected == OPEN_TRIES && hid[MOUSE][0].started && s3_channels() == 6);
+    send_input(KEYBOARD);
+    unplug(MOUSE);
+    reject = NULL;
+    plug(MOUSE, "KfM");
+    step(5000);
+    send_input(MOUSE);
+    send_input(KEYBOARD);
+    finish(1);
+
+    // 第二把鍵盤的廠商介面須先看描述符，不能為了試用它而撤掉同一把鍵盤的主介面。
+    begin(1);
+    plug(KEYBOARD, "K");
+    step(5000);
+    send_input(KEYBOARD);
+    plug(MOUSE, "Kx");
+    step(5000);
+    assert(hid[MOUSE][0].started && hid[MOUSE][1].closed && s3_channels() == 6);
+    finish(1);
+}
+
 int main(void)
 {
     test_alloc();
+    test_receiver();
+    test_reserve();
     // K、M 為 Boot，k、m 為非 Boot，f 表示前一個介面不送資料。
     // x 是廠商介面，z 則標稱 Boot 鍵盤，實際描述符只有廠商欄位。
     const char *keyboards[] = {"K","KMf","KMfx","KxMf","xK","zK","Kx","k","xk","kxx","xxk","zKMf","zKxMf","zzK","zxKMf"};

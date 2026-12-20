@@ -241,19 +241,19 @@ static void list_open(iface_info_t o[MAX_IFACES])
     portEXIT_CRITICAL(&lock);
 }
 
-static iface_t *open_iface(hid_host_device_handle_t h, const hid_host_dev_params_t *p, bool boot, bool sure)
+static iface_t *open_iface(hid_host_device_handle_t h, const hid_host_dev_params_t *p, bool boot, unsigned reserve)
 {
     iface_t *f = NULL;
     portENTER_CRITICAL(&lock);
     for (int i = 0; i < MAX_IFACES && !f; i++) if (!ifaces[i].handle) f = &ifaces[i];
-    if (f) *f = (iface_t){.handle = h, .addr = p->addr, .boot = boot, .sure = sure};
+    if (f) *f = (iface_t){.handle = h, .addr = p->addr, .boot = boot, .sure = reserve == S3_RESERVE_NONE};
     portEXIT_CRITICAL(&lock);
     if (!f) return NULL;
 
     const hid_host_device_config_t cfg = {.callback = interface_cb, .callback_arg = f};
-    s3_reserve_channels(!sure);
+    s3_reserve_channels(reserve);
     esp_err_t err = hid_host_device_open(h, &cfg);
-    s3_reserve_channels(false);
+    s3_reserve_channels(S3_RESERVE_NONE);
     if (err == ESP_OK) return f;
     ESP_LOGW(TAG, "設備 %u 介面 %u 打不開：%s（可能 USB 通道不足）", p->addr, p->iface_num, esp_err_to_name(err));
     free_iface(f);
@@ -320,10 +320,10 @@ static void on_connected(hid_host_device_handle_t h)
 }
 
 // 打開並設定好，先不開始讀。回傳 false = 打不開，下次再試
-static bool open_one(const wait_t *w, int rank)
+static bool open_one(const wait_t *w, unsigned reserve)
 {
     const hid_host_dev_params_t p = {.addr = w->addr, .iface_num = w->iface};
-    iface_t *f = open_iface(w->handle, &p, w->boot, rank < 2);
+    iface_t *f = open_iface(w->handle, &p, w->boot, reserve);
     if (!f) return false;
     if (w->boot) {
         if (w->proto == HID_PROTOCOL_KEYBOARD) {
@@ -371,7 +371,7 @@ static void open_waiting(uint32_t now)
     // Hub 可能剛在 Reset，連 EP0 都還沒有。不能只等 HID 報到才讓位。
     bool pending = s3_pending_ports() || info.num_devices > n;
     unsigned used = s3_channels();
-    if (used > S3_USB_CHANNELS - 2) {
+    if (used > S3_USB_CHANNELS - S3_RESERVE_PAIR) {
         iface_info_t o[MAX_IFACES];
         list_open(o);
         int v = iface_spare(o, MAX_IFACES, used, pending || s3_failed_ports());
@@ -391,7 +391,9 @@ static void open_waiting(uint32_t now)
             if (!w[i].used || skip[i]) continue;
             int r = iface_rank(w, WAITS, i, o, MAX_IFACES);
             if (r < 0) { waits[i].handle = NULL; continue; }
-            if (waits[i].stuck && iface_victim(&w[i], r, o, MAX_IFACES) < 0) continue;
+            // 補缺端點反覆打不開時等到有空位再試，不為它關掉另一個主介面。
+            if (waits[i].stuck && (iface_victim(&w[i], r, o, MAX_IFACES) < 0 ||
+                                   iface_reserve(&w[i], r, o, MAX_IFACES, false) == S3_RESERVE_EP0)) continue;
             if (r < rank && (r < 3 || now - last_connect >= SETTLE_MS)) { best = i; rank = r; }
         }
         if (best < 0) break;
@@ -399,14 +401,16 @@ static void open_waiting(uint32_t now)
         skip[best] = true;
         if (!still_there(l)) { l->handle = NULL; continue; }
         const int v = iface_victim(&w[best], rank, o, MAX_IFACES);
-        if (rank >= 2 && (!s3_aux_room(s3_channels()) || s3_pending_ports())) {
-            // 不能主動佔用最後兩條。兩把鍵盤中一把用過、另一把是接收器時，
-            // 可用接收器未用過的重複介面交換，不增加總用量。下輪會重新排優先級。
-            if (v >= 0 && !s3_pending_ports() && close_iface(&ifaces[v], true)) skip[best] = false;
+        const bool enumerating = s3_pending_ports() != 0;
+        const unsigned reserve = iface_reserve(&w[best], rank, o, MAX_IFACES, pending || enumerating || s3_failed_ports());
+        if (rank >= 2 && (enumerating || !s3_has_room(s3_channels(), reserve))) {
+            // 通道不足且另一件同類設備確實送過資料時，才用沒用過的重複介面交換。
+            if (v >= 0 && !enumerating && close_iface(&ifaces[v], true)) skip[best] = false;
             continue;
         }
-        if (open_one(l, rank)) { l->handle = NULL; continue; }
-        if (v >= 0 && close_iface(&ifaces[v], rank >= 2)) skip[best] = false;
+        if (open_one(l, reserve)) { l->handle = NULL; continue; }
+        // 補缺時可能剛好有另一口開始枚舉。這次打不開也不犧牲原有的主介面。
+        if (reserve != S3_RESERVE_EP0 && v >= 0 && close_iface(&ifaces[v], rank >= 2)) skip[best] = false;
         else if (++l->tries >= OPEN_TRIES) l->stuck = true;
     }
 

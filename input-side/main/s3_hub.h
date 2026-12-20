@@ -4,12 +4,13 @@
 #include <stdint.h>
 
 #define S3_USB_CHANNELS 8
-static inline bool s3_aux_room(unsigned used) { return used < S3_USB_CHANNELS - 2; }
+enum { S3_RESERVE_NONE = 0, S3_RESERVE_EP0 = 1, S3_RESERVE_PAIR = 2 };
+static inline bool s3_has_room(unsigned used, unsigned reserve) { return used < S3_USB_CHANNELS && reserve < S3_USB_CHANNELS - used; }
 
 // HCD 內鎖定後讀取已佔用的 pipe，包含正枚舉的 EP0、Hub 狀態端點和多端點介面。
 unsigned s3_channels(void);
-// 只限制呼叫任務這次申請的附帶端點，不阻擋 USB 主機任務開 EP0。
-void s3_reserve_channels(bool reserve);
+// reserve 是配置後至少須空出的通道數。僅限呼叫任務，不阻擋 USB 主機任務開 EP0。
+void s3_reserve_channels(unsigned reserve);
 // 只在 USB 主機任務的配置描述符回呼內呼叫。
 bool s3_skip_port(const void *parent, uint8_t port);
 // 只在 Hub 的控制傳輸完成回呼內使用。回傳 false 時交回 IDF 的整座 Hub 錯誤處理。

@@ -29,5 +29,9 @@ void iface_have(const iface_info_t *w, const iface_info_t *o, int m, bool *kbd, 
 //   附帶介面要位子，而且那一種還沒有真的：別的設備的鍵盤已經用過，就關掉同一個設備沒用過的鍵盤（有線鍵盤＋無線接收器的鼠標）
 int iface_victim(const iface_info_t *w, int rank, const iface_info_t *o, int m);
 
+// 主介面不設限。第二件設備還沒開啟時，附帶介面須保留 EP0 和主介面各一條。
+// 已有兩個不同設備都只報同一類時，容許補缺少的類別，但仍留一條給下一個 EP0。
+unsigned iface_reserve(const iface_info_t *w, int rank, const iface_info_t *o, int m, bool pressure);
+
 // 下游正在枚舉或剛失敗，先歸還一個從沒用過的附帶介面。主介面不作盲目讓位。
 int iface_spare(const iface_info_t *o, int m, unsigned used, bool pressure);

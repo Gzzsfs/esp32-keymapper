@@ -430,7 +430,8 @@ static bool sim_open(sim_t *s)                             // 同 main.c 的 ope
         skip[best] = true;
         int f = 0;
         while (f < 6 && s->o[f].used) f++;
-        if (f == 6 || s->used >= 8 || (rank >= 2 && !s3_aux_room(s->used))) {
+        unsigned reserve = iface_reserve(&s->w[best], rank, s->o, 6, false);
+        if (f == 6 || !s3_has_room(s->used, reserve)) {
             int v = iface_victim(&s->w[best], rank, s->o, 6);
             if (v >= 0) { assert(!s->o[v].seen); s->o[v].used = false; s->used--; skip[best] = false; }
             continue;
@@ -502,7 +503,18 @@ static void test_order(void)
     // 鍵鼠套裝接收器單獨用，標準和非標準的鼠標都要開
     sim_t s = {.used = 2}; sim_plug(&s, "KMx", 1); sim_open(&s); assert(works(&s, 1, false) && works(&s, 1, true));
     s = (sim_t){.used = 2}; sim_plug(&s, "Km", 1); sim_open(&s); assert(works(&s, 1, false) && works(&s, 1, true));
-    assert(s3_aux_room(5) && !s3_aux_room(6) && !s3_aux_room(7) && !s3_aux_room(8));
+    assert(s3_has_room(5, S3_RESERVE_PAIR) && !s3_has_room(6, S3_RESERVE_PAIR));
+    assert(s3_has_room(6, S3_RESERVE_EP0) && !s3_has_room(7, S3_RESERVE_EP0));
+    assert(s3_has_room(7, S3_RESERVE_NONE) && !s3_has_room(8, S3_RESERVE_NONE));
+    // 一層 Hub，兩個主介面都報鍵盤。鼠標無須先等另一把鍵盤有輸入。
+    for (int order = 0; order < 2; order++) for (int boot = 0; boot < 2; boot++) {
+        s = (sim_t){.used = 2};
+        if (order) sim_plug(&s, "K", 1);
+        sim_plug(&s, boot ? "KfM" : "Kfm", 2);
+        if (!order) sim_plug(&s, "K", 1);
+        sim_open(&s);
+        assert(s.used == 7 && works(&s, 1, false) && works(&s, 2, true));
+    }
     s = (sim_t){.used = 4}; sim_plug(&s, "KMfxx", 1); sim_open(&s);
     assert(s.used == 6 && s.w[1].used && s.w[2].used);
     sim_plug(&s, "M", 2); sim_open(&s);

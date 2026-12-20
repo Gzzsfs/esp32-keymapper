@@ -1029,11 +1029,12 @@
  #include "usb_private.h"
  #include "usb/usb_types_ch9.h"
 
-@@ -1870,6 +1871,24 @@
+@@ -1870,6 +1871,26 @@
 
  // ----------------------- Public --------------------------
 
 +static TaskHandle_t s3_aux_task;
++static unsigned s3_reserved;
 +
 +unsigned s3_channels(void)
 +{
@@ -1044,23 +1045,25 @@
 +    return used;
 +}
 +
-+void s3_reserve_channels(bool reserve)
++void s3_reserve_channels(unsigned reserve)
 +{
 +    HCD_ENTER_CRITICAL();
 +    s3_aux_task = reserve ? xTaskGetCurrentTaskHandle() : NULL;
++    s3_reserved = reserve;
 +    HCD_EXIT_CRITICAL();
 +}
 +
  esp_err_t hcd_pipe_alloc(hcd_port_handle_t port_hdl, const hcd_pipe_config_t *pipe_config, hcd_pipe_handle_t *pipe_hdl)
  {
      HCD_CHECK(port_hdl != NULL && pipe_config != NULL && pipe_hdl != NULL, ESP_ERR_INVALID_ARG);
-@@ -1941,11 +1960,18 @@
+@@ -1941,11 +1962,19 @@
          ret = ESP_ERR_INVALID_STATE;
          goto err;
      }
 +    // 介面可能有多個 IN 端點，配置期間也可能有另一口插入。在最後分配點再檢查一次。
 +    if (!is_default && s3_aux_task == xTaskGetCurrentTaskHandle() &&
-+            !s3_aux_room(port->num_pipes_idle + port->num_pipes_queued)) {
++            (!s3_has_room(port->num_pipes_idle + port->num_pipes_queued, s3_reserved) ||
++             (s3_reserved == S3_RESERVE_EP0 && (s3_pending_ports() || s3_failed_ports())))) {
 +        HCD_EXIT_CRITICAL();
 +        ret = ESP_ERR_NOT_SUPPORTED;
 +        goto err;

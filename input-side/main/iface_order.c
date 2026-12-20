@@ -29,11 +29,41 @@ int iface_rank(const iface_info_t *w, int n, int i, const iface_info_t *o, int m
     return kbd && mouse ? -1 : 3;
 }
 
+// 無線鼠標接收器的第一個 Boot 可能是鍵盤。獨立鍵盤也接上後，兩個主介面
+// 共佔到 6/8。此時只剩接收器的附帶介面可以提供鼠標，不能一直等使用者按鍵。
+static bool completes_pair(const iface_info_t *candidate, const iface_info_t *o, int m)
+{
+    bool own = false, other = false, kbd = false, mouse = false;
+    for (int k = 0; k < m; k++) {
+        // 開啟前和考慮回收時都要看其餘介面。回收時 candidate 本身也在 o 裡。
+        if (!o[k].used || &o[k] == candidate) continue;
+        kbd |= o[k].kbd;
+        mouse |= o[k].mouse;
+        if (!o[k].real_kbd && !o[k].real_mouse) continue;
+        if (o[k].addr == candidate->addr) own = true;
+        else other = true;
+    }
+    if (!own || !other || kbd == mouse) return false;
+    // 非 Boot 須開啟後才能看描述符。無用的介面由 open_one 隨即釋放。
+    if (!candidate->boot && !candidate->kbd && !candidate->mouse) return true;
+    return kbd ? candidate->mouse : candidate->kbd;
+}
+
+unsigned iface_reserve(const iface_info_t *w, int rank, const iface_info_t *o, int m, bool pressure)
+{
+    if (rank < 2) return S3_RESERVE_NONE;
+    return !pressure && completes_pair(w, o, m) ? S3_RESERVE_EP0 : S3_RESERVE_PAIR;
+}
+
 int iface_spare(const iface_info_t *o, int m, unsigned used, bool pressure)
 {
-    if (!pressure || used <= S3_USB_CHANNELS - 2) return -1;
-    for (int k = 0; k < m; k++)
-        if (o[k].used && !o[k].seen && !o[k].real_kbd && !o[k].real_mouse) return k;
+    if (!pressure || used <= S3_USB_CHANNELS - S3_RESERVE_PAIR) return -1;
+    for (int k = 0; k < m; k++) {
+        if (!o[k].used || o[k].seen || o[k].real_kbd || o[k].real_mouse) continue;
+        // 另一口可能只在查狀態，未曾移動的鼠標一旦關閉就得重插。若新主介面
+        // 確實拿不到通道，仍可在 open_waiting 透過 iface_victim 讓位。
+        if (!completes_pair(&o[k], o, m)) return k;
+    }
     return -1;
 }
 
