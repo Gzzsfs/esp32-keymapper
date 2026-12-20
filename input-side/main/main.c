@@ -36,16 +36,13 @@ typedef struct {
     bool boot;                         // 標準的 Boot 鍵盤或鼠標；false = 靠報告描述符認出來的
     bool sure;                         // 設備的主介面；false = 附帶的，可能是從不送資料的假鍵盤、假鼠標
     bool started;
+    bool recovering;                   // 只在 HID 任務停／啟動；拔出時連同槽位一起清除
+    uint32_t error_ms;
     bool kbd, mouse;                   // 能用的是哪一種（一個介面可能兩種都有）
     bool seen_kbd, seen_mouse;         // 真的送過按鍵、移動
     hid_iface_t io;                    // 報告怎麼讀，見 hid_iface.h
     uint8_t mods, keys[6], buttons;
 } iface_t;
-
-typedef struct {
-    enum { EV_CONNECTED, EV_RECOVER } type;
-    hid_host_device_handle_t handle;
-} event_t;
 
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
@@ -55,6 +52,7 @@ static portMUX_TYPE lock = portMUX_INITIALIZER_UNLOCKED;   // 保護以下狀態
 static iface_t ifaces[MAX_IFACES];
 static uint16_t acc_x, acc_y, acc_wheel;
 static uint32_t mouse_reports;
+static uint32_t last_input;
 static volatile uint8_t usb_diag = KMLINK_D_TRYING;  // 舊版 S3-A 固定是 0，網頁／APP 靠這個認出舊固件
 static uint8_t transfer_errors;              // 診斷：USB 傳輸錯誤次數，經 flags 高 6 位送給 S3-B
 
@@ -92,20 +90,14 @@ static void on_input(iface_t *f, const uint8_t *d, size_t len)
     }
     if (s.mods) f->seen_kbd = true;
     for (int k = 0; k < 6; k++) if (s.keys[k]) f->seen_kbd = true;
+    if (s.dx || s.dy || s.wheel || s.buttons || s.mods || f->buttons || f->mods || memcmp(f->keys, s.keys, 6)) last_input = now_ms();
     f->mods = s.mods;
     memcpy(f->keys, s.keys, 6);
     portEXIT_CRITICAL(&lock);
 }
 
-static void release_keys(iface_t *f)
-{
-    portENTER_CRITICAL(&lock);
-    f->mods = f->buttons = 0;
-    memset(f->keys, 0, sizeof f->keys);
-    portEXIT_CRITICAL(&lock);
-}
-
 static volatile bool room;                                // 有介面拔掉了，沒通道可開的可以再試
+static bool recovery_pending;                             // 只由 HID 任務讀寫
 
 static void free_iface(iface_t *f)
 {
@@ -120,6 +112,7 @@ static void interface_cb(hid_host_device_handle_t h, const hid_host_interface_ev
     iface_t *f = arg;
     switch (event) {
     case HID_HOST_INTERFACE_EVENT_INPUT_REPORT: {
+        if (f->handle != h || !f->started) return;
         uint8_t data[128];
         size_t len = 0;
         if (hid_host_device_get_raw_input_report_data(h, data, sizeof data, &len) != ESP_OK) return;
@@ -132,15 +125,18 @@ static void interface_cb(hid_host_device_handle_t h, const hid_host_interface_ev
         ESP_LOGW(TAG, "ERR 介面%d 傳輸錯誤，先全部放開", (int)(f - ifaces));
         memset(trace_last[f - ifaces], 0, 8);
 #endif
-        release_keys(f);
         portENTER_CRITICAL(&lock);
+        if (f->handle != h || !f->started) { portEXIT_CRITICAL(&lock); return; }
+        f->mods = f->buttons = 0;
+        memset(f->keys, 0, sizeof f->keys);
         transfer_errors++;
+        f->error_ms = now_ms();
+        f->recovering = recovery_pending = true;
         portEXIT_CRITICAL(&lock);
-        const event_t ev = {EV_RECOVER, h};
-        xQueueSend(events, &ev, 0);
         break;
     }
     case HID_HOST_INTERFACE_EVENT_DISCONNECTED:
+        if (f->handle != h) return;
         if (f->kbd || f->mouse) ESP_LOGI(TAG, "%s已拔出", f->kbd ? "鍵盤" : "鼠標");
         hid_host_device_close(h);
         free_iface(f);
@@ -150,6 +146,50 @@ static void interface_cb(hid_host_device_handle_t h, const hid_host_interface_ev
         return;
     }
     xTaskNotifyGive(sender);
+}
+
+// 跟拔出事件在同一個 HID 任務內依序執行。10 ms 期間繼續處理其他鍵鼠，
+// 既不把可能已釋放的 handle 留在佇列，也不會在新介面重用舊地址後重啟錯設備。
+static TickType_t recover_inputs(void)
+{
+    if (!recovery_pending) return portMAX_DELAY;
+    recovery_pending = false;
+    uint32_t wait_ms = 10;
+    for (int i = 0; i < MAX_IFACES; i++) {
+        iface_t *f = &ifaces[i];
+        portENTER_CRITICAL(&lock);
+        hid_host_device_handle_t h = f->recovering && f->started ? f->handle : NULL;
+        uint32_t elapsed = now_ms() - f->error_ms;
+        portEXIT_CRITICAL(&lock);
+        if (!h) continue;
+        if (elapsed < 10) {
+            if (10 - elapsed < wait_ms) wait_ms = 10 - elapsed;
+            recovery_pending = true;
+            continue;
+        }
+        ESP_LOGW(TAG, "設備 %u 傳輸錯誤，重啟 HID 介面，通道 %u/8", f->addr, s3_channels());
+        esp_err_t err = hid_host_device_stop(h);
+        if (err == ESP_OK) err = hid_host_device_start(h);
+        if (err != ESP_OK) {
+            ESP_LOGW(TAG, "設備 %u 恢復失敗：%s", f->addr, esp_err_to_name(err));
+            hid_host_device_close(h);  // 成功時會回呼 DISCONNECTED 清掉這格
+        }
+        portENTER_CRITICAL(&lock);
+        if (f->handle == h) f->recovering = false;
+        portEXIT_CRITICAL(&lock);
+    }
+    return recovery_pending ? pdMS_TO_TICKS(wait_ms) : portMAX_DELAY;
+}
+
+static void hid_task(void *arg)
+{
+    for (;;) {
+        esp_err_t err = hid_host_handle_events(recover_inputs());
+        if (err != ESP_OK && err != ESP_ERR_TIMEOUT) {
+            ESP_LOGE(TAG, "HID 事件錯誤：%s", esp_err_to_name(err));
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+    }
 }
 
 // ---------------------------------------------------------------- 設備連接
@@ -211,18 +251,32 @@ static iface_t *open_iface(hid_host_device_handle_t h, const hid_host_dev_params
     if (!f) return NULL;
 
     const hid_host_device_config_t cfg = {.callback = interface_cb, .callback_arg = f};
+    s3_reserve_channels(!sure);
     esp_err_t err = hid_host_device_open(h, &cfg);
+    s3_reserve_channels(false);
     if (err == ESP_OK) return f;
     ESP_LOGW(TAG, "設備 %u 介面 %u 打不開：%s（可能 USB 通道不足）", p->addr, p->iface_num, esp_err_to_name(err));
     free_iface(f);
     return NULL;
 }
 
-static bool close_iface(iface_t *f)
+static bool close_iface(iface_t *f, bool allow_duplicate)
 {
+    portENTER_CRITICAL(&lock);
     hid_host_device_handle_t h = f->handle;
     bool was_started = f->started;
-    if (hid_host_device_close(h) != ESP_OK) { if (was_started) hid_host_device_start(h); return false; }
+    bool safe = h && !f->recovering && !f->seen_kbd && !f->seen_mouse && (!f->sure || allow_duplicate);
+    if (safe) f->started = false;      // 讓位途中不再為舊端點排定恢復
+    portEXIT_CRITICAL(&lock);
+    if (!safe) return false;
+    if (hid_host_device_close(h) != ESP_OK) {
+        portENTER_CRITICAL(&lock);
+        bool restart = was_started && f->handle == h;
+        if (restart) f->started = true;
+        portEXIT_CRITICAL(&lock);
+        if (restart) hid_host_device_start(h);
+        return false;
+    }
     free_iface(f);
     ESP_LOGW(TAG, "USB 通道不夠，關掉一個沒用過的附帶介面，讓給真正的鍵鼠");
     return true;
@@ -312,8 +366,18 @@ static void open_waiting(uint32_t now)
         late |= !waits[i].stuck && now - waits[i].at >= WAIT_MAX;
     }
     room = false;
-    if (!any || usb_host_lib_info(&info) != ESP_OK || usb_host_device_addr_list_fill(sizeof addr, addr, &n) != ESP_OK) return;
-    if (!late && (now - last_connect < QUIET_MS || info.num_devices > n)) return;
+    if (!any && !s3_pending_ports() && !s3_failed_ports()) return;
+    if (usb_host_lib_info(&info) != ESP_OK || usb_host_device_addr_list_fill(sizeof addr, addr, &n) != ESP_OK) return;
+    // Hub 可能剛在 Reset，連 EP0 都還沒有。不能只等 HID 報到才讓位。
+    bool pending = s3_pending_ports() || info.num_devices > n;
+    unsigned used = s3_channels();
+    if (used > S3_USB_CHANNELS - 2) {
+        iface_info_t o[MAX_IFACES];
+        list_open(o);
+        int v = iface_spare(o, MAX_IFACES, used, pending || s3_failed_ports());
+        if (v >= 0) close_iface(&ifaces[v], false);
+    }
+    if (!any || (!late && (now - last_connect < QUIET_MS || pending))) return;
 
     bool skip[WAITS] = {0};
     while (true) {
@@ -334,9 +398,15 @@ static void open_waiting(uint32_t now)
         wait_t *l = &waits[best];
         skip[best] = true;
         if (!still_there(l)) { l->handle = NULL; continue; }
+        const int v = iface_victim(&w[best], rank, o, MAX_IFACES);
+        if (rank >= 2 && (!s3_aux_room(s3_channels()) || s3_pending_ports())) {
+            // 不能主動佔用最後兩條。兩把鍵盤中一把用過、另一把是接收器時，
+            // 可用接收器未用過的重複介面交換，不增加總用量。下輪會重新排優先級。
+            if (v >= 0 && !s3_pending_ports() && close_iface(&ifaces[v], true)) skip[best] = false;
+            continue;
+        }
         if (open_one(l, rank)) { l->handle = NULL; continue; }
-        int v = iface_victim(&w[best], rank, o, MAX_IFACES);
-        if (v >= 0 && close_iface(&ifaces[v])) skip[best] = false;
+        if (v >= 0 && close_iface(&ifaces[v], rank >= 2)) skip[best] = false;
         else if (++l->tries >= OPEN_TRIES) l->stuck = true;
     }
 
@@ -356,8 +426,8 @@ static void open_waiting(uint32_t now)
 
 static void device_cb(hid_host_device_handle_t h, const hid_host_driver_event_t event, void *arg)
 {
-    const event_t ev = {EV_CONNECTED, h};
-    if (event == HID_HOST_DRIVER_EVENT_CONNECTED) xQueueSend(events, &ev, 0);
+    if (event == HID_HOST_DRIVER_EVENT_CONNECTED && xQueueSend(events, &h, 0) != pdTRUE)
+        ESP_LOGW(TAG, "鍵鼠介面報到佇列已滿");
 }
 
 static void usb_lib_task(void *arg)
@@ -380,11 +450,7 @@ static RTC_NOINIT_ATTR uint32_t restarts;                   // 為了救 USB 連
 
 static void client_cb(const usb_host_client_event_msg_t *msg, void *arg) {}
 
-// 以下兩個用連結器的 --wrap 接在 ESP-IDF 的 USB 主機裡（見 CMakeLists.txt），都在 usb_lib 任務執行。
-// 兩個簽名要和 ESP-IDF 5.5.1 的 usbh.h、ext_hub.h 一致，換 ESP-IDF 版本時要核對。
-static volatile uint8_t hub_fails;                         // Hub 上識別失敗的次數，重新連接時歸零
-static bool skipping;                                      // 這次關口是我們自己略過的，不是失敗
-
+// 用 --wrap 接在 USB 主機任務裡，簽名和 ESP-IDF 5.5.1 usbh.h 一致。
 esp_err_t usbh_dev_get_info(usb_device_handle_t dev, usb_device_info_t *info);
 esp_err_t __real_usbh_dev_set_config_desc(usb_device_handle_t dev, const usb_config_desc_t *cfg);
 esp_err_t __wrap_usbh_dev_set_config_desc(usb_device_handle_t dev, const usb_config_desc_t *cfg)
@@ -393,62 +459,50 @@ esp_err_t __wrap_usbh_dev_set_config_desc(usb_device_handle_t dev, const usb_con
     // 在這裡回錯誤，驅動就照識別失敗處理：關掉那個口、還回通道。官方的過濾回呼不會還，所以不用它。
     // 直接插在 USB 口上的不略過，才說得出「不是鍵盤或鼠標」
     usb_device_info_t info;
-    if (!usb_config_useful((const uint8_t *)cfg, cfg->wTotalLength) && usbh_dev_get_info(dev, &info) == ESP_OK && info.parent.dev_hdl) {
-        ESP_LOGI(TAG, "Hub 上有不是鍵鼠的設備，略過，把 USB 通道留給鍵鼠");
-        skipping = true;
-        return ESP_ERR_NOT_SUPPORTED;
+    if (usbh_dev_get_info(dev, &info) == ESP_OK && info.parent.dev_hdl) {
+        usb_device_info_t parent = {0};
+        usbh_dev_get_info(info.parent.dev_hdl, &parent);
+        ESP_LOGI(TAG, "Hub %u 第 %u 口 → 設備 %u，%s，通道 %u/8", parent.dev_addr, info.parent.port_num,
+                 info.dev_addr, info.speed == USB_SPEED_LOW ? "LS" : "FS", s3_channels());
+        if (!usb_config_useful((const uint8_t *)cfg, cfg->wTotalLength) &&
+            s3_skip_port(info.parent.dev_hdl, info.parent.port_num)) return ESP_ERR_NOT_SUPPORTED;
     }
     usb_config_trim((uint8_t *)cfg, cfg->wTotalLength);      // cfg 是驅動收資料用的緩衝區，下一行才複製走
     return __real_usbh_dev_set_config_desc(dev, cfg);
 }
 
-esp_err_t __real_ext_hub_port_disable(void *hub, uint8_t port);
-esp_err_t __wrap_ext_hub_port_disable(void *hub, uint8_t port)
-{
-    if (!skipping) {
-        ESP_LOGW(TAG, "Hub 第 %u 口的設備識別失敗", port);
-        if (hub_fails < 255) hub_fails++;
-    }
-    skipping = false;
-    return __real_ext_hub_port_disable(hub, port);
-}
-
 static void look(usb_seen_t *s)
 {
-    static uint32_t last_reports, active;
     *s = (usb_seen_t){.conn = USB_DWC.hprt_reg.prtconnsts, .over = !gpio_get_level(KB_FLG)};
     bool busy = false;
     portENTER_CRITICAL(&lock);
     for (int i = 0; i < MAX_IFACES; i++) {
         const iface_t *f = &ifaces[i];
         if (!f->handle) continue;
-        s->channels++;
         s->kbd |= f->kbd && (f->sure || f->seen_kbd);
         s->mouse |= f->mouse && (f->sure || f->seen_mouse);
         busy |= f->mods || f->buttons;
         for (int k = 0; k < 6; k++) busy |= f->keys[k];
     }
-    busy |= mouse_reports != last_reports;
-    last_reports = mouse_reports;
+    if (busy) last_input = now_ms();
+    uint32_t active = last_input;
     portEXIT_CRITICAL(&lock);
-    if (busy) active = now_ms();
     s->idle = now_ms() - active > 2000;
 
     usb_host_lib_info_t info;
     uint8_t addr[16];
     int n = 0;
     if (usb_host_lib_info(&info) != ESP_OK || usb_host_device_addr_list_fill(sizeof addr, addr, &n) != ESP_OK) return;
-    if (!s->conn) hub_fails = 0;
-    s->fails = hub_fails;
+    s->fails = s3_failed_ports();
+    s->pending = s3_pending_ports();
     s->devices = info.num_devices;
     s->ready = n;
-    s->channels += info.num_devices;
-    if (s->kbd && s->mouse) return;                         // 都正常就不用再細看
+    s->channels = s3_channels();
     for (int i = 0; i < n; i++) {
         usb_device_handle_t d;
         const usb_device_desc_t *desc;
         if (usb_host_device_open(client, addr[i], &d) != ESP_OK) continue;
-        if (usb_host_get_device_descriptor(d, &desc) == ESP_OK && desc->bDeviceClass == USB_CLASS_HUB) { s->hubs++; s->channels++; }
+        if (usb_host_get_device_descriptor(d, &desc) == ESP_OK && desc->bDeviceClass == USB_CLASS_HUB) s->hubs++;
         usb_host_device_close(client, d);
     }
 }
@@ -463,13 +517,11 @@ static int device_count(void)
 static void reconnect(void)
 {
     memset(waits, 0, sizeof waits);
-    hub_fails = 0;
     if (device_count()) {
-        ESP_LOGW(TAG, "沒認到鍵鼠，重新連接 USB 口");
+        ESP_LOGW(TAG, "鍵鼠識別不完整，重新連接 USB 口");
         usb_host_lib_set_root_port_power(false);
         for (int i = 0; i < 40 && device_count(); i++) vTaskDelay(pdMS_TO_TICKS(50));
         vTaskDelay(pdMS_TO_TICKS(300));
-        hub_fails = 0;                                     // 斷開時正在識別的也會算一次失敗，不要帶到這一輪
         for (int i = 0; i < 20 && !device_count(); i++) {
             if (usb_host_lib_set_root_port_power(true) == ESP_OK) return;
             vTaskDelay(pdMS_TO_TICKS(50));
@@ -502,8 +554,11 @@ static void watch_usb(void)
     hide_doubtful = s.devices > s.ready || s.fails;
     bool again = usb_watch(&w, &s, last, &d);
     if (d != KMLINK_D_OK && last < BROWNOUT_SHOW_MS && esp_reset_reason() == ESP_RST_BROWNOUT) d = KMLINK_D_OVERCURRENT;
-    if (d != usb_diag) {
+    static uint8_t last_channels, last_fails;
+    if (d != usb_diag || s.channels != last_channels || s.fails != last_fails) {
         ESP_LOGI(TAG, "USB 狀態：%s（設備 %u、完成 %u、失敗 %u、Hub %u、通道 %u/8）", WHY[d], s.devices, s.ready, s.fails, s.hubs, s.channels);
+        last_channels = s.channels;
+        last_fails = s.fails;
         usb_diag = d;
     }
     if (s.kbd || s.mouse) restarts = RESTART_MARK;
@@ -614,7 +669,7 @@ void app_main(void)
     const gpio_config_t flg = {.pin_bit_mask = 1ULL << KB_FLG, .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE};
     ESP_ERROR_CHECK(gpio_config(&flg));
 
-    events = xQueueCreate(16, sizeof(event_t));
+    events = xQueueCreate(16, sizeof(hid_host_device_handle_t));
     assert(events);
     // USB 在核心 0，發送在核心 1，互不搶佔
     xTaskCreatePinnedToCore(sender_task, "sender", 3072, NULL, 10, &sender, 1);
@@ -623,13 +678,11 @@ void app_main(void)
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 
     const hid_host_driver_config_t hid = {
-        .create_background_task = true,
-        .task_priority = 10,
-        .stack_size = 4096,
-        .core_id = 0,
+        .create_background_task = false,
         .callback = device_cb,
     };
     ESP_ERROR_CHECK(hid_host_install(&hid));
+    ESP_ERROR_CHECK(xTaskCreatePinnedToCore(hid_task, "USB HID Host", 4096, NULL, 10, NULL, 0) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
     ESP_LOGI(TAG, "等待鍵鼠接入");
     if (esp_reset_reason() == ESP_RST_BROWNOUT) ESP_LOGW(TAG, "剛才電壓不足重啟了：換 5V 2A 的充電頭，或用帶電源的 Hub");
 
@@ -637,24 +690,12 @@ void app_main(void)
     ESP_ERROR_CHECK(usb_host_client_register(&cc, &client));
     if (esp_reset_reason() != ESP_RST_SW || (restarts & ~0xFFu) != RESTART_MARK) restarts = RESTART_MARK;
 
-    event_t ev;
+    hid_host_device_handle_t h;
     while (true) {
-        bool got = xQueueReceive(events, &ev, pdMS_TO_TICKS(50));
-        if (!got) {
+        if (xQueueReceive(events, &h, pdMS_TO_TICKS(50))) on_connected(h);
+        else {
             open_waiting(now_ms());
             watch_usb();
-        } else if (ev.type == EV_CONNECTED) {
-            on_connected(ev.handle);
-        } else {
-            vTaskDelay(pdMS_TO_TICKS(10));
-            hid_host_dev_params_t p;
-            if (hid_host_device_get_params(ev.handle, &p) != ESP_OK) continue;   // 已拔出
-            ESP_LOGW(TAG, "設備 %u 傳輸錯誤，重新啟動", p.addr);
-            if (hid_host_device_stop(ev.handle) != ESP_OK || hid_host_device_start(ev.handle) == ESP_OK) continue;
-            for (int i = 0; i < MAX_IFACES; i++) if (ifaces[i].handle == ev.handle) {     // 起不來了：當成沒接上，讓 watch_usb 重試
-                hid_host_device_close(ev.handle);
-                free_iface(&ifaces[i]);
-            }
         }
     }
 }

@@ -297,12 +297,12 @@ static void test_watch(void)
     assert(run(&w, s, &t, 600000, &d) < 0 && d == KMLINK_D_OK);
     // 鍵盤能用、鼠標識別失敗：閒著才重試，最多兩次；正在用就不打斷
     s.devices = 3; s.hubs = 1; s.ready = 2;
-    s.idle = false; n = 0; t0 = t;                         // 第一次不等閒著，之後正在用就不打斷
+    s.idle = false; n = 0; t0 = t;                         // 第一次也不能斷掉正在使用的鍵鼠
     while (t - t0 < 600000) if (run(&w, s, &t, 1000, &d) > 0) n++;
-    assert(n == 1 && d == KMLINK_D_FAILED);
+    assert(n == 0 && d == KMLINK_D_FAILED);
     s.idle = true; n = 0; t0 = t;
     while (t - t0 < 600000) if (run(&w, s, &t, 1000, &d) > 0) n++;
-    assert(n == 1);
+    assert(n == 2);
     // Hub 上的鼠標識別失敗：驅動已經刪掉設備（設備數 = 完成數），靠 fails 才知道。以前會說正常、不重試
     w = (usb_watch_t){0};
     s = (usb_seen_t){.conn = true, .kbd = true, .idle = true, .devices = 2, .ready = 2, .hubs = 1, .channels = 4, .fails = 1};
@@ -348,7 +348,7 @@ static int reconnects(bool idle, int ms, bool fixed_later)
 
 static void test_watch_loop(void)
 {
-    assert(reconnects(false, 600000, false) == 1);         // 正在用：只試一次
+    assert(reconnects(false, 600000, false) == 0);         // 正在用時不重連整座 Hub
     assert(reconnects(true, 600000, false) == 2);          // 閒著：最多兩次
     assert(reconnects(true, 600000, true) == 1);           // 第二次就認到了：停
     // 用戶拔掉壞的、換一個也失敗：重新計次數，要再試
@@ -359,6 +359,20 @@ static void test_watch_loop(void)
     s.devices = s.ready = 2; usb_watch(&w, &s, t += 250, &d);
     assert(run(&w, s, &t, 9000, &d) > 0);
 
+    // 慢 Hub 逐口進展，設備數沒增加時也不能打斷。
+    w = (usb_watch_t){0};
+    s.fails = 0;
+    for (s.pending = 4; s.pending; s.pending--) assert(run(&w, s, &t, 3000, &d) < 0 && d == KMLINK_D_TRYING);
+    assert(run(&w, s, &t, 20000, &d) < 0);
+    s.fails = 1;
+    for (int i = 0; i < 2; i++) assert(run(&w, s, &t, 9000, &d) > 0);
+    assert(run(&w, s, &t, 60000, &d) < 0);
+    s.fails = 0;
+    assert(run(&w, s, &t, 5000, &d) < 0);
+    s.fails = 1;                                         // 拔掉失敗的設備又插上，ready 不變
+    assert(run(&w, s, &t, 3000, &d) < 0);
+    assert(run(&w, s, &t, 2000, &d) > 0);
+
     // 輸出端點拿掉、間隔 0 改 10；長度不變，其他設備的端點不動
     uint8_t c[] = {9, 2, 64, 0, 2, 1, 0, 0xA0, 50, 9, 4, 0, 0, 2, 3, 1, 1, 0, 9, 0x21, 0x11, 1, 0, 1, 0x22, 63, 0, 7, 5, 0x02, 3, 8, 0, 4, 7, 5, 0x81, 3, 8, 0, 0,
                    9, 4, 1, 0, 2, 8, 6, 80, 0, 7, 5, 0x83, 2, 64, 0, 0, 7, 5, 4, 2, 64, 0, 0};
@@ -366,6 +380,12 @@ static void test_watch_loop(void)
     want[13] = 1; want[28] = 0xFF; want[40] = 10;
     usb_config_trim(c, sizeof c); assert(!memcmp(c, want, sizeof c));
     usb_config_trim(c, sizeof c); assert(!memcmp(c, want, sizeof c));                        // 再做一次也一樣
+    // 同一個介面的額外 IN 不使用，另一個介面自己的第一個 IN 必須保留。
+    uint8_t many[] = {9,4,0,0,3,3,1,1,0, 7,5,0x81,3,8,0,1, 7,5,0x82,3,8,0,1, 7,5,2,3,8,0,1,
+                      9,4,1,0,1,3,1,2,0, 7,5,0x83,3,8,0,3};
+    usb_config_trim(many, sizeof many);
+    assert(many[4] == 1 && many[10] == 5 && many[17] == 0xff && many[24] == 0xff);
+    assert(many[34] == 1 && many[40] == 5 && many[41] == 0x83 && many[45] == 3);
     srand(9);
     for (int i = 0; i < 100000; i++) {
         size_t l = 1 + rand() % sizeof c; uint8_t *p = malloc(l); memcpy(p, c, l);
@@ -406,7 +426,7 @@ static bool sim_open(sim_t *s)                             // 同 main.c 的 ope
         skip[best] = true;
         int f = 0;
         while (f < 6 && s->o[f].used) f++;
-        if (f == 6 || s->used >= 8) {
+        if (f == 6 || s->used >= 8 || (rank >= 2 && !s3_aux_room(s->used))) {
             int v = iface_victim(&s->w[best], rank, s->o, 6);
             if (v >= 0) { assert(!s->o[v].seen); s->o[v].used = false; s->used--; skip[best] = false; }
             continue;
@@ -455,13 +475,24 @@ static void test_order(void)
         // 先插一個、用過了，再插另一個
         s = (sim_t){.used = 2 * CASES[c].hubs};
         sim_plug(&s, order ? b : a, order ? 2 : 1); sim_open(&s); sim_use(&s, order ? 2 : 1);
-        if (s.used >= 8) continue;                         // 連新設備都認不了：usb_watch 會重新連接，變成上面那種
+        assert(s.used <= 6);                              // 第二件設備必須拿得到 EP0 和第一個 IN
         sim_plug(&s, order ? a : b, order ? 1 : 2); sim_open(&s);
         assert(works(&s, 1, false) && works(&s, 2, true) && s.used <= 8);
     }
     // 鍵鼠套裝接收器單獨用，標準和非標準的鼠標都要開
     sim_t s = {.used = 2}; sim_plug(&s, "KMx", 1); sim_open(&s); assert(works(&s, 1, false) && works(&s, 1, true));
     s = (sim_t){.used = 2}; sim_plug(&s, "Km", 1); sim_open(&s); assert(works(&s, 1, false) && works(&s, 1, true));
+    assert(s3_aux_room(5) && !s3_aux_room(6) && !s3_aux_room(7) && !s3_aux_room(8));
+    s = (sim_t){.used = 4}; sim_plug(&s, "KMfxx", 1); sim_open(&s);
+    assert(s.used == 6 && s.w[1].used && s.w[2].used);
+    sim_plug(&s, "M", 2); sim_open(&s);
+    assert(s.used == 8 && works(&s, 2, true));
+    assert(iface_spare(s.o, 6, 8, true) == -1);           // 永遠不犧牲主介面
+    s = (sim_t){.used = 2}; sim_plug(&s, "KMf", 1); sim_open(&s);
+    assert(iface_spare(s.o, 6, 7, false) == -1 && iface_spare(s.o, 6, 6, true) == -1);
+    assert(iface_spare(s.o, 6, 7, true) == 1 && iface_spare(s.o, 6, 8, true) == 1);
+    s.o[1].seen = true;
+    assert(iface_spare(s.o, 6, 8, true) == -1);           // 真用過的接收器不能關
     // 雙 Boot 鍵盤介面的電競／磁軸鍵盤：同一設備只開第一個真鍵盤，不再重複開第二個 Boot 鍵盤；若第一個是假廠商介面 (z) 關掉後，第二個仍能接手
     s = (sim_t){.used = 2}; sim_plug(&s, "KKf", 1); sim_plug(&s, "M", 2); sim_open(&s);
     int kcnt = 0; for (int i = 0; i < 6; i++) if (s.o[i].used && s.o[i].addr == 1 && s.o[i].kbd) kcnt++;

@@ -1,4 +1,5 @@
 #include "iface_order.h"
+#include "s3_hub.h"
 
 int iface_rank(const iface_info_t *w, int n, int i, const iface_info_t *o, int m)
 {
@@ -15,8 +16,16 @@ int iface_rank(const iface_info_t *w, int n, int i, const iface_info_t *o, int m
         if ((w[i].kbd && same_kbd) || (w[i].mouse && same_mouse)) return -1;
         return w[i].first || !boot ? 0 : 2;
     }
-    if (!boot) return 1;
+    if (!boot && !same_kbd && !same_mouse) return 1;
     return kbd && mouse ? -1 : 3;
+}
+
+int iface_spare(const iface_info_t *o, int m, unsigned used, bool pressure)
+{
+    if (!pressure || used <= S3_USB_CHANNELS - 2) return -1;
+    for (int k = 0; k < m; k++)
+        if (o[k].used && !o[k].seen && !o[k].real_kbd && !o[k].real_mouse) return k;
+    return -1;
 }
 
 void iface_have(const iface_info_t *w, const iface_info_t *o, int m, bool *kbd, bool *mouse)

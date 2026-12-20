@@ -18,7 +18,7 @@ typedef struct {
 
 // 等著開的 w[i] 排第幾，越小越先；-1 = 不用開了。o 是已經開著的
 //   0 設備的主介面（標準鍵盤、鼠標）  1 整個設備都沒有標準介面，要看報告描述符
-//   2 同一個設備的第二個標準介面（接收器的鼠標，或鍵盤自帶的假鼠標）  3 有標準介面的設備的其他介面，還缺才看
+//   2 同一個設備的第二個標準介面（接收器的鼠標，或鍵盤自帶的假鼠標）  3 已有可用介面的設備的其他介面，還缺才看
 int iface_rank(const iface_info_t *w, int n, int i, const iface_info_t *o, int m);
 
 // 看 w 這個設備的報告描述符時，哪一種已經有了、不用再找
@@ -28,3 +28,6 @@ void iface_have(const iface_info_t *w, const iface_info_t *o, int m, bool *kbd, 
 //   主介面要位子：關掉任何一個附帶的
 //   附帶介面要位子，而且那一種還沒有真的：別的設備的鍵盤已經用過，就關掉同一個設備沒用過的鍵盤（有線鍵盤＋無線接收器的鼠標）
 int iface_victim(const iface_info_t *w, int rank, const iface_info_t *o, int m);
+
+// 下游正在枚舉或剛失敗，先歸還一個從沒用過的附帶介面。主介面不作盲目讓位。
+int iface_spare(const iface_info_t *o, int m, unsigned used, bool pressure);
