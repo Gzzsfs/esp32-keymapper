@@ -527,6 +527,77 @@ static void attach_before_first_reset(void)
     printf("P4 下游插入穩定、換插與異常隔離通過 %u 組\n", cases);
 }
 
+// 首次 Reset 回覆成功但未啟用，或控制傳輸失敗。只要裝置還在，都先複查再重送。
+static void early_reset_response(void)
+{
+    enum { LATE, LATE_FLAG, STALE, STALE_FLAG, LOST, LOST_ERR, OVER_ACK, OVER_ERR,
+           ALL_OFF, ALL_ERR, MIXED, MIXED_ERR, THIRD, THIRD_ERR, COUNT };
+    unsigned cases = 0;
+    for (int i = 0; i < 4; i++) for (int speed = 0; speed < 2; speed++)
+    for (int k = 0; k < COUNT; k++) {
+        create_hub(0);
+        port_test_t *p = &ports[0][i], *peer = &ports[0][(i + 1) % 4];
+        peer->status.wPortStatus.PORT_CONNECTION = 1;
+        drain();
+        p->status.wPortStatus.PORT_LOW_SPEED = speed;
+        plug(p, true);
+        report_changes();
+        elapsed = 0;
+        for (int n = 0; n < 4; n++) {
+            process_pending();
+            assert(request_port == p->h);
+            reply();  // 初讀、清變化、讀回、等穩後再讀
+        }
+        bool err = k == STALE || k == STALE_FLAG || (k >= LOST && (k & 1));
+        p->bad_resets = err;
+        p->fail = !err;
+        process_pending();
+        assert(request_port == p->h && request.control.feature == USB_FEATURE_PORT_RESET && p->reset_sent == 101);
+        reply();
+        for (int read = 0; read < 2; read++) {
+            process_pending();
+            assert(request_port == p->h && request.control.req == USB_B_REQUEST_HUB_GET_PORT_STATUS);
+            assert(elapsed == 111u + 91u * read);
+            if (read == 1) {
+                if (k <= STALE_FLAG) {
+                    p->status.wPortStatus.PORT_ENABLE = 1;
+                    p->status.wPortChange.C_PORT_RESET = k & 1;
+                } else if (k <= LOST_ERR) {
+                    p->status.wPortStatus.PORT_CONNECTION = 0;
+                } else if (k <= OVER_ERR) {
+                    p->status.wPortStatus.PORT_OVER_CURRENT = p->status.wPortChange.C_PORT_OVER_CURRENT = 1;
+                } else if (k == ALL_ERR) p->bad_resets = 3;
+                else if (k == ALL_OFF) p->fail = 4;
+                else if (k == MIXED) p->bad_resets = 1;
+                else if (k == MIXED_ERR) p->fail = 1;
+                else if (k == THIRD) p->fail = 2;
+                else if (k == THIRD_ERR) p->bad_resets = 1;
+            }
+            reply();
+        }
+        drain();
+        if (k <= LATE_FLAG) {
+            assert(p->ready && p->resets == 2 && elapsed == 202 + 100 + 110);
+        } else if (k <= STALE_FLAG) {
+            // 沒收到成功回覆時，即使看到 ENABLE 和 C_RESET，也不可跳過新的重置。
+            assert(p->ready && p->resets == 2 && elapsed == 202 + 2 * 110);
+        } else if (k <= OVER_ERR) {
+            assert(!p->ready && p->resets == !err && p4_hub_overcurrent() == (k >= OVER_ACK));
+        } else if (k <= ALL_ERR) {
+            assert(!p->ready && (err ? p->bad_resets == 1 : p->resets == 3));
+            assert(elapsed == 313u + 10u * err);
+        } else {
+            assert(p->ready && !p->bad_resets && elapsed == 303 + 2 * 110);
+        }
+        assert(p4_failed_ports() == (unsigned)(k >= OVER_ACK && k <= ALL_ERR));
+        assert(!p4_pending_ports() && peer->ready == 1 && peer->resets == 2 && !peer->disables);
+        remove_hub(0);
+        cases++;
+    }
+    assert(cases == 112);
+    printf("P4 下游首次重置延遲回覆與三次上限通過 %u 組\n", cases);
+}
+
 static void slow_reset_recovery(void)
 {
     const unsigned polls[] = {1, 6, 11, 32, 40};
@@ -772,8 +843,8 @@ static void control_errors(void)
     assert(!c->bad_reads && !c->bad_disables && c->disables == 1 && !c->ready);
     // 新讀值已確認第 3 口有供電且沒有裝置，不應再為它重連整座 Hub。
     assert(d->ready == 1 && d->resets == 2 && !p4_failed_ports());
-    // 第三口也須等供電穩定。成功 Reset 等 10+100 ms，兩筆失敗的 Reset 各只等首次輪詢，另有 11 次退避。
-    assert(elapsed == 4 * 100 + 2 + 4 * 110 + 2 * 10 + 11 * 10);
+    // 第三口也須等供電穩定。兩次重置失敗各等 10 + 91 ms 複查，其餘退避 9 次。
+    assert(elapsed == 4 * 100 + 2 + 4 * 110 + 2 * 101 + 9 * 10);
     plug(c, true);
     drain();
     assert(c->ready && !p4_failed_ports());
@@ -1338,6 +1409,7 @@ int main(void)
     cold_power_modes();
     pair_ports();
     attach_before_first_reset();
+    early_reset_response();
     slow_reset_recovery();
     detach_while_recycling();
     detach_with_completions();
