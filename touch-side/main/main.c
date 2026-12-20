@@ -7,6 +7,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "map_schedule.h"
 #include "driver/uart.h"
 #include "esp_log.h"
 #include "esp_random.h"
@@ -677,6 +678,12 @@ static void report_keys(const kmlink_state_t *in, int32_t wheel)
 #endif
 
 static volatile uint32_t loop_gap;          // 診斷：映射迴圈兩圈之間的最長間隔
+
+// 同一把 lock 保護取樣與每秒快照。只統計耗時與觸點數，不記鍵值和座標。
+typedef struct {
+    uint32_t frames, late, joy, both, styles, joy_us, peak_us;
+} map_stats_t;
+static map_stats_t map_stats;
 // 診斷（開機後累計，網頁「連線診斷」顯示）：鍵鼠輸入斷線次數、S3-A 重新開機次數、懸浮窗心跳中斷次數、最長斷線時間
 static volatile uint32_t diag_drops, diag_a_boots, diag_app_gaps, diag_longest, diag_a_errors;
 
@@ -688,18 +695,18 @@ void app_diag(uint32_t out[6])
 
 static void map_task(void *arg)
 {
-    TickType_t wake = xTaskGetTickCount();
+    map_clock_t clock = {.wake = xTaskGetTickCount()};
     touch_t panel[MAPPER_SLOTS];
     uint32_t prev = now_ms(), down_ms = 0;
     uint8_t session = 0, a_errs = 0;
     bool have_session = false, enabled = false;
     ios_look_t ios_look = {0};
     while (true) {
-        xTaskDelayUntil(&wake, 1);
+        bool late = map_wait(&clock);
         uint32_t now = now_ms();
         if (now - prev > loop_gap) loop_gap = now - prev;
         prev = now;
-        kmlink_state_t in;
+        kmlink_state_t in = {0};
         bool up = get_input(&in, now);
         if (look_test_v) {
             if (now - look_test_start < 1500) look_test_acc += look_test_v;
@@ -727,6 +734,7 @@ static void map_task(void *arg)
         if (up) { session = in.session; have_session = true; a_errs = errs; }
         link_flags = up ? in.flags : 0;
         link_diag = up ? in.diag : 0;
+        int64_t map_begin = esp_timer_get_time();
         if (!up) {
             bool on = mapper.cursor_on;                  // 短暫斷線後游標還在，不用重按切換鍵
             mapper_release(&mapper);
@@ -754,6 +762,16 @@ static void map_task(void *arg)
         } else {
             mapper.joy_wait = usb_android_joy_wait();
             mapper_step(&mapper, &profile, &in, now);
+        }
+        map_stats.frames++;
+        map_stats.late += late;
+        if (mapper.touch[0].down) {
+            uint32_t us = (uint32_t)(esp_timer_get_time() - map_begin);
+            map_stats.joy++;
+            map_stats.both += mapper.touch[1].down || (profile.look_mode == LOOK_RELAY && mapper.touch[2].down);
+            map_stats.styles |= 1u << mapper.joy_style;
+            map_stats.joy_us += us;
+            if (us > map_stats.peak_us) map_stats.peak_us = us;
         }
         if (usb_ios()) {                         // 墊底手指（網頁設定的位置，換算成手機直放座標；副墊底並列在旁）
             float gx0 = dummy_gx / 65535.f, gy0 = dummy_gy / 65535.f;
@@ -829,7 +847,7 @@ void app_main(void)
     // COM 口和 A 板線路一樣用 2 Mbps：Windows 程式從這裡送鍵鼠。開機前的 ROM、bootloader 訊息仍是 115200，
     // 之後的日誌（含下面的狀態行）都變成 2 Mbps，看日誌要用 idf.py monitor -b 2000000
     open_uart(&sources[1], KMLINK_BAUD, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
-    xTaskCreatePinnedToCore(map_task, "map", 4096, NULL, 11, NULL, 1);
+    xTaskCreatePinnedToCore(map_task, "map", 4096, NULL, MAP_PRIORITY, NULL, 1);
     web_start();                            // 映射先跑起來，Wi-Fi 開機要一點時間
 
     uint16_t last_cuts = 0;
@@ -842,6 +860,8 @@ void app_main(void)
         xSemaphoreTake(lock, portMAX_DELAY);
         bool app = cursor_requested && now_ms() - cursor_request_ms < 3000;
         uint8_t style = mapper.joy_style, look = profile.look_mode;
+        map_stats_t stats = map_stats;
+        if (!(tick & 1)) map_stats = (map_stats_t){0};
         xSemaphoreGive(lock);
         // ios=（2026-12 起）：輸出模式 0 Android、1 iOS，Windows 程式的「手機系統」按鈕用；舊版 Windows 程式只讀前四個欄位
         // fw=（2026-12-14 第 2 版起）：固件版本，見 version.h
@@ -857,10 +877,17 @@ void app_main(void)
         uint32_t lg = loop_gap;
         loop_gap = 0;
         // 有觸控時每秒一行，用來分辨卡頓出在哪一段：鍵鼠輸入 -> 映射 -> USB -> 手機
-        if (n != last) ESP_LOGI(TAG, "觸控 %lu 次/秒（限 %u ms），最長間隔 %lu ms，USB 忙 %lu，新按下 %lu｜鍵鼠幀最長間隔 %lu ms，CRC 錯 %lu｜映射迴圈最長 %lu ms",
+        if (n != last || busy) ESP_LOGI(TAG, "觸控 %lu 次/秒（限 %u ms），最長間隔 %lu ms，USB 忙 %lu，新按下 %lu｜鍵鼠幀最長間隔 %lu ms，CRC 錯 %lu｜映射迴圈最長 %lu ms",
                                 (unsigned long)(n - last), usb_ios() ? IOS_TOUCH_MS : profile.touch_ms ? profile.touch_ms : TOUCH_MS_DEFAULT, (unsigned long)gap, (unsigned long)busy, (unsigned long)downs,
                                 (unsigned long)in_gap, (unsigned long)sources[0].rx.crc_errors, (unsigned long)lg);
         uint16_t cuts = usb_phone_cuts();
+        if (stats.joy || busy || n != last || cuts != last_cuts) {
+            printf("#SCHED ms=%lu ios=%u style=%u styles=%lu look=%u frames=%lu late=%lu joy=%lu both=%lu avg_us=%lu peak_us=%lu done=%lu busy=%lu gap=%lu cuts=%u\n",
+                   (unsigned long)now_ms(), usb_ios(), style, (unsigned long)stats.styles, look,
+                   (unsigned long)stats.frames, (unsigned long)stats.late, (unsigned long)stats.joy,
+                   (unsigned long)stats.both, (unsigned long)(stats.joy ? stats.joy_us / stats.joy : 0),
+                   (unsigned long)stats.peak_us, (unsigned long)(n - last), (unsigned long)busy, (unsigned long)gap, cuts);
+        }
         if (!usb_ios() && (n != last || busy || cuts != last_cuts || diag_drops != last_drops || diag_a_errors != last_errors)) {
             usb_android_diag_t d = usb_android_diag();
             // 只記成功交給 TinyUSB 的按放和累計數，方便與 A 板事件對時。沒有記錄按鍵內容或座標。
@@ -868,10 +895,10 @@ void app_main(void)
                    (unsigned long)now_ms(), style, look, d.mask, (unsigned long)d.joy_up, (unsigned long)d.all_up,
                    (unsigned long)d.multi, cuts, (unsigned long)diag_drops, (unsigned long)diag_a_boots,
                    (unsigned long)diag_a_errors, (unsigned long)busy);
-            last_cuts = cuts;
             last_drops = diag_drops;
             last_errors = diag_a_errors;
         }
+        last_cuts = cuts;
         last = n;
     }
 }
