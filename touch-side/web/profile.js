@@ -47,6 +47,8 @@
              mode: MODE_HOLD, holdMs: 0, repeatMs: 100, radius: RADIUS, bagHold: false, stopRun: false };
   }
 
+  const defaultLook = ios => ios ? 1 : 0;
+
   function blank() {
     return {
       rotation: 1, screenW: 2400, screenH: 1080,
@@ -54,7 +56,7 @@
       joyOn: true, lookOn: true, joyCodes: [0x1A, 0x04, 0x16, 0x07],
       joyX: .17, joyY: .72, joyR: .14, sprintOn: false, sprintReach: 2.8, sprintSize: 0, sprintToggle: false,
       joyRangeOn: false, joyRangeX: .04, joyRangeY: .38, joyRangeW: .3, joyRangeH: .58,
-      lookX: .48, lookY: .12, lookW: .34, lookH: .62, sensX: 1, sensY: 1, lookMode: 1,
+      lookX: .48, lookY: .12, lookW: .34, lookH: .62, sensX: 1, sensY: 1, lookMode: defaultLook(false),
       nodes: [],
     };
   }
@@ -227,6 +229,6 @@
     return q;
   }
 
-  const api = { adopt, HOLD, TOGGLE, SWIPE, MENU, BAG, MAX_NODES, MODE_HOLD, MODE_TAP_PRESS, MODE_REPEAT, MODE_TAP_RELEASE, RADIUS, REPEAT_MIN, SIZE, KEYS, GROUPS, CODES, keyName, node, blank, defaults, sprintY, sprintR, setJoyR, snapCursorSens, fitRange, uses, stopRunNote, toBytes, fromBytes };
+  const api = { adopt, HOLD, TOGGLE, SWIPE, MENU, BAG, MAX_NODES, MODE_HOLD, MODE_TAP_PRESS, MODE_REPEAT, MODE_TAP_RELEASE, RADIUS, REPEAT_MIN, SIZE, KEYS, GROUPS, CODES, keyName, node, blank, defaults, defaultLook, sprintY, sprintR, setJoyR, snapCursorSens, fitRange, uses, stopRunNote, toBytes, fromBytes };
   if (typeof module !== 'undefined') module.exports = api; else root.Profile = api;
 })(this);

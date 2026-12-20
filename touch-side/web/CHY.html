@@ -1020,7 +1020,7 @@ function panel() {
     slider(box, '垂直靈敏度', v => v.toFixed(2), p.sensY, .05, 10, true, v => p.sensY = v);
     note(box, '快速轉向會卡時，先調高遊戲內的視角靈敏度，再調低這裡。手指滑的距離變短，換手就少。');
     segments(box, '手指滑到視角區邊緣時', ['單指', '雙指接力', '單指穩定'], p.lookMode, k => { p.lookMode = k; commit(); panel(); });
-    note(box, '預設「雙指接力」轉視角最順滑無停頓，若部分遊戲不支援可改「單指」；視角偶爾不動時用「單指穩定」。');
+    note(box, iosMode ? 'iOS 預設雙指接力，可減少換手停頓。遊戲不支援時可試單指或單指穩定。' : 'Android 預設單指，轉視角時少用一根手指。雙指接力可減少換手停頓，視角偶爾不動時可試單指穩定。');
     const ms = [0, 2, 4, 8];
     segments(box, '觸控回報率（次／秒）', ['1000', '500', '250', '125'], Math.max(0, ms.indexOf(p.touchMs)), k => { p.touchMs = ms[k]; commit(); panel(); });
     note(box, '轉視角會卡、換手方式都試過時，調低試試。按下和放開不受影響。');
@@ -1197,7 +1197,7 @@ function rotation() {
 }
 
 // ------------------------------------------------------------ S3-B
-async function load(quiet) {
+async function load(quiet, initial = false) {
   try {
     const r = await fetch('/api/profile', { cache: 'no-store' });
     const b = new Uint8Array(await r.arrayBuffer());
@@ -1206,6 +1206,7 @@ async function load(quiet) {
     board = q ? hex(b) : '';
     appChanged = false;
     if (q) p = q;
+    else if (initial && !b.length) p.lookMode = P.defaultLook(r.headers.get('X-Look-Mode') === '1');
     else if (!quiet) toast('S3-B 上還沒有鍵位，已放入預設按鍵');
     hist.length = 0; sel = null; commit(); panel(); rotation(); layout();
     if (q && !quiet) toast('已讀取 S3-B 上的鍵位');
@@ -1832,7 +1833,7 @@ fetch('/api/info').then(r => r.json()).then(i => {
 const saved = localStorage.getItem('shot');
 if (saved) loadShot(saved, false);
 commit(); rotation(); layout(); handUI();
-load(true);
+load(true, true);
 loadHand();
 poll();
 </script>

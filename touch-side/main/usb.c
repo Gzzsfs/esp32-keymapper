@@ -186,6 +186,11 @@ uint32_t usb_touch_reports(void) { return touch_reports; }
 // 診斷：手指按著時 USB 沒空送出的次數、兩次送出的最長間隔、新按下的手指數；讀取後歸零
 static volatile uint32_t stat_busy, stat_gap, stat_downs;
 
+static volatile usb_android_diag_t android_diag;
+static bool joy_stalled;
+bool usb_android_joy_wait(void) { return joy_stalled || !(android_diag.mask & 1); }
+usb_android_diag_t usb_android_diag(void) { return android_diag; }
+
 void usb_touch_stats(uint32_t *busy, uint32_t *max_gap, uint32_t *downs)
 {
     *busy = stat_busy; *max_gap = stat_gap; *downs = stat_downs;
@@ -517,47 +522,60 @@ static bool send_pad(const touch_t t[MAPPER_SLOTS], uint32_t now, uint8_t min_ms
 bool usb_send_touch(const touch_t t[MAPPER_SLOTS], uint32_t now, uint8_t min_ms)
 {
     if (ios) return send_pad(t, now, min_ms);
-    static bool reported[MAPPER_SLOTS], seen[MAPPER_SLOTS];
-    static uint8_t flips[MAPPER_SLOTS];         // 上次送出後這一指按下／放開變了幾次（同 send_pad）
-    static uint16_t lx[MAPPER_SLOTS], ly[MAPPER_SLOTS];
+    joy_stalled = false;
+    static bool reported[MAPPER_SLOTS], seen[MAPPER_SLOTS], lift[MAPPER_SLOTS];
+    static uint16_t px[MAPPER_SLOTS], py[MAPPER_SLOTS];   // 首次按下的位置，排隊時不被後面的移動蓋掉
+    static uint16_t lx[MAPPER_SLOTS], ly[MAPPER_SLOTS];   // 真的交給 TinyUSB 的位置
     static touch_report_t prev;
     static uint32_t prev_ms;
-    if (!linked()) {                       // 重新插線後手機端沒有任何觸點
+    if (!linked()) {
         memset(reported, 0, sizeof reported);
         memset(seen, 0, sizeof seen);
-        memset(flips, 0, sizeof flips);
+        memset(lift, 0, sizeof lift);
         memset(&prev, 0, sizeof prev);
+        android_diag.mask = 0;
         return true;
     }
     touch_report_t r = {0};
-    bool any_down = false, tips = false, was_down = false, down[MAPPER_SLOTS];
+    bool tips = false, was_down = false;
+    uint8_t mask = 0, fingers = 0;
     for (int i = 0; i < MAPPER_SLOTS; i++) {
-        if (t[i].down != seen[i]) { seen[i] = t[i].down; if (flips[i] < 255) flips[i]++; }
-        // USB 忙時放開還沒送出，同一指又按下了：這一份先在原位送放開，下一份再送按下，否則手機看到的是同一根手指一路拖過去
-        down[i] = t[i].down && !(reported[i] && flips[i] >= 2);
-        tips |= down[i] != reported[i];
+        if (t[i].down && !seen[i]) { px[i] = coord(t[i].x); py[i] = coord(t[i].y); }
+        seen[i] = t[i].down;
+        if (!t[i].down && reported[i]) lift[i] = true;
+        // 原指還在手機上時即使已重按也先送一次原位放開，下一包才從新起點按下。
+        bool down = t[i].down && !lift[i];
+        if (!down && !reported[i]) continue;
+        tips |= down != reported[i];
         was_down |= reported[i];
-        if (!down[i] && !reported[i]) continue;
-        if (down[i]) { lx[i] = coord(t[i].x); ly[i] = coord(t[i].y); }
-        r.c[r.count].tip = down[i];             // 剛抬起的手指明確送一次 tip=0，沿用最後送出的位置
+        r.c[r.count].tip = down;
         r.c[r.count].id = i;
-        r.c[r.count].x = lx[i];
-        r.c[r.count].y = ly[i];
+        r.c[r.count].x = !down ? lx[i] : !reported[i] ? px[i] : coord(t[i].x);
+        r.c[r.count].y = !down ? ly[i] : !reported[i] ? py[i] : coord(t[i].y);
         r.count++;
-        any_down |= down[i];
+        if (down) { mask |= 1u << i; fingers++; }
     }
-    if (r.count == 0) { prev = r; memset(flips, 0, sizeof flips); return true; }
-    if (any_down && !memcmp(&r, &prev, sizeof r) && now - prev_ms < KEEPALIVE_MS) return true;
-    if (!tips && now - prev_ms < min_ms) return true;            // 限制回報率：只移動時等到間隔到了再送最新位置
+    if (!r.count) return true;
+    if (mask && !memcmp(&r, &prev, sizeof r) && now - prev_ms < KEEPALIVE_MS) return true;
+    if (!tips && now - prev_ms < min_ms) return true;
     if (!tud_hid_n_ready(ITF_TOUCH) || !tud_hid_n_report(ITF_TOUCH, RID_TOUCH, &r, sizeof r)) {
-        if (any_down) stat_busy++;
+        // 短暫錯過 1～3 ms 的輪詢仍照常移動。更久時停止累積，避免恢復後一次送出大跳。
+        joy_stalled = now - prev_ms >= 4;
+        stat_busy++;
         return false;
     }
     if (was_down && now - prev_ms > stat_gap) stat_gap = now - prev_ms;
-    for (int i = 0; i < MAPPER_SLOTS; i++) {
-        if (down[i] && !reported[i]) stat_downs++;
-        reported[i] = down[i];
-        flips[i] = down[i] != t[i].down;        // 先送放開的那一指，按下還沒送
+    if (reported[0] && !(mask & 1)) android_diag.joy_up++;
+    if (was_down && !mask) android_diag.all_up++;
+    if (fingers >= 3) android_diag.multi++;
+    android_diag.mask = mask;
+    for (int j = 0; j < r.count; j++) {
+        int i = r.c[j].id;
+        if (r.c[j].tip && !reported[i]) stat_downs++;
+        reported[i] = r.c[j].tip;
+        lift[i] = false;
+        lx[i] = r.c[j].x;
+        ly[i] = r.c[j].y;
     }
     prev = r;
     prev_ms = now;

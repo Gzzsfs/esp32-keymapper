@@ -33,4 +33,8 @@ bool usb_mounted(void);                     // 手機已經把板子當成 USB �
 int usb_phone_state(void);                  // 0 = 沒連上，1 = 連上，2 = 連過但沒動靜（手機鎖屏；或板子另外供電時手機被拔掉）
 void usb_phone_watch(uint32_t now_ms, bool waiting);   // 映射迴圈每次呼叫；waiting = 這次有報告送不出去。需要時自動重接
 uint16_t usb_phone_cuts(void);              // 自動重接了幾次
+// Android 的輪盤抬起、全指抬起、三指以上報告累計次數，以及最後一次送出的觸點遮罩。
+typedef struct { uint32_t joy_up, all_up, multi; uint8_t mask; } usb_android_diag_t;
+usb_android_diag_t usb_android_diag(void);
+bool usb_android_joy_wait(void);      // 只供映射任務在下一幀取用
 void usb_touch_stats(uint32_t *busy, uint32_t *max_gap, uint32_t *downs);

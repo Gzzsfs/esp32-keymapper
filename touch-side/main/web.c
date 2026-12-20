@@ -121,6 +121,8 @@ static esp_err_t get_profile(httpd_req_t *r)
     httpd_resp_set_type(r, "application/octet-stream");
     httpd_resp_set_hdr(r, "Cache-Control", "no-store");
     httpd_resp_set_hdr(r, "X-Rev", hdr);
+    // 空白板的預設視角和鍵位一起回覆，不依賴 /api/info 與 /api/profile 的抵達順序。
+    if (!n) httpd_resp_set_hdr(r, "X-Look-Mode", usb_ios() ? "1" : "0");
     return httpd_resp_send(r, (const char *)buf, n);
 }
 
