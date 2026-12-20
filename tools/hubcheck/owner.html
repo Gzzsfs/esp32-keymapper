@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>S3-A 擴展塢回報匯總</title>
+<style>/* STYLE */
+.collect{display:grid;grid-template-columns:1.65fr 1fr;gap:24px}
+.collect textarea{min-height:136px;font-weight:400}
+.collect .actions{margin-top:12px}
+.collect h3{margin:7px 0}
+.collect p{font-size:14px}
+.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.cards div{border:1px solid white;background:#ffffffcf;border-radius:17px;padding:16px;color:var(--muted);font-size:14px}
+.cards strong{display:block;font-size:30px;color:#146abf;margin-top:5px}
+.breakdown{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+.breakdown h3{margin-bottom:8px}
+.entry{display:flex;justify-content:space-between;gap:12px;border-bottom:1px solid var(--line);font-size:14px;padding:6px 0;overflow-wrap:anywhere}
+.entry b{color:var(--accent)}
+#issues{color:#9a4609}
+.filters{display:flex;flex-wrap:wrap;gap:8px;min-width:0}.filters select{width:auto;max-width:100%;margin:0}
+#status{margin-top:0}
+.tablebox{overflow:auto;margin-top:14px;max-height:520px}
+table{border-collapse:collapse;width:100%;min-width:795px;font-size:14px;line-height:1.55;text-align:left}
+td,th{padding:11px 9px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
+th{position:sticky;top:0;color:#345572;background:#eaf3fb}
+td:last-child{width:27%}
+td:nth-child(2){width:19%}
+td:nth-child(3){width:16%}
+td:nth-child(4){width:23%}
+code{color:var(--accent);font-size:14px;overflow-wrap:anywhere}
+@media(max-width:760px){.collect,.breakdown{grid-template-columns:minmax(0,1fr);gap:14px}.cards{grid-template-columns:1fr 1fr;gap:8px}.cards div{padding:12px}.row{flex-wrap:wrap}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div><div class="mark"><span class="logo" aria-hidden="true"><i></i><i></i><i></i><i></i></span> ESP32-S3 &nbsp; / &nbsp; 售後</div>
+  <h1>擴展塢回報匯總</h1>
+  <p>先找出單插差異，再比對兩件同接與交換插口的結果。</p></div>
+  <div class="tag">本機分析 · 不上傳</div>
+</header>
+<div class="stack">
+<section class="collect">
+  <div>
+    <label>貼上多份回報
+    <textarea id="source" rows="5" autocomplete="off" spellcheck="false" placeholder="每份從【S3自检】或 S3 開始。若附【A板】摘要，請緊接在下一行。"></textarea></label>
+    <div class="actions"><button type="button" class="primary" id="copy" disabled>複製統計</button>
+    <button type="button" id="clear">清空</button><p class="hint" id="status" role="status"></p></div>
+    <p id="issues" class="hint" role="status"></p>
+  </div>
+  <div>
+    <h3>純文字回覆也能貼</h3>
+    <p>請只貼回報，移除暱稱、聯絡方式和對話。每行依序填對照口、兩次單插、正接、對調和滑鼠類型。</p>
+    <p><code>S3 2 能 能 仅键盘 仅鼠标 有线</code></p>
+    <p>只測單插可填 <code>S3 2 能 不能</code>。選項以群內說明為準。分析結束後請清空。</p>
+  </div>
+</section>
+<div class="cards" aria-live="polite">
+  <div>有效回報<strong id="total">0</strong></div>
+  <div>僅對照口單插失敗<strong id="single">0</strong></div>
+  <div>單插皆通，同接僅 1 口<strong id="first">0</strong></div>
+  <div>延後插入恢復<strong id="recovered">0</strong></div>
+</div>
+<section>
+  <div class="row"><h2>查看分組</h2><div class="filters"><select id="category" aria-label="按回報現象篩選"><option value="">全部現象</option></select><select id="signal" aria-label="按日誌或現場線索篩選"><option value="">全部線索</option></select></div></div>
+  <div class="assessment"><strong id="subject">等待回報</strong><p id="observation"></p></div>
+  <div class="breakdown" id="groups"></div>
+  <p class="hint">頂部為全部份數，分組與複製按篩選計算。「後插恢復」可與其他現象重疊。重複貼上會重複計入，無法由份數推算人數或故障率。</p>
+</section>
+<section id="records" hidden>
+  <h2>逐份核對</h2>
+  <p class="hint">「正接」為鍵盤在第 1 口。「對調」為滑鼠在第 1 口。日誌欄的 H? 表示未知 Hub，邏輯口與外殼編號未必相同。版本依啟動字串估計。</p>
+  <div class="tablebox" tabindex="0">
+    <table>
+      <thead><tr><th>行 / 口</th><th>主要現象</th><th>設備</th><th>單插與同接</th><th>日誌摘要</th></tr></thead>
+      <tbody id="items"></tbody>
+    </table>
+  </div>
+  <p class="hint" id="limit"></p>
+</section>
+</div>
+<footer>S3-A &nbsp; / &nbsp; 回報匯總 &nbsp; · &nbsp; 01</footer>
+</main>
+<script>/* CORE */</script>
+<script>/* BATCH */</script>
+<script>/* APP */</script>
+</body>
+</html>

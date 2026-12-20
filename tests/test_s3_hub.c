@@ -86,6 +86,7 @@ typedef struct {
 static port_test_t ports[2][4];
 static ext_port_hdl_t request_port, event_port, late_recycle;
 static unsigned power_sets;
+static unsigned power_mode, attached_on_power;
 static ext_port_parent_request_data_t request;
 static ext_port_event_t event;
 
@@ -180,6 +181,16 @@ static bool control_done(ext_port_hdl_t h, usb_transfer_status_t status, int mis
     return parent->single_thread.stage == EXT_HUB_STAGE_IDLE;
 }
 
+// 接著的裝置在真正通電時才送出連接變化。整組上電會一次改變其餘埠的狀態。
+static void power_up(port_test_t *p, unsigned i)
+{
+    p->status.wPortStatus.PORT_POWER = 1;
+    if (attached_on_power & (1u << i)) {
+        p->status.wPortStatus.PORT_CONNECTION = 1;
+        p->status.wPortChange.C_PORT_CONNECTION = 1;
+    }
+}
+
 static void reply(void)
 {
     ext_port_hdl_t h = request_port;
@@ -203,8 +214,12 @@ static void reply(void)
     }
     if (request.control.req == USB_B_REQUEST_HUB_SET_PORT_FEATURE) {
         if (feature == USB_FEATURE_PORT_POWER) {
+            // 部分 Hub 可能拒絕重複上電，不能讓其餘已通電的口重送 SET_FEATURE。
+            if (attached_on_power) assert(!s->wPortStatus.PORT_POWER);
             power_sets++;
-            for (int i = 0; i < 4; i++) ports[h->constant.parent_dev_addr - 1][i].status.wPortStatus.PORT_POWER = 1;
+            for (unsigned i = 0; i < 4; i++) {
+                if (power_mode == 0 || i + 1 == h->constant.port_num) power_up(&ports[h->constant.parent_dev_addr - 1][i], i);
+            }
         } else {
             assert(feature == USB_FEATURE_PORT_RESET);
             if (p->bad_resets) {
@@ -289,6 +304,7 @@ static void create_hub_timed(int n, uint8_t power_delay)
     assert(parent->single_thread.stage == EXT_HUB_STAGE_CHECK_HUB_DESCRIPTOR);
     usb_hub_descriptor_t desc = {.bDescLength = 9, .bDescriptorType = USB_CLASS_DESCRIPTOR_TYPE_HUB,
                                  .bNbrPorts = 4, .bPwrOn2PwrGood = power_delay};
+    desc.wHubCharacteristics.power_switching = power_mode;
     urb_t *urb = parent->constant.ctrl_urb;
     memcpy(urb->transfer.data_buffer + sizeof(usb_setup_packet_t), &desc, sizeof desc);
     finish_control(urb, USB_TRANSFER_STATUS_COMPLETED, 0);
@@ -321,6 +337,36 @@ static void remove_hub(int n)
     if (detached) process_hub();
     assert(frees == old + 1);
     parents[n] = NULL;
+}
+
+static void cold_power_modes(void)
+{
+    const unsigned expected_sets[] = {1, 4, 0};  // 整組、逐口、常供電
+    const uint8_t delays[] = {0, 50, 115};
+    unsigned cases = 0;
+    for (power_mode = 0; power_mode <= 2; power_mode++)
+    for (int speed = 0; speed < 2; speed++)
+    for (int delay = 0; delay < 3; delay++)
+    for (unsigned mask = 1; mask <= 15; mask++) {
+        create_hub_timed(0, delays[delay]);
+        power_sets = 0;
+        attached_on_power = mask;
+        for (unsigned i = 0; i < 4; i++) {
+            ports[0][i].status.wPortStatus.PORT_LOW_SPEED = speed;
+            if (power_mode == 2) power_up(&ports[0][i], i);
+        }
+        drain();
+        assert(power_sets == expected_sets[power_mode] && !s3_failed_ports());
+        for (unsigned i = 0; i < 4; i++) {
+            int present = (mask >> i) & 1;
+            assert(ports[0][i].ready == present && ports[0][i].resets == 2 * present);
+        }
+        remove_hub(0);
+        cases++;
+    }
+    attached_on_power = power_mode = 0;
+    assert(cases == 270);
+    printf("S3-A 三種供電與四口冷啟動通過 %u 組\n", cases);
 }
 
 static void detach_while_recycling(void)
@@ -730,6 +776,7 @@ int main(void)
     ext_port_driver_config_t cfg = {.proc_req_cb = process_cb, .event_cb = event_cb, .hub_request_cb = request_cb};
     assert(ext_port_install(&cfg) == ESP_OK);
     p_ext_hub_driver->constant.port_driver = ext_port_get_driver();
+    cold_power_modes();
     detach_while_recycling();
     detach_with_completions();
     setup_failure();

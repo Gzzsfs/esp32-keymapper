@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>S3 扩展坞自检</title>
+<style>/* STYLE */</style>
+</head>
+<body>
+<main>
+<header>
+  <div><div class="mark"><span class="logo" aria-hidden="true"><i></i><i></i><i></i><i></i></span> ESP32-S3 &nbsp; / &nbsp; 键鼠</div>
+  <h1>扩展坞自检</h1>
+  <p>用同一只鼠标换口对比，不用刷机。</p></div>
+  <div class="tag">离线使用 · 不上传</div>
+</header>
+<noscript>请用浏览器打开并允许本地脚本运行。也可直接按随附的文字步骤回复。</noscript>
+<div class="columns">
+<div class="stack">
+  <section>
+    <h2>先选接法</h2>
+    <div class="setup">
+      <label>鼠标连接方式<select id="mouse"></select></label>
+      <label>扩展坞型号（选填）<input id="model" type="text" maxlength="32" placeholder="只填品牌或型号" autocomplete="off"><small id="badModel" hidden>请只填简短的型号，不含联系方式。该项未加入报告。</small></label>
+      <label>扩展坞类型<select id="hub"></select></label>
+      <label>扩展坞供电<select id="power"></select></label>
+    </div>
+    <div class="ports" id="port" role="group" aria-label="和 1 号口对比的插口"></div>
+    <p id="portHint" class="hint">选择对照口。没有标号时按同一方向自行编号。若有过流提示或异常发热，立即断电。</p>
+  </section>
+  <section>
+    <div class="row"><h2>逐项试一下</h2><span class="counter" id="count"></span></div>
+    <p class="guide" id="stepsIntro"></p>
+    <div id="tests"></div>
+    <details id="more">
+      <summary>补充电脑和 APP 的表现（选填）</summary>
+      <p class="hint">先把扩展坞从 A 板完全拔下，再把扩展坞的上行线单独接电脑。不要把 A 板的原生 USB 接电脑。</p>
+      <div id="pcTest"></div>
+      <label>S3 接好后，APP 或网页显示什么？<select id="app"></select></label>
+    </details>
+  </section>
+  <section>
+    <details id="advanced">
+      <summary>用电脑读取 A 板状态（选填）</summary>
+      <p class="hint">没有电脑可直接复制结果。日志只补充热插拔时的现象。连着 COM 可能仍有供电，不能用它代替上面的断电测试。</p>
+      <div class="warning">电脑只接 S3-A 的 COM 口。原生 USB 只接扩展坞或键鼠，禁止接电脑、手机、充电器或 P4。</div>
+      <ol>
+        <li>关闭占用串口的网页，先拔掉扩展坞。在电脑 Chrome 中打开这份文件，选择下方按钮和对应的串口。</li>
+        <li>接入有问题的扩展坞和键鼠，只试 W 和移动鼠标。不要输入密码。持续约 15 秒，再点停止。</li>
+        <li>只保留诊断摘要，不保存原始日志、按键码或位移值。若看到过流提示请立即断电。</li>
+      </ol>
+      <div class="actions"><button id="connect" type="button" class="primary">读取 A 板 COM</button>
+        <button id="stop" type="button" hidden>停止并断开</button>
+        <button id="importLog" type="button">读取已有日志</button>
+        <input id="file" type="file" hidden accept=".txt,.log,text/plain">
+        <button class="quiet" id="eraseLog" type="button" hidden>移除摘要</button>
+      </div>
+      <p class="hint" id="serialStatus" role="status"></p>
+      <p class="hint">只分析已选文件或所选串口，不发送指令。重新读取会替换当前对照口的摘要。打开串口时，部分板子可能重启。</p>
+    </details>
+  </section>
+</div>
+<aside class="stack">
+  <section class="output">
+    <div class="row"><h2>本次结果</h2><button type="button" id="clear" class="quiet">重新测试</button></div>
+    <div class="assessment" aria-live="polite">
+      <strong id="finding"></strong>
+      <p id="advice"></p>
+    </div>
+    <div id="logHint" hidden></div>
+    <label>回报预览<textarea aria-label="回报预览" id="preview" rows="6" readonly spellcheck="false"></textarea></label>
+    <button class="primary wide" id="copy" type="button" disabled>复制回报</button>
+    <p role="status" id="status" class="hint">只复制当前对照口的结果，确认后手动发给售后。</p>
+    <p class="hint">不方便测的项留空即可。结果是这次接法的表现，无法单独判定硬件好坏。</p>
+  </section>
+  <section class="safety">
+    <h3>接线提醒</h3>
+    <p>扩展坞接 S3-A 原生 USB。电脑只能接 A 板的 COM 口。遇到过流提示或异常发热，立即断电，停止测试。</p>
+  </section>
+</aside>
+</div>
+<footer>S3-A &nbsp; / &nbsp; 扩展坞自检 &nbsp; · &nbsp; 01</footer>
+</main>
+<script>/* CORE */</script>
+<script>/* READER */</script>
+<script>/* APP */</script>
+</body>
+</html>

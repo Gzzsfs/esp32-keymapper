@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.."; O=$(mktemp -d)
 F="-std=c11 -Wall -Wextra -g -fsanitize=address,undefined -Icommon/kmlink -Icommon/mapper"
 cc $F tests/test_host.c common/kmlink/kmlink.c input-side/main/hid_iface.c input-side/main/iface_order.c input-side/main/mouse_parser.c input-side/main/kbd_parser.c input-side/main/usb_watch.c -o "$O/a" && "$O/a"
 sh tests/s3_hub.sh
+node tests/hubcheck.js
 cc $F tests/test_mapper.c common/mapper/mapper.c common/mapper/profile.c common/mapper/hand.c -lm -o "$O/b" && "$O/b"
 python3 tests/android_touch_extract.py touch-side/main/usb.c > "$O/android.inc"
 cc $F -I"$O" -Itouch-side/main tests/test_android_touch.c common/mapper/mapper.c common/mapper/profile.c common/mapper/hand.c -lm -o "$O/android"
