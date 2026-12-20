@@ -86,6 +86,7 @@ typedef struct {
     bool echo_connection, unplug_on_disable, fail_after_disable, sticky, lost_disable_ack;
 } port_test_t;
 static port_test_t ports[2][4];
+static void (*disable_hook)(port_test_t *);
 static ext_port_hdl_t request_port, event_port, late_recycle;
 static unsigned power_sets;
 static unsigned power_mode, attached_on_power;
@@ -265,6 +266,7 @@ static void reply(void)
                 return;
             }
             p->disables++;
+            if (disable_hook) disable_hook(p);
             if (p->fail_after_disable) p->bad_reads = 3;
             s->wPortStatus.PORT_ENABLE = 0;
             if (p->lost_disable_ack) {
@@ -1311,6 +1313,100 @@ static void port_changes(void)
     assert(!s3_hub_overcurrent() && !s3_failed_ports());
 }
 
+// 停用舊設備時碰上換插，只設定 Hub 真正能回傳的連接、速度與變化位。
+static void on_disable_change(port_test_t *p)
+{
+    if (p->skip) {
+        p->status.wPortStatus.PORT_LOW_SPEED ^= 1;
+        p->skip = false;
+    } else if (p->disables % 3) {
+        return;
+    }
+    p->status.wPortChange.C_PORT_CONNECTION = 1;
+    p->no_ep0 = false;
+}
+
+static void replace_during_disable(void)
+{
+    enum { SKIP, THIRD, NO_EP0, REPEAT, ECHO, EMPTY, RESET_EMPTY, RESET_NEW, N };
+    unsigned cases = 0;
+    for (int i = 0; i < 4; i++) for (int slow = 0; slow < 2; slow++)
+    for (int ls = 0; ls < 2; ls++) for (int k = 0; k < N; k++) {
+        create_hub(0);
+        port_test_t *p = &ports[0][i], *peer = &ports[0][3-i];
+        peer->status.wPortStatus.PORT_CONNECTION = 1;
+        drain();
+        p->slow_free = slow;
+        p->status.wPortStatus.PORT_LOW_SPEED = ls;
+        plug(p, true);
+        if (k < EMPTY) {
+            p->skip = k == SKIP;
+            p->transient = k == THIRD ? 3 : 0;
+            p->no_ep0 = k == NO_EP0;
+            p->enum_error = k == REPEAT || k == ECHO;
+            p->echo_connection = k == ECHO;
+            disable_hook = on_disable_change;
+            drain();
+            disable_hook = NULL;
+            if (k == REPEAT || k == ECHO) {
+                // 每次都回報，維持三次上限。僅最後一次回報，最多再給一輪。
+                assert(!p->ready && p->disables == (k == ECHO ? 3 : 6) && s3_failed_ports() == 1);
+            } else {
+                assert(p->ready == 1 && p->disables == (k == SKIP ? 1 : 3) && !s3_failed_ports());
+            }
+        } else {
+            if (k == EMPTY) {
+                p->skip = true;
+                drain();
+                assert(!p->ready && p->disables == 1);
+                p->skip = false;
+                plug(p, false);
+                report_changes();
+            } else {
+                // 第二次重置已送出，舊設備還持有 EP0。
+                report_changes();
+                for (int steps = 0; !event_port; steps++) {
+                    assert(steps < 30);
+                    process_pending();
+                    if (request_port) reply();
+                }
+                assert(event_port == p->h && event == EXT_PORT_CONNECTED);
+                event_port = NULL;
+                assert(port_reset(p->h) == ESP_OK);
+                process_pending();
+                assert(request_port == p->h && request.control.feature == USB_FEATURE_PORT_RESET);
+                reply();
+                p->status.wPortStatus.PORT_ENABLE = 0;
+                p->status.wPortStatus.PORT_CONNECTION = k == RESET_NEW;
+                p->status.wPortChange.C_PORT_CONNECTION = 1;
+            }
+            process_pending();
+            assert(request_port == p->h && request.control.req == USB_B_REQUEST_HUB_GET_PORT_STATUS);
+            reply();
+            process_pending();
+            assert(request_port == p->h && request.control.feature == USB_FEATURE_C_PORT_CONNECTION);
+            if (k != EMPTY) {
+                assert(event_port == p->h && event == EXT_PORT_DISCONNECTED && p->h->flags.waiting_recycle);
+                event_port = NULL;
+                if (slow) late_recycle = p->h;
+                else assert(port_recycle(p->h) == ESP_OK);
+            }
+            // 清拔出通知時又插入，不會再收到獨立中斷。回讀的連接位必須生效。
+            p->status.wPortStatus.PORT_CONNECTION = 1;
+            reply();
+            assert(!p->status.wPortChange.C_PORT_CONNECTION && p->resets == 2);
+            unsigned start = elapsed;
+            drain();
+            assert(elapsed - start >= 101 && p->ready == 1 && p->resets == 4 && !s3_failed_ports());
+        }
+        assert(!s3_pending_ports() && peer->ready == 1 && peer->resets == 2 && !peer->disables);
+        remove_hub(0);
+        cases++;
+    }
+    printf("S3-A 停用與重置時換插、重複通知與回收先後通過 %u 組\n", cases);
+}
+
+
 // 在每次 GET_STATUS 前改變連接、啟用、暫停、過流和重置位。包含互相矛盾的回覆。
 // 第 4 口必須仍能工作，且第 1 口在訊號恢復、實際拔插後能再次枚舉。
 static void status_sweep(void)
@@ -1386,6 +1482,7 @@ int main(void)
     interrupt_endpoint();
     hub_changes();
     port_changes();
+    replace_during_disable();
     status_sweep();
     for (int i = 0; i < 4; i++) for (int change = 0; change <= 1; change++) {
         create_hub_timed(0, i == 3 ? 115 : 0);
