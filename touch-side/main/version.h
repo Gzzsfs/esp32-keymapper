@@ -4,7 +4,7 @@
 #pragma once
 // 這份固件至少要哪一版 APP（versionCode）才認得，比它舊的 APP 會找不到板子。不寫進固件，只給 app_release.py 用。0 = 都可以
 #define FW_APP_MIN 53  // P4 輪換配對與產品名需要 HYA 3.0.2
-#define FW_BUILD 2026121911
+#define FW_BUILD 2026122001
 #define FW_STR_(x) #x
 #define FW_STR(x) FW_STR_(x)
 #define FW_TAG "KMFW=" FW_STR(FW_BUILD)

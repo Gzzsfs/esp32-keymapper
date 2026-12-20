@@ -25,6 +25,12 @@
 #define RELAY_SHORT_MS 12       // 每次接力的重疊時間在 RELAY_SHORT_MS..RELAY_MS 之間隨機；快到邊界時提前交接
 #define RELAY_MIN_MS    4       // 留時間讓手機收到按下和抬起
 #define CATCHUP_STEPS  12       // 分攤換手積壓，當前輸入仍即時送出
+// Android 送包端會保留首次按下的位置。讓小幅壓槍在按下後 2 ms 開始、5 ms 內補完。
+#define ANDROID_LOOK_SETTLE_MS 2
+#define ANDROID_LOOK_CATCHUP   4
+// 允許在 8 ms 輪詢下先送新指按下，再送同步移動，避免換手時重送舊指已走的距離。
+#define ANDROID_RELAY_SHORT_MS 16
+#define ANDROID_RELAY_LONG_MS  18
 #define MIN_TAP_MS     25       // 點擊至少按住多久，避免低幀率遊戲漏掉
 #define TAP_GAP_MS     20       // 同一個按鍵抬起後至少隔多久再按下（略多於 60fps 一幀），遊戲才看得到抬起
 #define SLOT_REST_MS   20       // 手指放開後先歇這麼久，期間的新按鍵用別根手指
@@ -116,6 +122,7 @@ void mapper_release(mapper_t *m)
 static void reset_look(mapper_t *m)
 {
     m->look_lifting = m->look_rejoin = m->relay = false;
+    m->relay_guarded = m->relay_moving = false;
     m->catchup_steps = 0;
     m->look_slot = 1;
     m->look_vx = m->look_vy = m->look_fx = m->look_fy = 0;
@@ -1227,6 +1234,11 @@ static bool joy_android(mapper_t *m, const profile_t *p, touch_t prev, bool extr
     return false;
 }
 
+static uint8_t joy_command(joy_input_t key, bool sprint)
+{
+    return (key.x + 1) + (key.y + 1) * 3 + (sprint ? 9 : 0);
+}
+
 static void step_joystick(mapper_t *m, const profile_t *p, joy_input_t key, int32_t look_dx, uint32_t now)
 {
     touch_t prev = m->touch[0];
@@ -1244,7 +1256,7 @@ static void step_joystick(mapper_t *m, const profile_t *p, joy_input_t key, int3
     bool multi = extra >= 2;
     joy_tune_t tune = joy_effective_tune(m);
     bool sprint = key.sprint && p->sprint_percent && key.y < 0;
-    uint8_t cmd = (key.x + 1) + (key.y + 1) * 3 + (sprint ? 9 : 0);
+    uint8_t cmd = joy_command(key, sprint);
     bool wander = sprint && key.x && tune.sprint_jitter && !extra;
     if (!prev.down || idle || cmd != m->joy_cmd) {
         m->joy_quiet = false;
@@ -1300,13 +1312,15 @@ static void lift_look(mapper_t *m, const profile_t *p)
     if (p->look_mode == LOOK_RELAY) m->touch[2].down = false;
 }
 
-static void step_look(mapper_t *m, const profile_t *p, int32_t dx, int32_t dy, uint32_t now)
+static void step_look(mapper_t *m, const profile_t *p, joy_input_t key, int32_t dx, int32_t dy, uint32_t now)
 {
     touch_t *t = &m->touch[m->look_slot];
     if (!p->look_w || !p->look_h) { t->down = false; return; }
     float x0 = frac(p->look_x) * p->screen_w, y0 = frac(p->look_y) * p->screen_h;
     float w = frac(p->look_w) * p->screen_w, h = frac(p->look_h) * p->screen_h;
     bool relay_mode = p->look_mode == LOOK_RELAY && !m->suppress_relay, steady = p->look_mode == LOOK_STEADY;
+    bool fast = m->android_touch && !steady;
+    uint32_t settle = steady ? STEADY_MS : (fast ? ANDROID_LOOK_SETTLE_MS : LOOK_SETTLE_MS);
     float mx = dx * (p->sens_x / 256.0f), my = dy * (p->sens_y / 256.0f);
 
     m->carry_x += mx;
@@ -1325,6 +1339,15 @@ static void step_look(mapper_t *m, const profile_t *p, int32_t dx, int32_t dy, u
     }
     // 舊指下一步會撞牆時提前交接，避免停在邊界等滿固定重疊時間。
     uint32_t overlap = now - m->relay_ms;
+    // 輪盤換向時不讓三指一起滑。回報間隔過長也不補移，兩種情況都只做最短交接。
+    // 視角比輪盤先更新，換方向的第一幀還不能只看上一幀的 joy_quiet。
+    bool sprint = key.sprint && p->sprint_percent && key.y < 0;
+    bool moving = m->touch[0].down && (!m->joy_quiet || joy_command(key, sprint) != m->joy_cmd);
+    bool guard = fast && (moving || p->touch_ms > ANDROID_RELAY_SHORT_MS / 2);
+    if (m->relay && guard) {
+        m->relay_guarded = true;
+        m->relay_hold = m->relay_min;
+    }
     float tx = m->look_px + m->carry_x, ty = m->look_py + m->carry_y;
     bool blocked = tx < x0 || tx > x0 + w || ty < y0 || ty > y0 + h;
     if (m->relay && overlap >= m->relay_min && (blocked || overlap >= m->relay_hold)) {
@@ -1342,11 +1365,12 @@ static void step_look(mapper_t *m, const profile_t *p, int32_t dx, int32_t dy, u
         m->look_px = x0 + w / 2;
         m->look_py = y0 + h / 2;
         if (m->look_rejoin) look_start(m, x0, y0, w, h, &m->look_px, &m->look_py);
+        // 單指碰到邊界後會積壓較多位移，仍用原來的補償時間，避免重按時突然跳動。
+        m->catchup_steps = fast && !m->look_rejoin ? ANDROID_LOOK_CATCHUP : m->catchup_window;
         m->look_rejoin = false;
-        m->catchup_steps = m->catchup_window;
         m->look_press_ms = now;
         t->down = true;                                   // 先按下，停一下才移動
-    } else if (now - m->look_press_ms < (steady ? STEADY_MS : LOOK_SETTLE_MS)) {
+    } else if (now - m->look_press_ms < settle) {
         return;                                           // 讓遊戲先看到按下的位置，位移繼續累積
     } else if (!m->relay && now - m->look_last_ms > LOOK_IDLE_MS && m->carry_x == 0 && m->carry_y == 0) {
         t->down = false;
@@ -1365,11 +1389,20 @@ static void step_look(mapper_t *m, const profile_t *p, int32_t dx, int32_t dy, u
         // 超出區域的部分留到換手後再走；限制上限，避免極端靈敏度下停不下來
         m->carry_x = clampf(pending_x + (nx - cx), -w, w);
         m->carry_y = clampf(pending_y + (ny - cy), -h, h);
-        if (m->relay && m->relay_follow && now - m->relay_ms >= LOOK_SETTLE_MS) {   // 新指同步移動
+        // Android 新指從下一毫秒跟隨。若遊戲立即改跟新指，轉向時不必等舊指放開。
+        bool follow = fast ? !m->relay_guarded && overlap >= 1 : m->relay_follow && overlap >= LOOK_SETTLE_MS;
+        if (m->relay && follow) {
             touch_t *o = &m->touch[m->look_slot == 1 ? 2 : 1];
-            // 第一次跟動補上新指按住不動那幾 ms 舊指走過的距離（遊戲若改跟新指，這段才不會丟）
+            // 第一次跟動補上新指按住不動時，舊指走過的距離。
             float ax = m->relay_moving ? m->look_px : m->relay_ax, ay = m->relay_moving ? m->look_py : m->relay_ay;
-            m->relay_moving = true;
+            if (fast && overlap == 1) {
+                // 按下新指那一幀仍是舊指在移動。分兩步補這一幀，不把兩步距離擠在第一步。
+                float rx = (m->look_px - ax) * .5f, ry = (m->look_py - ay) * .5f;
+                ax += rx;
+                ay += ry;
+                m->relay_ax = cx - rx;
+                m->relay_ay = cy - ry;
+            } else m->relay_moving = true;
             o->x = clampf((o->x * p->screen_w + cx - ax) / p->screen_w, x0 / p->screen_w, (x0 + w) / p->screen_w);
             o->y = clampf((o->y * p->screen_h + cy - ay) / p->screen_h, y0 / p->screen_h, (y0 + h) / p->screen_h);
         }
@@ -1383,19 +1416,30 @@ static void step_look(mapper_t *m, const profile_t *p, int32_t dx, int32_t dy, u
             }
         } else if (!m->relay && now - m->relay_ms >= m->relay_min) {
             // 甩得越快越早開始，最多提前 40%
-            float gx = clampf(fmaxf(fabsf(m->look_vx), fabsf(m->look_fx)) * m->relay_long * 1.2f, w * RELAY_MARGIN, w * .4f);
-            float gy = clampf(fmaxf(fabsf(m->look_vy), fabsf(m->look_fy)) * m->relay_long * 1.2f, h * RELAY_MARGIN, h * .4f);
+            uint8_t lo = fast ? ANDROID_RELAY_SHORT_MS : m->relay_short;
+            uint8_t hi = fast ? ANDROID_RELAY_LONG_MS : m->relay_long;
+            uint8_t lead = guard ? m->relay_min : hi;
+            float factor = fast ? 1.f : 1.2f;
+            float gx = clampf(fmaxf(fabsf(m->look_vx), fabsf(m->look_fx)) * lead * factor, w * RELAY_MARGIN, w * .4f);
+            float gy = clampf(fmaxf(fabsf(m->look_vy), fabsf(m->look_fy)) * lead * factor, h * RELAY_MARGIN, h * .4f);
             if (nx != cx || ny != cy || (m->look_vx > 0 && cx > x0 + w - gx) || (m->look_vx < 0 && cx < x0 + gx) ||
                 (m->look_vy > 0 && cy > y0 + h - gy) || (m->look_vy < 0 && cy < y0 + gy)) {
                 float sx, sy;
                 look_start(m, x0, y0, w, h, &sx, &sy);
+                if (fast) {
+                    // 快甩在 40% 提前量內放不下完整交接及換指間隔時，避免下一輪又補到上一輪的位移。
+                    float span = hi + m->relay_min;
+                    guard = guard || nx != cx || ny != cy || fabsf(cx - t->x * p->screen_w) * span > w * .4f
+                                                         || fabsf(cy - t->y * p->screen_h) * span > h * .4f;
+                }
                 m->touch[m->look_slot == 1 ? 2 : 1] = (touch_t){true, clampf(sx / p->screen_w, 0, 1), clampf(sy / p->screen_h, 0, 1)};
                 m->relay = true;
                 m->relay_ms = now;
-                m->relay_hold = random_ms(m, m->relay_short, m->relay_long);
+                m->relay_hold = guard ? m->relay_min : random_ms(m, lo, hi);
                 m->relay_moving = false;
-                m->relay_ax = cx;
-                m->relay_ay = cy;
+                m->relay_guarded = guard;
+                m->relay_ax = fast ? t->x * p->screen_w : cx;
+                m->relay_ay = fast ? t->y * p->screen_h : cy;
             }
         }
     }
@@ -1760,7 +1804,7 @@ void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint
                 m->bag_look = 3;
             }
         }
-        step_look(m, p, dx, dy, now);
+        step_look(m, p, key, dx, dy, now);
     } else {
         m->carry_x += dx * (p->sens_x / 256.0f);
         m->carry_y += dy * (p->sens_y / 256.0f);

@@ -149,6 +149,155 @@ static void tick(unsigned dt)
 
 static void steps(int n) { while (n--) tick(1); }
 
+// 直接看成功送到 USB 的觸點，避免只在映射器內變快、實際送出仍慢一拍。
+static void test_look_start(void)
+{
+    for (int mode = LOOK_SINGLE; mode <= LOOK_STEADY; mode++) {
+        setup(JOY_DEEP, mode);
+        p.sens_x = 44;
+        p.sens_y = 43;
+        k.keys[0] = p.joy_up;
+        k.buttons = 1;
+        steps(400);
+        k.y += 16;                              // 壓槍只拉一下，接著完全停手
+        tick(1);
+        assert((active & 3) == 3);
+        int y0 = last_x[1];                     // 旋轉 1，直屏 X = 1 - 橫屏 Y
+        tick(1);
+        assert(last_x[1] == y0);
+        if (mode == LOOK_STEADY) {
+            steps(16);
+            assert(last_x[1] == y0);            // 保留穩定模式的 18 ms 按下時間
+            steps(20);
+        } else {
+            tick(1);
+            assert(last_x[1] < y0);
+            steps(3);
+        }
+        int y1 = last_x[1];
+        assert(fabsf((y0 - y1) * 1080.f / 32767 - 16 * 43.f / 256) < .05f);
+        steps(20);
+        assert(last_x[1] == y1 && !lifts);
+        k.y -= 16;
+        tick(1);
+        assert(last_x[1] == y0);                // 穩定移動時反向不用重新等待
+    }
+
+    // 單指越界後，抬起期間累積的位移保留較長的補償窗口。
+    setup(JOY_DEEP, LOOK_SINGLE);
+    for (int i = 0; i < 80 && !m.look_lifting; i++) { k.x += 20; tick(1); }
+    assert(m.look_lifting);
+    for (int i = 0; i < 20 && m.look_lifting; i++) { k.x += 5; tick(1); }
+    assert(!m.look_lifting && m.touch[1].down && m.catchup_steps == 12);
+}
+
+// 接力時，遊戲可能繼續跟原指，也可能立刻改跟新指。兩種都要算，不能把兩指位移相加。
+static void test_look_relay(void)
+{
+    for (int moving = 0; moving <= 1; moving++)
+    for (int vertical = 0; vertical <= 1; vertical++)
+    for (int poll = 1; poll <= 4; poll *= 2)
+    for (int phase = 0; phase < poll; phase++) {
+        setup(JOY_DEEP, LOOK_RELAY);
+        p.look_w = F(.434);
+        p.look_h = F(.46);
+        p.sens_x = 44;
+        p.sens_y = 43;
+        k.keys[0] = p.joy_up;
+        k.buttons = 1;
+        steps(600);
+        assert(m.joy_quiet);
+        int old = 0, recent = 0, transfers = 0, pause = 0, worst = 0, guarded = 0;
+        float got_old = 0, got_new = 0;
+        for (int i = 0; i < 1240; i++) {
+            if (moving) k.keys[1] = i % 100 < 50 ? p.joy_left : p.joy_right;
+            if (i < 1200) {
+                if (vertical) k.y += 9;
+                else k.x += 72;
+            }
+            ready = (i + phase) % poll == 0;
+            unsigned prev = active;
+            uint16_t *pos = vertical ? last_x : last_y;
+            int was[3] = {0, pos[1], pos[2]};
+            tick(1);
+            assert((active & 1) && !lifts);
+            if (m.relay && m.relay_guarded) {
+                guarded++;
+                assert(!m.relay_moving && m.relay_hold == m.relay_min);
+            }
+            if (!old && !(active & 6)) continue;
+            assert(active & 6);
+            for (int s = 1; s <= 2; s++) {
+                if ((active & (1u << s)) && !(prev & (1u << s))) {
+                    recent = s;
+                    transfers++;
+                }
+            }
+            if (!old || !(active & (1u << old))) old = recent;
+            assert(old && recent && (active & (1u << recent)));
+            int d = prev & (1u << recent) ? pos[recent] - was[recent] : 0;
+            if (prev & (1u << old)) got_old += pos[old] - was[old];
+            got_new += d;
+            if (i >= 30 && i < 1200) {
+                pause = d ? 0 : pause + 1;
+                if (pause > worst) worst = pause;
+            }
+        }
+        float target = 1200 * (vertical ? 9 * 43.f : 72 * 44.f) / 256;
+        float scale = (vertical ? -1080.f : 2400.f) / 32767 / target;
+        assert(transfers >= 4 && !m.relay && (guarded > 0) == moving);
+        if (moving) {
+            // 輪盤換向時不增加第三根滑動中的指頭，重疊只保留 4 ms。
+            assert(worst <= m.relay_min + poll - 1);
+            assert(fabsf(got_old * scale - 1) < .03f);
+            assert(got_new * scale > .91f && got_new * scale < 1.01f);
+        } else {
+            assert(worst <= 2 * poll);
+            assert(fabsf(got_old * scale - 1) < .01f);
+            assert(got_new * scale > .97f && got_new * scale < 1.01f);
+        }
+        ready = true;
+        k.buttons = k.keys[0] = k.keys[1] = 0;
+        steps(500);
+        assert(!active && lifts == 1);
+    }
+}
+
+// 慢端點只看到一次交接就換指時，不能在抬起舊指時再把已經轉過的距離算一次。
+static void test_slow_relay(void)
+{
+    for (int scenario = 0; scenario < 3; scenario++)
+    for (int phase = 0; phase < 8; phase++) {
+        setup(JOY_DEEP, LOOK_RELAY);
+        p.look_w = F(.434);
+        p.sens_x = 44;
+        p.touch_ms = scenario == 1 ? 20 : 0;
+        int speed = scenario == 2 ? 150 : 72;
+        int first = 0, switches = 0;
+        float moved = 0;
+        for (int i = 0; i < 1240; i++) {
+            if (i < 1200) k.x += speed;
+            unsigned prev = active;
+            int y1 = last_y[1], y2 = last_y[2];
+            ready = (i + phase) % 8 == 0;
+            tick(1);
+            if (!(active & 6)) { assert(!first); continue; }
+            if (!first || !(active & (1u << first))) {
+                first = active & 2 ? 1 : 2;
+                switches++;
+            }
+            if (prev & (1u << first)) moved += last_y[first] - (first == 1 ? y1 : y2);
+        }
+        float target = 1200 * speed * 44.f / 256;
+        float fraction = moved * 2400.f / 32767 / target;
+        assert(switches >= 10 && fraction <= 1.01f);
+        assert(fraction > (scenario == 0 ? .99f : .80f));
+        ready = true;
+        steps(400);
+        assert(!active);
+    }
+}
+
 static void test_modes(void)
 {
     for (int s = JOY_CLASSIC; s <= JOY_DEEP; s++) {
@@ -354,6 +503,9 @@ static void stress(void)
 int main(void)
 {
     test_busy();
+    test_look_start();
+    test_look_relay();
+    test_slow_relay();
     test_modes();
     test_style_changes();
     test_stall();
