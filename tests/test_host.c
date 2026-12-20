@@ -462,11 +462,27 @@ static bool works(const sim_t *s, uint8_t addr, bool mouse)
 
 static void test_order(void)
 {
+    // 把較早報到的介面放在較後面的格子，模擬拔插後中途多出空位。
+    iface_info_t pending[] = {
+        {.used = true, .addr = 2, .boot = true, .kbd = true},
+        {.used = true, .addr = 2, .boot = true, .mouse = true},
+        {.used = true, .addr = 2, .boot = true, .kbd = true, .first = true},
+    };
+    assert(iface_rank(pending, 3, 2, NULL, 0) == 0);
+    assert(iface_rank(pending, 3, 0, NULL, 0) == 2 && iface_rank(pending, 3, 1, NULL, 0) == 2);
+    pending[2].used = false;
+    assert(iface_rank(pending, 3, 0, NULL, 0) == 0 && iface_rank(pending, 3, 1, NULL, 0) == 2);
+    iface_info_t opened = pending[0];
+    pending[0].used = false;
+    assert(iface_rank(pending, 3, 1, &opened, 1) == 2);   // 一旦有主介面，剩下的仍須預留通道
+
     static const struct { int hubs; const char *a, *b; } CASES[] = {
         {1, "K", "M"}, {2, "K", "M"},
         {1, "KMfx", "m"}, {2, "KMfx", "m"},                // 電競鍵盤帶假鼠標＋非標準的真鼠標：以前真鼠標永遠不開
         {2, "KMfx", "M"}, {2, "KxMf", "MKfx"}, {1, "KMf", "MKf"},
         {2, "xK", "xM"},                                   // 標準介面不是第一個
+        {2, "zKMf", "M"}, {2, "K", "zMKf"},               // 第一個標稱鍵盤的介面不含鍵鼠，留下兩個 Boot
+        {1, "zKxMf", "MKf"}, {2, "zzK", "zzM"},            // 連續略過無效介面，仍要讓兩件真設備先開
         {1, "KMfx", "x m"},
     };
     for (unsigned c = 0; c < sizeof CASES / sizeof *CASES; c++) for (int order = 0; order < 2; order++) {

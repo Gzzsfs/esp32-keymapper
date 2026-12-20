@@ -3,20 +3,29 @@
 
 int iface_rank(const iface_info_t *w, int n, int i, const iface_info_t *o, int m)
 {
-    bool boot = false, kbd = false, mouse = false, same_kbd = false, same_mouse = false;
-    for (int k = 0; k < n; k++) if (k != i) boot |= w[k].used && w[k].boot && w[k].addr == w[i].addr;
+    bool opened_boot = false, kbd = false, mouse = false, same_kbd = false, same_mouse = false;
+    // 首個 Boot 可能只是廠商介面。略過後改由下一個候選接手，否則剩下兩個以上
+    // 會互相視為附帶介面，在通道已用到 6/8 時永遠輪不到真正的鍵鼠。
+    int primary = -1;
+    for (int k = 0; k < n; k++) {
+        if (!w[k].used || !w[k].boot || w[k].addr != w[i].addr) continue;
+        if (primary < 0 || w[k].first) primary = k;
+        if (w[k].first) break;  // 拔插後較早報到的介面不一定在較前面的空格
+    }
     for (int k = 0; k < m; k++) if (o[k].used) {
-        boot |= o[k].boot && o[k].addr == w[i].addr;
         kbd |= o[k].real_kbd;
         mouse |= o[k].real_mouse;
-        if (o[k].addr == w[i].addr) { same_kbd |= o[k].kbd; same_mouse |= o[k].mouse; }
+        if (o[k].addr != w[i].addr) continue;
+        opened_boot |= o[k].boot;
+        same_kbd |= o[k].kbd;
+        same_mouse |= o[k].mouse;
     }
     if (w[i].boot) {
         // 同一設備已有打開的鍵盤（或鼠標）時，不再重複開第二個同類 Boot 介面（防附帶介面佔通道或搶切協議）
         if ((w[i].kbd && same_kbd) || (w[i].mouse && same_mouse)) return -1;
-        return w[i].first || !boot ? 0 : 2;
+        return !opened_boot && primary == i ? 0 : 2;
     }
-    if (!boot && !same_kbd && !same_mouse) return 1;
+    if (primary < 0 && !opened_boot && !same_kbd && !same_mouse) return 1;
     return kbd && mouse ? -1 : 3;
 }
 
