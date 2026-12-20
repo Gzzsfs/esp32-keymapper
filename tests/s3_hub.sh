@@ -1,12 +1,22 @@
 #!/bin/sh
-# 與韌體套用同一份修補，直接跑 IDF 的 ext_hub.c 和 ext_port.c。只替換 RTOS、記憶體及 Hub 傳輸。
+# 與韌體套用同一份修補，直接跑 IDF 的 enum.c、ext_hub.c 和 ext_port.c。只替換 RTOS、記憶體及 Hub 傳輸。
 set -eu
 cd "$(dirname "$0")/.."
 U="${IDF_PATH:-$PWD/.tools/esp-idf-v5.5.1}/components/usb"
 D=$(mktemp -d)
 trap 'rm -rf "$D"' EXIT
-cp "$U/ext_port.c" "$U/ext_hub.c" "$U/hcd_dwc.c" "$D/"
+cp "$U/enum.c" "$U/ext_port.c" "$U/ext_hub.c" "$U/hcd_dwc.c" "$D/"
 git -C "$D" apply --no-index "$PWD/input-side/s3-hub.patch"
+# 以 SDK 的完整枚舉流程驗證字串回覆，單獨使用真實 usb_private.h、usbh.h 和 usb_helpers.h。
+E="$D/enum"
+mkdir -p "$E/freertos"
+cp "$D/enum.c" "$U/private_include/enum.h" "$U/private_include/usbh.h" "$E/"
+for h in esp_err.h esp_assert.h esp_log.h esp_heap_caps.h sdkconfig.h freertos/FreeRTOS.h freertos/task.h hcd.h; do
+    touch "$E/$h"
+done
+cc -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I"$E" -I"$U/private_include" -I"$U/include" tests/test_hub_enum.c -o "$E/test"
+"$E/test"
 mkdir "$D/freertos" "$D/usb" "$D/esp_private"
 for h in esp_err.h esp_assert.h sdkconfig.h esp_log.h esp_heap_caps.h freertos/FreeRTOS.h freertos/task.h usb_private.h usbh.h hcd.h esp_private/critical_section.h usb/usb_helpers.h; do
     touch "$D/$h"

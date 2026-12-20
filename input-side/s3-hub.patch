@@ -1551,3 +1551,28 @@
          }
          // Sync user's data in memory to cache. For IN and CTRL transfers
          CACHE_SYNC_DATA_BUFFER_M2C(pipe, urb);
+--- a/enum.c
++++ b/enum.c
+@@ -129,2 +129,3 @@
+     uint8_t bConfigurationValue;    /**< Device's current configuration number */
++    bool hub_path;                  /**< 本體為 Hub 或設備位於 Hub 下游 */
+ } enum_device_params_t;
+@@ -514,2 +515,4 @@
+     }
++    p_enum_driver->single_thread.dev_params.hub_path = p_enum_driver->single_thread.parent_dev_hdl != NULL ||
++                                                     dev_desc->bDeviceClass == USB_CLASS_HUB;
+     // Save string parameters
+@@ -1105,2 +1108,13 @@
+         if (stage_skip) {
++            // 可選字串讀取失敗後，下一項索引為零就已成功略過，不可再把它當傳輸失敗。
++            // 僅處理 Hub 及其下游的 STALL／已回覆；拔線、取消及匯流排錯誤保留原路徑。
++            if (!last_stage_pass && p_enum_driver->single_thread.dev_params.hub_path) {
++                usb_transfer_status_t status = p_enum_driver->constant.urb->transfer.status;
++                if (status == USB_TRANSFER_STATUS_STALL || status == USB_TRANSFER_STATUS_COMPLETED) {
++                    ESP_LOGW(ENUM_TAG, "[%d:%d] Hub optional string skipped after %s",
++                             p_enum_driver->single_thread.parent_dev_addr,
++                             p_enum_driver->single_thread.parent_port_num, enum_stage_strings[last_stage]);
++                    last_stage_pass = true;
++                }
++            }
+             // Loop back around to get the next stage again
