@@ -21,7 +21,7 @@ typedef struct {
 //   2 同一個設備的第二個標準介面（接收器的鼠標，或鍵盤自帶的假鼠標）  3 已有可用介面的設備的其他介面，還缺才看
 int iface_rank(const iface_info_t *w, int n, int i, const iface_info_t *o, int m);
 
-// 看 w 這個設備的報告描述符時，哪一種已經有了、不用再找
+// 只計算同一 USB 位址已開的類別。另一件的 Boot 可能不送資料，不能據此略過本機的非 Boot。
 void iface_have(const iface_info_t *w, const iface_info_t *o, int m, bool *kbd, bool *mouse);
 
 // 通道不夠、w 打不開時，關掉哪一個開著的介面讓位；-1 = 沒有能關的。送過資料的一定不關

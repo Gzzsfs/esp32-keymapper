@@ -3,7 +3,7 @@
 
 int iface_rank(const iface_info_t *w, int n, int i, const iface_info_t *o, int m)
 {
-    bool opened_boot = false, kbd = false, mouse = false, same_kbd = false, same_mouse = false;
+    bool opened_boot = false, same_kbd = false, same_mouse = false;
     // 首個 Boot 可能只是廠商介面。略過後改由下一個候選接手，否則剩下兩個以上
     // 會互相視為附帶介面，在通道已用到 6/8 時永遠輪不到真正的鍵鼠。
     int primary = -1;
@@ -13,8 +13,6 @@ int iface_rank(const iface_info_t *w, int n, int i, const iface_info_t *o, int m
         if (w[k].first) break;  // 拔插後較早報到的介面不一定在較前面的空格
     }
     for (int k = 0; k < m; k++) if (o[k].used) {
-        kbd |= o[k].real_kbd;
-        mouse |= o[k].real_mouse;
         if (o[k].addr != w[i].addr) continue;
         opened_boot |= o[k].boot;
         same_kbd |= o[k].kbd;
@@ -26,11 +24,13 @@ int iface_rank(const iface_info_t *w, int n, int i, const iface_info_t *o, int m
         return !opened_boot && primary == i ? 0 : 2;
     }
     if (primary < 0 && !opened_boot && !same_kbd && !same_mouse) return 1;
-    return kbd && mouse ? -1 : 3;
+    // 不同接收器的第一個 Boot 都可能不送資料，不能用另一件的宣告擋住本機。
+    // 本機兩種欄位俱全時，別為了讀廠商描述符關掉尚未按過的主介面。
+    return same_kbd && same_mouse ? -1 : 3;
 }
 
 // 無線鼠標接收器的第一個 Boot 可能是鍵盤。獨立鍵盤也接上後，兩個主介面
-// 共佔到 6/8。此時只剩接收器的附帶介面可以提供鼠標，不能一直等使用者按鍵。
+// 如果正好用到 6/8，也不能一直等使用者按鍵，才讓接收器的附帶介面提供鼠標。
 static bool completes_pair(const iface_info_t *candidate, const iface_info_t *o, int m)
 {
     bool own = false, other = false, kbd = false, mouse = false;
@@ -69,17 +69,11 @@ int iface_spare(const iface_info_t *o, int m, unsigned used, bool pressure)
 
 void iface_have(const iface_info_t *w, const iface_info_t *o, int m, bool *kbd, bool *mouse)
 {
-    bool any = false, rk = false, rm = false;
     *kbd = *mouse = false;
-    for (int k = 0; k < m; k++) if (o[k].used) {
-        rk |= o[k].real_kbd;
-        rm |= o[k].real_mouse;
-        if (o[k].addr != w->addr) continue;
-        any = true;
+    for (int k = 0; k < m; k++) if (o[k].used && o[k].addr == w->addr) {
         *kbd |= o[k].kbd;
         *mouse |= o[k].mouse;
     }
-    if (any) { *kbd |= rk; *mouse |= rm; }       // 這個設備已經有一個能用了，其他設備有的就不用再佔通道；一個都還沒有的一定要看
 }
 
 int iface_victim(const iface_info_t *w, int rank, const iface_info_t *o, int m)

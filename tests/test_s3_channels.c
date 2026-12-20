@@ -4,6 +4,10 @@
 #include "hid_iface.h"
 #include "iface_order.h"
 
+// 原有壓力測試刻意讓 EP0 佔住通道。另跑正常的控制傳輸，驗證閒置後的回收。
+static bool transfer_ep0;
+#include "s3_ctrl.h"
+
 static void test_alloc(void)
 {
     unsigned cases = 0;
@@ -54,7 +58,7 @@ struct device {
     char type;
     hid_host_dev_params_t params;
     hid_host_device_config_t cfg;
-    hcd_pipe_handle_t pipe;
+    hcd_pipe_handle_t pipe, ctrl;
     bool started, closed, dummy;
 };
 typedef struct { int num_devices; } usb_host_lib_info_t;
@@ -85,13 +89,26 @@ static const uint8_t *hid_host_get_report_descriptor(struct device *d, size_t *l
     };
     static const uint8_t vendor[] = {6,0,0xff,9,1,0xa1,1,0xc0};
     assert(!d->closed && d->pipe);
+    if (transfer_ep0) ctrl_transfer(d->ctrl, true);
     if (d->type == 'M' || d->type == 'm') { *len = sizeof mouse; return mouse; }
     if (d->type == 'K' || d->type == 'k') { *len = sizeof keyboard; return keyboard; }
     *len = sizeof vendor;
     return vendor;
 }
-static int hid_class_request_set_idle(struct device *d, int a, int b) { (void)a; (void)b; assert(d->pipe); return ESP_OK; }
-static int hid_class_request_set_protocol(struct device *d, int p) { (void)p; assert(d->pipe); return ESP_OK; }
+static int hid_class_request_set_idle(struct device *d, int a, int b)
+{
+    (void)a; (void)b;
+    assert(d->pipe);
+    if (transfer_ep0) ctrl_transfer(d->ctrl, false);
+    return ESP_OK;
+}
+static int hid_class_request_set_protocol(struct device *d, int p)
+{
+    (void)p;
+    assert(d->pipe);
+    if (transfer_ep0) ctrl_transfer(d->ctrl, false);
+    return ESP_OK;
+}
 static int hid_host_device_get_params(struct device *d, hid_host_dev_params_t *p)
 {
     if (d->closed) return ESP_ERR_INVALID_STATE;
@@ -104,7 +121,9 @@ static int hid_host_device_open(struct device *d, const hid_host_device_config_t
 {
     assert(!d->closed && !d->started);
     if (d == reject) { rejected++; return ESP_ERR_NOT_SUPPORTED; }
-    int err = alloc_pipe(&ep1, &d->pipe);
+    hcd_pipe_config_t input = ep1;
+    input.dev_addr = d->params.addr;
+    int err = alloc_pipe(&input, &d->pipe);
     if (!err) d->cfg = *cfg;
     return err;
 }
@@ -142,22 +161,23 @@ static int hid_host_device_get_raw_input_report_data(struct device *d, uint8_t *
 #define portEXIT_CRITICAL esp_os_exit_critical
 #include "open-ifaces.inc"
 
-enum { KEYBOARD, MOUSE, DEVICES };
-static struct device hid[DEVICES][6];
-static hcd_pipe_handle_t control[DEVICES];
-static size_t lengths[DEVICES];
+enum { KEYBOARD, MOUSE, DEVICES, PORTS = 4 };
+static struct device hid[PORTS][6];
+static hcd_pipe_handle_t control[PORTS];
+static size_t lengths[PORTS];
 static void plug(int dev, const char *ids)
 {
     static unsigned generation;
     uint8_t addr = 3 + generation++ % 125; // 模擬驅動重用 handle 位址，USB 位址則輪換
     assert(alloc_pipe(&ep0, &control[dev]) == ESP_OK);
+    if (transfer_ep0) configure_ctrl(control[dev], addr);
     ready++;
     size_t n = 0;
     for (const char *id = ids; *id; id++) {
         assert(n < sizeof hid[dev] / sizeof *hid[dev]);
         struct device *d = &hid[dev][n];
         bool kbd = *id == 'K' || *id == 'z';
-        *d = (struct device){.type = *id, .params = {addr, n, kbd || *id == 'M', kbd ? 1 : *id == 'M' ? 2 : 0}, .dummy = id[1] == 'f'};
+        *d = (struct device){.ctrl = control[dev], .type = *id, .params = {addr, n, kbd || *id == 'M', kbd ? 1 : *id == 'M' ? 2 : 0}, .dummy = id[1] == 'f'};
         if (d->dummy) id++;
         on_connected(d);
         n++;
@@ -175,27 +195,28 @@ static void unplug(int dev)
     control[dev] = NULL;
     ready--;
 }
-static void send_input(int dev)
+static void send_report(int dev, bool mouse)
 {
     for (size_t i = 0; i < lengths[dev]; i++) {
         struct device *d = &hid[dev][i];
         if (d->dummy || !d->started) continue;
         iface_t *f = d->cfg.callback_arg;
-        if (dev == KEYBOARD ? !f->kbd : !f->mouse) continue;
+        if (mouse ? !f->mouse : !f->kbd) continue;
         uint16_t x = acc_x, y = acc_y;
         d->cfg.callback(d, HID_HOST_INTERFACE_EVENT_INPUT_REPORT, f);
-        if (dev == KEYBOARD) assert(f->seen_kbd && f->keys[0] == 26);
+        if (!mouse) assert(f->seen_kbd && f->keys[0] == 26);
         else assert(f->seen_mouse && acc_x == (uint16_t)(x + 1) && acc_y == (uint16_t)(y + 2));
         return;
     }
     assert(!"找不到能收報告的真鍵鼠介面");
 }
+static void send_input(int dev) { send_report(dev, dev == MOUSE); }
 static void step(unsigned ms)
 {
     for (; ms >= 50; ms -= 50) {
         clock_ms += 50;
         open_waiting(clock_ms);
-        assert(!lock && !hcd_lock && hal.used == s3_channels() && !s3_aux_task);
+        assert(!lock && !hcd_lock && hal.channels.num_allocated == s3_channels() && !s3_aux_task);
     }
 }
 static void begin(int hubs)
@@ -207,13 +228,22 @@ static void begin(int hubs)
     memset(waits, 0, sizeof waits);
     memset(ifaces, 0, sizeof ifaces);
     memset(hid, 0, sizeof hid);
-    for (int i = 0; i < hubs; i++) { occupy(&ep0); occupy(&ep1); }
+    for (int i = 0; i < hubs; i++) {
+        hcd_pipe_handle_t h = NULL;
+        hcd_pipe_config_t hub = ep0;
+        hub.dev_speed = USB_SPEED_FULL;
+        assert(hcd_pipe_alloc((hcd_port_handle_t)&root, &hub, &h) == ESP_OK);
+        if (transfer_ep0) configure_ctrl(h, i + 1);
+        hub.ep_desc = &desc;
+        hub.dev_addr = i + 1;
+        occupy(&hub);
+    }
 }
 static void finish(int hubs)
 {
     unplug(KEYBOARD);
     unplug(MOUSE);
-    assert(ready == hubs && s3_channels() == (unsigned)hubs * 2);
+    assert(ready == hubs && s3_channels() == (unsigned)hubs * (transfer_ep0 ? 1 : 2));
     free_host();
 }
 
@@ -389,9 +419,161 @@ static void test_reserve(void)
     finish(1);
 }
 
+// 兩邊都可能掛一個不送資料的 Boot，接收器也可能在廠商介面後才有真正的滑鼠。
+// 完成控制傳輸後先動鼠標，不能依賴使用者先按另一把鍵盤來釋放通道。
+static void test_shared(void)
+{
+    const char *ks[] = {"K","KMf","KMfx","k","KxMf","zK","zKMf","xk","Kx","xxk",
+                        "MfK","Mfk","MfxK","Mfxk","xMfK","xMfk","zMfK","zMfk"};
+    const char *ms[] = {"M","MKf","MKfx","KfM","Kfm","KfxM","Kfxm","zKfM","zKfm","xKfM","xKfm","m","xM","xm",
+                        "MxKf","zMKf","xxm","KfMx","Kfmx","zKfxM","zKfxm","xKfxm"};
+    const char *same[][9] = {
+        {"K","Kx","KMf","KxMf","zK","k","kx","xk","zKMf"},
+        {"M","Mx","MKf","MxKf","zM","m","mx","xm","zMKf"},
+    };
+    unsigned mixed = 0, duplicate = 0;
+    transfer_ep0 = true;
+    for (int hubs = 1; hubs <= 2; hubs++) for (int later = 0; later < 3; later++) {
+        for (size_t i = 0; i < sizeof ks / sizeof *ks; i++)
+        for (size_t j = 0; j < sizeof ms / sizeof *ms; j++)
+        for (int first = 0; first < DEVICES; first++) {
+            const char *types[] = {ks[i], ms[j]};
+            begin(hubs);
+            plug(first, types[first]);
+            if (later) step(5000);
+            if (later == 1) send_input(first);
+            pending = 1; step(100);
+            plug(!first, types[!first]);
+            pending = 0; step(5000);
+            send_input(MOUSE);
+            send_input(KEYBOARD);
+            step(3000);
+            send_input(MOUSE);
+            assert(s3_channels() <= 6);
+            finish(hubs);
+            mixed++;
+        }
+        // 兩把鍵盤或兩隻鼠標。雙層 Hub 上讀取額外的廠商描述符，不可關閉另一件的主介面。
+        for (int m = 0; m < 2; m++) for (int i = 0; i < 9; i++) for (int j = 0; j < 9; j++)
+        for (int used = 0; used < 2; used++) {
+            begin(hubs);
+            plug(0, same[m][i]);
+            if (later) step(5000);
+            if (later == 1) send_report(0, m);
+            pending = 1; step(100);
+            plug(1, same[m][j]);
+            pending = 0; step(5000);
+            send_report(used, m);
+            step(3000);
+            send_report(!used, m);
+            send_report(used, m);
+            assert(s3_channels() <= 6);
+            finish(hubs);
+            duplicate++;
+        }
+    }
+    // 六個常駐端點、兩筆臨時控制請求。即使另一口有事件也不能撤掉未送過資料的鼠標。
+    begin(2);
+    plug(KEYBOARD, "KMf");
+    plug(MOUSE, "KfM");
+    step(5000);
+    assert(s3_channels() == 6);
+    uint8_t a[8] = {0}, b[8] = {0};
+    urb_t u = {.transfer = {.data_buffer = a, .data_buffer_size = 8, .num_bytes = 8}};
+    urb_t v = {.transfer = {.data_buffer = b, .data_buffer_size = 8, .num_bytes = 8}};
+    assert(hcd_urb_enqueue(control[0], &u) == ESP_OK && hcd_urb_enqueue(control[1], &v) == ESP_OK);
+    pending = 1;
+    step(500);
+    assert(s3_channels() == 8);
+    send_input(MOUSE);
+    send_input(KEYBOARD);
+    complete_ctrl(control[1], false);
+    assert(hcd_urb_dequeue(control[1]) == &v && s3_channels() == 7);
+    complete_ctrl(control[0], false);
+    assert(hcd_urb_dequeue(control[0]) == &u && s3_channels() == 6);
+    pending = 0;
+    finish(2);
+    transfer_ep0 = false;
+    printf("S3-A 閒置 EP0 回收通過鍵鼠 %u 組、同類裝置 %u 組與滿載時的持續輸入\n", mixed, duplicate);
+}
+
+// 四個裝置佔超過八條邏輯 pipe。冷啟動、逐件後插和反覆換口都要保留其餘三件。
+static void check_connected(unsigned present, unsigned busy)
+{
+    uint32_t used = 0;
+    for (int i = 0; i < PORTS; i++) if (present & (1u << i)) {
+        send_report(i, i & 1);
+        for (size_t j = 0; j < lengths[i]; j++) if (hid[i][j].started) {
+            uint32_t slots = poll_slots(hid[i][j].pipe);
+            assert(slots && !(slots & used));
+            used |= slots;
+        }
+    }
+    s3_channel_load_t load = s3_channel_load();
+    assert(load.busy == busy && !load.waiting && load.used == load.fixed + busy && load.fixed <= 7);
+}
+
+static void test_four_devices(void)
+{
+    static const char *const layouts[][PORTS] = {
+        {"K", "M", "k", "m"}, {"KMf", "MKf", "k", "m"}, {"zK", "xM", "Kx", "Mx"},
+    };
+    unsigned count = 0;
+    transfer_ep0 = true;
+    for (int hubs = 1; hubs <= 2; hubs++) for (int hot = 0; hot < 2; hot++)
+    for (size_t kind = 0; kind < sizeof layouts / sizeof *layouts; kind++)
+    for (int a = 0; a < PORTS; a++) for (int b = 0; b < PORTS; b++) for (int c = 0; c < PORTS; c++) {
+        if (a == b || a == c || b == c) continue;
+        const int order[PORTS] = {a, b, c, 6 - a - b - c};
+        unsigned present = 0;
+        begin(hubs);
+        for (int pos = 0; pos < PORTS; pos++) {
+            const int i = order[pos];
+            plug(i, layouts[kind][i]);
+            present |= 1u << i;
+            if (hot) {
+                step(5000);
+                check_connected(present, 0);
+            }
+        }
+        step(5000);
+        check_connected(present, 0);
+        for (int pos = 0; pos < PORTS; pos++) {
+            const int i = order[pos];
+            unplug(i);
+            pending = 1;
+            step(250);
+            const unsigned others = present & ~(1u << i);
+            check_connected(others, 0);
+            plug(i, layouts[kind][i]);
+            uint8_t setup[8] = {0};
+            urb_t req = {.transfer = {.data_buffer = setup, .data_buffer_size = 8, .num_bytes = 8}};
+            assert(hcd_urb_enqueue(control[i], &req) == ESP_OK);
+            check_connected(others, 1);
+            complete_ctrl(control[i], false);
+            assert(hcd_urb_dequeue(control[i]) == &req);
+            pending = 0;
+            step(5000);
+            check_connected(present, 0);
+        }
+        unplug(2);
+        unplug(3);
+        finish(hubs);
+        count++;
+    }
+    transfer_ep0 = false;
+    printf("S3-A 四件裝置通過 %u 組、輪流拔插 %u 次\n", count, count * PORTS);
+}
+
 int main(void)
 {
     test_alloc();
+    test_ctrl();
+    test_ls();
+    test_phase_edges();
+    test_free_wakes();
+    test_shared();
+    test_four_devices();
     test_receiver();
     test_reserve();
     // K、M 為 Boot，k、m 為非 Boot，f 表示前一個介面不送資料。

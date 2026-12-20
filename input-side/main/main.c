@@ -370,7 +370,9 @@ static void open_waiting(uint32_t now)
     if (usb_host_lib_info(&info) != ESP_OK || usb_host_device_addr_list_fill(sizeof addr, addr, &n) != ESP_OK) return;
     // Hub 可能剛在 Reset，連 EP0 都還沒有。不能只等 HID 報到才讓位。
     bool pending = s3_pending_ports() || info.num_devices > n;
-    unsigned used = s3_channels();
+    // Hub 讀狀態、HID 讀描述符都會短暫借用通道，不能因此關掉尚未移動的真鼠標。
+    const s3_channel_load_t load = s3_channel_load();
+    unsigned used = load.used - load.busy;
     if (used > S3_USB_CHANNELS - S3_RESERVE_PAIR) {
         iface_info_t o[MAX_IFACES];
         list_open(o);
@@ -403,12 +405,17 @@ static void open_waiting(uint32_t now)
         const int v = iface_victim(&w[best], rank, o, MAX_IFACES);
         const bool enumerating = s3_pending_ports() != 0;
         const unsigned reserve = iface_reserve(&w[best], rank, o, MAX_IFACES, pending || enumerating || s3_failed_ports());
-        if (rank >= 2 && (enumerating || !s3_has_room(s3_channels(), reserve))) {
+        const s3_channel_load_t before = s3_channel_load();
+        if (before.busy && !s3_has_room(before.used, reserve)) continue;
+        if (rank >= 2 && (enumerating || !s3_has_room(before.used, reserve))) {
             // 通道不足且另一件同類設備確實送過資料時，才用沒用過的重複介面交換。
             if (v >= 0 && !enumerating && close_iface(&ifaces[v], true)) skip[best] = false;
             continue;
         }
         if (open_one(l, reserve)) { l->handle = NULL; continue; }
+        // 檢查和實際佔用之間可能剛好有 EP0 開始傳輸。短暫滿載不消耗重試次數。
+        const s3_channel_load_t after = s3_channel_load();
+        if (after.busy && !s3_has_room(after.used, reserve)) continue;
         // 補缺時可能剛好有另一口開始枚舉。這次打不開也不犧牲原有的主介面。
         if (reserve != S3_RESERVE_EP0 && v >= 0 && close_iface(&ifaces[v], rank >= 2)) skip[best] = false;
         else if (++l->tries >= OPEN_TRIES) l->stuck = true;
@@ -459,7 +466,7 @@ esp_err_t usbh_dev_get_info(usb_device_handle_t dev, usb_device_info_t *info);
 esp_err_t __real_usbh_dev_set_config_desc(usb_device_handle_t dev, const usb_config_desc_t *cfg);
 esp_err_t __wrap_usbh_dev_set_config_desc(usb_device_handle_t dev, const usb_config_desc_t *cfg)
 {
-    // 擴展塢自帶的讀卡器、網卡等各佔一個 USB 通道（S3 只有 8 個），鍵鼠會因此接不上。
+    // 略過擴展塢自帶的讀卡器、網卡等，避免額外的枚舉、控制請求和裝置資源。
     // 在這裡回錯誤，驅動就照識別失敗處理：關掉那個口、還回通道。官方的過濾回呼不會還，所以不用它。
     // 直接插在 USB 口上的不略過，才說得出「不是鍵盤或鼠標」
     usb_device_info_t info;
@@ -502,7 +509,6 @@ static void look(usb_seen_t *s)
     s->pending = s3_pending_ports();
     s->devices = info.num_devices;
     s->ready = n;
-    s->channels = s3_channels();
     for (int i = 0; i < n; i++) {
         usb_device_handle_t d;
         const usb_device_desc_t *desc;
@@ -555,13 +561,17 @@ static void watch_usb(void)
     usb_host_client_handle_events(client, 0);
     usb_seen_t s;
     look(&s);
+    const s3_channel_load_t load = s3_channel_load();
+    s.channels = load.used;
     uint8_t d;
     hide_doubtful = s.devices > s.ready || s.fails;
     bool again = usb_watch(&w, &s, last, &d);
     if (d != KMLINK_D_OK && last < BROWNOUT_SHOW_MS && esp_reset_reason() == ESP_RST_BROWNOUT) d = KMLINK_D_OVERCURRENT;
-    static uint8_t last_channels, last_fails;
-    if (d != usb_diag || s.channels != last_channels || s.fails != last_fails) {
-        ESP_LOGI(TAG, "USB 狀態：%s（設備 %u、完成 %u、失敗 %u、Hub %u、通道 %u/8）", WHY[d], s.devices, s.ready, s.fails, s.hubs, s.channels);
+    static uint8_t last_channels, last_fails, last_waiting;
+    if (d != usb_diag || s.channels != last_channels || s.fails != last_fails || load.waiting != last_waiting) {
+        ESP_LOGI(TAG, "USB 狀態：%s（設備 %u、完成 %u、失敗 %u、Hub %u、通道 %u/8）常駐 %u、EP0 忙 %u 未綁 %u 等待 %u",
+                 WHY[d], s.devices, s.ready, s.fails, s.hubs, load.used, load.fixed, load.busy, load.parked, load.waiting);
+        last_waiting = load.waiting;
         last_channels = s.channels;
         last_fails = s.fails;
         usb_diag = d;

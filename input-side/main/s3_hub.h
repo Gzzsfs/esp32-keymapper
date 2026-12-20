@@ -7,7 +7,10 @@
 enum { S3_RESERVE_NONE = 0, S3_RESERVE_EP0 = 1, S3_RESERVE_PAIR = 2 };
 static inline bool s3_has_room(unsigned used, unsigned reserve) { return used < S3_USB_CHANNELS && reserve < S3_USB_CHANNELS - used; }
 
-// HCD 內鎖定後讀取已佔用的 pipe，包含正枚舉的 EP0、Hub 狀態端點和多端點介面。
+// 同一次 HCD 鎖內取樣。used 直接讀 HAL，不能用邏輯 pipe 數代替。
+// fixed 是常駐通道，busy 是尚未收完的 EP0，parked 是沒綁通道的 EP0（含正在排隊的 waiting）。
+typedef struct { unsigned used, fixed, busy, parked, waiting; } s3_channel_load_t;
+s3_channel_load_t s3_channel_load(void);
 unsigned s3_channels(void);
 // reserve 是配置後至少須空出的通道數。僅限呼叫任務，不阻擋 USB 主機任務開 EP0。
 void s3_reserve_channels(unsigned reserve);

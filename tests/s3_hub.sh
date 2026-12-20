@@ -26,10 +26,17 @@ cc -std=c11 -Wall -Wextra -g -fsanitize=address,undefined -I"$D" -Iinput-side/ma
 P="$D/pipe"
 mkdir "$P"
 touch "$P/esp_err.h" "$P/esp_assert.h"
+# HCD 控制傳輸、實體通道配置和週期表沿用同版 IDF，僅用暫存器替身模擬硬體。
+sed -n -e '/^bool usb_dwc_hal_chan_alloc(/,/^}/p' \
+    -e '/^void usb_dwc_hal_chan_free(/,/^}/p' \
+    -e '/^void usb_dwc_hal_chan_set_ep_char(/,/^}/p' \
+    "$U/../hal/usb_dwc_hal.c" > "$P/hal-chan.inc"
 sed -n -e '/^#define ALIGN_UP/,/^\/\/ .* Cache sync /p' \
     -e '/^typedef struct pipe_obj pipe_t;/,/^static hcd_obj_t \*s_hcd_obj/p' \
-    -e '/^static dma_buffer_block_t \*buffer_block_alloc(usb_transfer_type_t type)$/,/^\/\/ .* Commands /p' \
-    -e '/^static TaskHandle_t s3_aux_task;/,/^esp_err_t hcd_pipe_update_mps(/{ /^esp_err_t hcd_pipe_update_mps(/!p; }' \
+    -e '/^static inline bool _buffer_can_fill(pipe_t \*pipe)$/,/^static inline hcd_pipe_event_t pipe_decode_error_event.*;$/p' \
+    -e '/^static .* _internal_pipe_event_.*;$/p' \
+    -e '/^static hcd_pipe_event_t _intr_hdlr_chan(.*)$/,/^}/p' \
+    -e '/^static inline hcd_pipe_event_t pipe_decode_error_event(.*)$/,$p' \
     "$D/hcd_dwc.c" > "$P/hcd-alloc.inc"
 sed -n -e '/^#define MAX_IFACES/,/^} iface_t;/p' \
     -e '/^static iface_t ifaces\[/,/^static uint32_t last_input;/p' \
