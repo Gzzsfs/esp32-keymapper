@@ -81,6 +81,7 @@ typedef struct {
     int resets, fail, ready, transient, disables;
     int short_reads, bad_reads, bad_resets, bad_clears, bad_disables;
     unsigned inject_at, inject_status, inject_change;
+    unsigned slow_polls, polls_left, reset_end;
     bool missing_change, skip, enum_error, second_fail, stuck, no_ep0, slow_free;
     bool echo_connection, unplug_on_disable, fail_after_disable, sticky, lost_disable_ack;
 } port_test_t;
@@ -116,6 +117,12 @@ static void event_cb(ext_port_hdl_t h, ext_port_event_data_t *e, void *arg)
         return;
     }
     assert(!event_port);
+    if (port(h)->slow_polls && e->event != EXT_PORT_DISCONNECTED) {
+        // 兩次重置皆須從「已結束」起算。若 100 ms 只是下令前後的等待，就不能通過。
+        assert(!port(h)->polls_left && port(h)->reset_end);
+        assert(elapsed - port(h)->reset_end == CONFIG_USB_HOST_EXT_PORT_RESET_RECOVERY_DELAY_MS);
+        port(h)->reset_end = 0;
+    }
     if (e->event == EXT_PORT_CONNECTED && port(h)->no_ep0) {
         assert(port_disable(h) == ESP_OK);  // 對齊 hub.c 的 new_ds_dev_err，同步 disable 且不會有回收回呼
         return;
@@ -200,6 +207,12 @@ static void reply(void)
     usb_port_status_t *s = &p->status;
     int feature = request.control.feature;
     if (request.control.req == USB_B_REQUEST_HUB_GET_PORT_STATUS) {
+        if (p->polls_left && !--p->polls_left) {
+            p->reset_end = elapsed;
+            s->wPortStatus.PORT_RESET = 0;
+            s->wPortStatus.PORT_ENABLE = 1;
+            s->wPortChange.C_PORT_RESET = !p->missing_change;
+        }
         if (p->inject_at && !--p->inject_at) {
             s->wPortChange.val |= p->inject_change;
             s->wPortStatus.val = (s->wPortStatus.val & ~31u) | p->inject_status;
@@ -233,6 +246,11 @@ static void reply(void)
             s->wPortStatus.PORT_RESET = p->stuck;
             s->wPortStatus.PORT_ENABLE = ok;
             s->wPortChange.C_PORT_RESET = ok && !p->missing_change;
+            if (p->slow_polls) {
+                p->polls_left = p->slow_polls + 1;
+                s->wPortStatus.PORT_RESET = 1;
+                s->wPortStatus.PORT_ENABLE = s->wPortChange.C_PORT_RESET = 0;
+            }
         }
     } else {
         assert(request.control.req == USB_B_REQUEST_HUB_CLEAR_FEATURE);
@@ -373,6 +391,30 @@ static void cold_power_modes(void)
     attached_on_power = power_mode = 0;
     assert(cases == 270);
     printf("S3-A 三種供電與四口冷啟動通過 %u 組\n", cases);
+}
+
+static void slow_reset_recovery(void)
+{
+    const unsigned polls[] = {1, 6, 11, 32, 40, 49};
+    unsigned cases = 0;
+    for (int i = 0; i < 4; i++) for (int ls = 0; ls < 2; ls++) for (int missing = 0; missing < 2; missing++)
+    for (size_t k = 0; k < sizeof polls / sizeof *polls; k++) {
+        create_hub(0);
+        port_test_t *p = &ports[0][i];
+        p->status.wPortStatus.PORT_CONNECTION = 1;
+        p->status.wPortStatus.PORT_LOW_SPEED = ls;
+        p->missing_change = missing;
+        p->slow_polls = polls[k];
+        elapsed = 0;
+        drain();
+        assert(p->ready == 1 && p->resets == 2 && !p->reset_end);
+        assert(elapsed == 400 + 2 * (10 + polls[k] * 10 + CONFIG_USB_HOST_EXT_PORT_RESET_RECOVERY_DELAY_MS));
+        assert(!s3_failed_ports() && !s3_pending_ports());
+        remove_hub(0);
+        cases++;
+    }
+    assert(cases == 96);
+    printf("S3-A 慢重置完成後的恢復時間通過 %u 組\n", cases);
 }
 
 static void detach_while_recycling(void)
@@ -596,7 +638,7 @@ static void control_errors(void)
     // 新讀值已確認第 3 口有供電且沒有裝置，不應再為它重連整座 Hub。
     assert(d->ready == 1 && d->resets == 2 && !s3_failed_ports());
     // 第三口也須等供電穩定。包含 4 次正常 Reset、2 次重送及 11 次退避。
-    assert(elapsed == 4 * 100 + 4 * 110 + 2 * 100 + 11 * 10);
+    assert(elapsed == 4 * 100 + 4 * 110 + 2 * 10 + 11 * 10);
     plug(c, true);
     drain();
     assert(c->ready && !s3_failed_ports());
@@ -1121,6 +1163,7 @@ int main(void)
     assert(ext_port_install(&cfg) == ESP_OK);
     p_ext_hub_driver->constant.port_driver = ext_port_get_driver();
     cold_power_modes();
+    slow_reset_recovery();
     detach_while_recycling();
     detach_with_completions();
     setup_failure();
