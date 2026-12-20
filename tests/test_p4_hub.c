@@ -78,7 +78,7 @@ typedef struct {
     int resets, fail, ready, transient, disables;
     int short_reads, bad_reads, bad_resets, bad_clears, bad_disables;
     unsigned inject_at, inject_status, inject_change;
-    unsigned slow_polls, polls_left, reset_end;
+    unsigned slow_polls, polls_left, reset_end, reset_sent;
     bool missing_change, skip, enum_error, second_fail, stuck, no_ep0, slow_free;
     bool echo_connection, unplug_on_disable, fail_after_disable, sticky, lost_disable_ack;
 } port_test_t;
@@ -134,6 +134,10 @@ static esp_err_t request_cb(ext_port_hdl_t h, ext_port_parent_request_data_t *da
     assert(!request_port);
     request_port = h;
     request = *data;
+    if (data->control.req == USB_B_REQUEST_HUB_SET_PORT_FEATURE &&
+            data->control.feature == USB_FEATURE_PORT_RESET && !port(h)->resets) {
+        port(h)->reset_sent = elapsed;
+    }
     return ESP_OK;
 }
 
@@ -430,6 +434,99 @@ static void pair_ports(void)
     printf("P4 雙裝置四口互換、混合速率與故障口拔插通過 %u 組\n", count);
 }
 
+// 從送出 Reset 算起，不能把發令後才等的 10 ms 算入連接穩定時間。
+enum attach_event { CLEAN, AGAIN, TWICE, SPEED, UNPLUG, OVER, CHATTER, READ_FAIL, SHORT_ONCE };
+static enum attach_event attach_event;
+static port_test_t *moving;
+static unsigned last_edge, waits;
+static void on_attach_delay(void)
+{
+    assert(!request_port && elapsed - last_edge == 101);
+    last_edge = elapsed;
+    waits++;
+    delay_hook = NULL;
+    usb_port_status_t *s = &moving->status;
+    switch (attach_event) {
+    case CLEAN: break;
+    case AGAIN:
+    case TWICE:
+    case CHATTER:
+        s->wPortChange.C_PORT_CONNECTION = 1;  // 拔掉又插上，連接位仍為 1
+        if ((attach_event == TWICE && waits < 2) || (attach_event == CHATTER && waits < 3)) delay_hook = on_attach_delay;
+        break;
+    case SPEED:
+        s->wPortStatus.PORT_LOW_SPEED ^= 1; // 換設備，遺失 C_CONNECTION
+        break;
+    case UNPLUG:
+        s->wPortStatus.PORT_CONNECTION = 0; // 拔掉但沒有變化位
+        break;
+    case OVER:
+        s->wPortStatus.PORT_OVER_CURRENT = 1;
+        s->wPortChange.C_PORT_OVER_CURRENT = 1;
+        break;
+    case READ_FAIL: moving->bad_reads = 3; break;
+    case SHORT_ONCE: moving->short_reads = 1; break;
+    }
+}
+
+static void attach_before_first_reset(void)
+{
+    unsigned cases = 0;
+    for (power_mode = 0; power_mode <= 2; power_mode++)
+    for (int i = 0; i < 4; i++) for (int speed = 0; speed < 2; speed++)
+    for (int change_bit = 0; change_bit < 2; change_bit++)
+    for (attach_event = CLEAN; attach_event <= SHORT_ONCE; attach_event++) {
+        create_hub(0);
+        moving = &ports[0][i];
+        port_test_t *peer = &ports[0][(i + 1) % 4];
+        port_test_t *next = &ports[0][(i + 2) % 4];
+        if (power_mode == 2) for (int n = 0; n < 4; n++) power_up(&ports[0][n], n);
+        peer->status.wPortStatus.PORT_CONNECTION = 1;
+        drain();
+        assert(peer->ready == 1 && peer->resets == 2);
+        moving->status.wPortStatus.PORT_LOW_SPEED = speed;
+        plug(moving, true);
+        moving->status.wPortChange.C_PORT_CONNECTION = change_bit;
+        last_edge = elapsed;
+        unsigned start = elapsed;
+        waits = 0;
+        delay_hook = on_attach_delay;
+        drain();
+        assert(!delay_hook && waits && !p4_pending_ports());
+        const bool fail = attach_event == CHATTER || attach_event == OVER || attach_event == READ_FAIL;
+        const bool ok = !fail && attach_event != UNPLUG;
+        assert(moving->ready == ok && moving->resets == 2 * ok && p4_failed_ports() == (unsigned)fail);
+        assert(p4_hub_overcurrent() == (attach_event == OVER));
+        if (ok) {
+            unsigned pause = attach_event == TWICE ? 303 : attach_event == AGAIN || attach_event == SPEED ? 202 : 101;
+            if (attach_event == SHORT_ONCE) pause += 10;
+            assert(moving->reset_sent - start == pause);
+            assert(elapsed - start == pause + 2 * 110);  // 第二次重置不重複等待
+        } else {
+            assert(!moving->reset_sent && elapsed - start <= 333);
+        }
+        plug(next, true);
+        drain();
+        assert(next->ready == 1 && next->resets == 2);
+        if (!ok) {
+            moving->status.wPortStatus.PORT_OVER_CURRENT = 0;
+            if (attach_event == OVER) moving->status.wPortChange.C_PORT_OVER_CURRENT = 1;
+            plug(moving, false);
+            drain();
+            plug(moving, true);
+            drain();
+            assert(moving->ready == 1 && moving->resets == 2 && !p4_hub_overcurrent() && !p4_failed_ports());
+        }
+        assert(peer->ready == 1 && peer->resets == 2 && !peer->disables && next->resets == 2);
+        remove_hub(0);
+        cases++;
+    }
+    moving = NULL;
+    power_mode = 0;
+    assert(cases == 432);
+    printf("P4 下游插入穩定、換插與異常隔離通過 %u 組\n", cases);
+}
+
 static void slow_reset_recovery(void)
 {
     const unsigned polls[] = {1, 6, 11, 32, 40};
@@ -445,7 +542,8 @@ static void slow_reset_recovery(void)
         elapsed = 0;
         drain();
         assert(p->ready == 1 && p->resets == 2 && !p->reset_end);
-        assert(elapsed == 400 + 2 * (10 + polls[k] * 10 + CONFIG_USB_HOST_EXT_PORT_RESET_RECOVERY_DELAY_MS));
+        // 初讀已連接，與上電等待共用 100 ms，只多一個 tick 補償起始相位。
+        assert(elapsed == 400 + 1 + 2 * (10 + polls[k] * 10 + CONFIG_USB_HOST_EXT_PORT_RESET_RECOVERY_DELAY_MS));
         assert(!p4_failed_ports() && !p4_pending_ports());
         remove_hub(0);
         cases++;
@@ -675,7 +773,7 @@ static void control_errors(void)
     // 新讀值已確認第 3 口有供電且沒有裝置，不應再為它重連整座 Hub。
     assert(d->ready == 1 && d->resets == 2 && !p4_failed_ports());
     // 第三口也須等供電穩定。成功 Reset 等 10+100 ms，兩筆失敗的 Reset 各只等首次輪詢，另有 11 次退避。
-    assert(elapsed == 4 * 100 + 4 * 110 + 2 * 10 + 11 * 10);
+    assert(elapsed == 4 * 100 + 2 + 4 * 110 + 2 * 10 + 11 * 10);
     plug(c, true);
     drain();
     assert(c->ready && !p4_failed_ports());
@@ -714,6 +812,43 @@ static void expect_control(port_test_t *p, usb_hub_class_request_t req, uint8_t 
     process_pending();
     assert(request_port == p->h && request.control.req == req && request.control.feature == feature);
     request_port = NULL;
+}
+
+// 一座在等待或複查時整顆拔出，第二座已排隊的口不可跟著失效。
+static void detach_at_attach_check(void)
+{
+    for (int i = 0; i < 4; i++) for (int before_submit = 0; before_submit < 2; before_submit++) {
+        create_hub(0);
+        create_hub(1);
+        drain();
+        port_test_t *p = &ports[0][i], *other = &ports[1][3 - i];
+        plug(p, true);
+        plug(other, true);
+        report_changes();
+        for (int step = 0; step < 3; step++) {
+            process_pending();
+            assert(request_port == p->h);
+            reply();  // GET_STATUS、清變化位、GET_STATUS
+        }
+        unsigned start = elapsed, old = frees;
+        if (before_submit) {
+            fail_ctrl = true;
+            delay_hook = gone_on_delay;
+            process_pending();
+            fail_ctrl = false;
+            assert(!delay_hook && !request_port);
+            process_hub();
+            parents[0] = NULL;
+        } else {
+            expect_control(p, USB_B_REQUEST_HUB_GET_PORT_STATUS, 0);
+            remove_hub(0);
+        }
+        assert(elapsed - start == 101 && !p->reset_sent && !p->resets && frees == old + 1);
+        assert(scheduled && p4_pending_ports() == 1);
+        drain();
+        assert(other->ready == 1 && other->resets == 2 && !p4_failed_ports());
+        remove_hub(1);
+    }
 }
 
 static void lose_disable(port_test_t *p)
@@ -948,7 +1083,8 @@ static void late_attach_after_recheck(void)
         assert(ports[0][0].ready == 1 && ports[0][0].resets == 2);
         assert(!p->inject_at && p->ready == 1 && p->resets == 2 && p->disables == 1);
         assert(!p4_pending_ports() && !p4_failed_ports() && power_sets == 1);
-        assert(elapsed == 4 * (delay ? 230 : 100) + 4 * 110 + 3 * 10);
+        // 第一口已連接，待查口在上電後才出現，後者要完整等待並複查。
+        assert(elapsed == 4 * (delay ? 230 : 100) + !delay + 101 + 4 * 110 + 3 * 10);
         remove_hub(0);
         cases++;
     }
@@ -1201,9 +1337,11 @@ int main(void)
     p_ext_hub_driver->constant.port_driver = ext_port_get_driver();
     cold_power_modes();
     pair_ports();
+    attach_before_first_reset();
     slow_reset_recovery();
     detach_while_recycling();
     detach_with_completions();
+    detach_at_attach_check();
     setup_failure();
     descriptor_retries();
     control_errors();
@@ -1226,7 +1364,7 @@ int main(void)
         drain();
         assert(power_sets == 1);
         assert(p->ready == 1 && p->resets == 2 && !p4_failed_ports());
-        assert(elapsed == 4 * (i == 3 ? 230 : 100) + 2 * (100 + 10));
+        assert(elapsed == 4 * (i == 3 ? 230 : 100) + (i != 3) + 2 * (100 + 10));
         plug(p, false);
         drain();
         assert(!p->ready);

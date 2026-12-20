@@ -1,6 +1,6 @@
 --- a/ext_port.c
 +++ b/ext_port.c
-@@ -17,14 +17,15 @@
+@@ -17,14 +17,17 @@
  #include "usbh.h"
  #include "ext_port.h"
  #include "usb/usb_helpers.h"
@@ -18,11 +18,13 @@
 +#define EXT_PORT_ENUM_ATTEMPTS      3   // EP0 或枚舉失敗，先單獨重試這一口
 +#define EXT_PORT_CTRL_ATTEMPTS      3   // 同一個 Hub 控制傳輸，含首次
 +#define EXT_PORT_CHANGE_LIMIT       8   // 5 種變化逐一清除，容許插拔時又有新變化
++#define EXT_PORT_ATTACH_MS          100 // USB 2.0 §7.1.7.3，從看到連接到第一次重置
++#define EXT_PORT_ATTACH_LIMIT       3   // 反覆跳動時不可無限阻塞同座其他埠
 +// 從 Hub 確認重置完成起算。板上設定為 100 ms。
  #define EXT_PORT_RESET_RECOVERY_DELAY_MS       CONFIG_USB_HOST_EXT_PORT_RESET_RECOVERY_DELAY_MS
  #define EXT_PORT_POWER_ON_CUSTOM_DELAY         CONFIG_USB_HOST_EXT_PORT_CUSTOM_POWER_ON_DELAY_ENABLE
  #define EXT_PORT_POWER_ON_CUSTOM_DELAY_MS      CONFIG_USB_HOST_EXT_PORT_CUSTOM_POWER_ON_DELAY_MS
-@@ -38,6 +39,8 @@
+@@ -38,6 +41,8 @@
      PORT_ACTION_RECYCLE         = (1 << 2),     /**< Recycle port */
      PORT_ACTION_RESET           = (1 << 3),     /**< Reset port */
      PORT_ACTION_GET_STATUS      = (1 << 4),     /**< Get status request */
@@ -31,7 +33,7 @@
  } port_action_t;
 
  /**
-@@ -63,7 +66,16 @@
+@@ -63,7 +68,17 @@
              uint32_t has_enum_device: 1;    /**< Port has an enumerated device */
              uint32_t waiting_recycle: 1;    /**< Port is waiting to be recycled */
              uint32_t waiting_free: 1;       /**< Port is waiting to be freed */
@@ -45,22 +47,23 @@
 +            uint32_t hub_over_current: 1;
 +            uint32_t recheck: 1;            /**< 初次讀取失敗，等關口後重新查詢 */
 +            uint32_t rechecked: 1;          /**< 同一輪處理只補查一次 */
-+            uint32_t reserved16: 16;
++            uint32_t attach_waited: 1;      /**< 已等待，仍需讀回確認沒有再次插拔 */
++            uint32_t reserved15: 15;
          };
          uint32_t val;                       /**< Ports' flags value */
      } flags;                                /**< Ports' flags */
-@@ -72,6 +84,10 @@
+@@ -72,6 +87,10 @@
      usb_port_status_t status;               /**< Ports' status data */
      port_dev_state_t dev_state;             /**< Ports' device state */
      uint8_t dev_reset_attempts;             /**< Ports' device reset failure */
-+    uint8_t reset_polls;
++    uint8_t reset_polls, attach_checks;
 +    uint8_t enum_attempts;
 +    uint8_t ctrl_errors, retry_request, retry_feature, change_count;
 +    uint8_t verify_feature;                 /**< 待 GET_STATUS 確認的埠操作，0 表示沒有 */
 
      struct {
          // Ports' parent info for optimisation and better debug output
-@@ -111,6 +127,52 @@
+@@ -111,6 +130,60 @@
 
  const char *EXT_PORT_TAG = "EXT_PORT";
 
@@ -110,11 +113,20 @@
 +    return false;
 +}
 +
++static void wait_power_good(ext_port_t *p)
++{
++    // 已看到連接才可共用上電等待。多一個 tick 抵銷 vTaskDelay 的起始相位。
++    const unsigned ms = p->constant.power_on_delay_ms;
++    p->flags.attach_waited = p->status.wPortStatus.PORT_CONNECTION && ms >= EXT_PORT_ATTACH_MS;
++    vTaskDelay(pdMS_TO_TICKS(ms) + (p->flags.attach_waited && ms == EXT_PORT_ATTACH_MS));
++}
++
  // -----------------------------------------------------------------------------
  // --------------------------- Helpers & Macros --------------------------------
  // -----------------------------------------------------------------------------
-@@ -288,8 +350,9 @@
-         vTaskDelay(pdMS_TO_TICKS(ext_port->constant.power_on_delay_ms));
+@@ -288,8 +361,9 @@
+-        vTaskDelay(pdMS_TO_TICKS(ext_port->constant.power_on_delay_ms));
++        wait_power_good(ext_port);
          break;
      case USB_FEATURE_PORT_RESET:
 -        // Port has reset, give the port some time to recover
@@ -125,7 +137,7 @@
          break;
      default:
          break;
-@@ -356,6 +419,7 @@
+@@ -356,6 +430,7 @@
          // Add port to pending list
          ext_port->flags.in_pending_list = 1;
          TAILQ_INSERT_TAIL(&p_ext_port_driver->single_thread.pending_tailq, ext_port, tailq_entry);
@@ -133,7 +145,7 @@
      }
 
      ext_port->action_flags |= action_flags;
-@@ -385,6 +449,7 @@
+@@ -385,6 +460,7 @@
          // Add port to pending list
          ext_port->flags.in_pending_list = 0;
          TAILQ_REMOVE(&p_ext_port_driver->single_thread.pending_tailq, ext_port, tailq_entry);
@@ -141,7 +153,7 @@
      }
      if (ext_port->action_flags) {
          // Port should be freed but has actions
-@@ -487,17 +552,18 @@
+@@ -487,17 +563,18 @@
      ext_port->constant.context = context;
      ext_port->constant.port_num = parent_port_num;
  #if (EXT_PORT_POWER_ON_CUSTOM_DELAY)
@@ -164,15 +176,17 @@
               ext_port->constant.parent_dev_addr,
               ext_port->constant.port_num,
               ext_port->constant.power_on_delay_ms);
-@@ -537,6 +603,7 @@
+@@ -537,6 +614,9 @@
      assert(ext_port->flags.waiting_recycle == 0);   // Port should not await to be recycled
      assert(ext_port->flags.in_pending_list == 1);   // Port should be in pending list
 
 +    ext_port->flags.disabling = ext_port->flags.recheck = ext_port->flags.rechecked = 0;
++    ext_port->flags.attach_waited = 0;
++    ext_port->attach_checks = 0;
      // Remove port from it
      port_stop_handling(ext_port);
 
-@@ -568,9 +635,13 @@
+@@ -568,9 +648,13 @@
              .type = EXT_PORT_PARENT_REQ_PROC_COMPLETED,
          };
 
@@ -189,7 +203,7 @@
      }
 
      if (has_pending_ports) {
-@@ -592,7 +663,9 @@
+@@ -592,7 +676,9 @@
  static bool handle_port_status(ext_port_t *ext_port)
  {
      bool need_processing = false;
@@ -200,7 +214,7 @@
          ESP_LOGD(EXT_PORT_TAG, "[%d:%d] Port still in reset, wait and repeat get status...",
                   ext_port->constant.parent_dev_addr,
                   ext_port->constant.port_num);
-@@ -611,16 +684,27 @@
+@@ -611,16 +697,27 @@
  static void handle_port_connection(ext_port_t *ext_port)
  {
      bool has_device = false;
@@ -232,7 +246,7 @@
          if (port_has_connection(ext_port)) {
              if (ext_port->dev_state == PORT_DEV_PRESENT) {
                  ESP_LOGE(EXT_PORT_TAG, "[%d:%d] Mismatch port state and device status",
-@@ -649,9 +733,10 @@
+@@ -649,9 +746,10 @@
          }
          break;
      case USB_PORT_STATE_ENABLED:
@@ -245,7 +259,7 @@
          }
          break;
 
-@@ -668,6 +753,21 @@
+@@ -668,6 +766,21 @@
      }
  }
 
@@ -267,7 +281,7 @@
  /**
   * @brief Handles port changes
   *
-@@ -679,7 +779,19 @@
+@@ -679,7 +792,19 @@
  static bool handle_port_changes(ext_port_t *ext_port)
  {
      bool need_processing = false;
@@ -288,7 +302,7 @@
          handle_port_connection(ext_port);
          port_clear_feature(ext_port, USB_FEATURE_C_PORT_CONNECTION);
          need_processing = true;
-@@ -693,14 +805,31 @@
+@@ -693,14 +818,32 @@
          port_clear_feature(ext_port, USB_FEATURE_C_PORT_ENABLE);
          need_processing = true;
      } else if (port_has_finished_reset(ext_port)) {
@@ -315,20 +329,21 @@
 +    ESP_LOGW(EXT_PORT_TAG, "[%u:%u] 單口重新枚舉 %u/%u", p->constant.parent_dev_addr,
 +             p->constant.port_num, p->enum_attempts + 1, EXT_PORT_ENUM_ATTEMPTS);
 +    vTaskDelay(pdMS_TO_TICKS(p->enum_attempts == 1 ? 103 : 157));
++    p->flags.attach_waited = 1;  // 已連接且等足 100 ms，接著讀回確認
 +    p->state = USB_PORT_STATE_DISCONNECTED;
 +    port_set_actions(p, PORT_ACTION_GET_STATUS);
 +    return true;
  }
 
  /**
-@@ -723,55 +852,65 @@
+@@ -723,55 +866,79 @@
      case USB_PORT_STATE_POWERED_OFF:
          // Port power state depends on the wHubCharacteristics.power_switching
          new_state = USB_PORT_STATE_DISCONNECTED;
 -        port_set_feature(ext_port, USB_FEATURE_PORT_POWER);
 +        if (port_is_powered(ext_port)) {
 +            // 共用電源或無開關的 Hub，避免對已通電的口重送 SET_FEATURE。
-+            vTaskDelay(pdMS_TO_TICKS(ext_port->constant.power_on_delay_ms));
++            wait_power_good(ext_port);
 +            port_request_status(ext_port);
 +        } else {
 +            port_set_feature(ext_port, USB_FEATURE_PORT_POWER);
@@ -384,6 +399,20 @@
 -            }
 +        if (!port_has_connection(ext_port)) {
 +            new_state = USB_PORT_STATE_DISCONNECTED;
++        } else if (!ext_port->dev_reset_attempts && !ext_port->flags.attach_waited) {
++            // 熱插或上電後才看見連接。先等穩定，再讓正常的 GET_STATUS 處理拔線、過流與變化位。
++            if (ext_port->attach_checks >= EXT_PORT_ATTACH_LIMIT) {
++                ESP_LOGW(EXT_PORT_TAG, "[%u:%u] 連接持續變動，暫停該口",
++                         ext_port->constant.parent_dev_addr, ext_port->constant.port_num);
++                request_isolation(ext_port);
++                return;
++            }
++            ext_port->attach_checks++;
++            new_state = USB_PORT_STATE_RESETTING;
++            vTaskDelay(pdMS_TO_TICKS(EXT_PORT_ATTACH_MS) + 1);
++            ext_port->flags.attach_waited = 1;
++            port_request_status(ext_port);
++            need_handling = true;
 +        } else if (ext_port->dev_reset_attempts && !port_is_in_reset(ext_port) && port_is_enabled(ext_port)) {
 +            // 少數 Hub 沒送 C_RESET。確認發過重置且口已啟用，同樣留足恢復時間。
 +            vTaskDelay(pdMS_TO_TICKS(EXT_PORT_RESET_RECOVERY_DELAY_MS));
@@ -430,7 +459,7 @@
          break;
      case USB_PORT_STATE_ENABLED:
          if (port_is_enabled(ext_port)) {
-@@ -783,13 +922,20 @@
+@@ -783,13 +950,20 @@
                                      ? USB_SPEED_HIGH
                                      : USB_SPEED_FULL;
                      }
@@ -452,7 +481,7 @@
                      ext_port->dev_reset_attempts = 0;
                      port_event(ext_port, EXT_PORT_RESET_COMPLETED);
                  }
-@@ -854,6 +1000,9 @@
+@@ -854,6 +1028,9 @@
 
      if (handle_port_changes(ext_port)) {
          return;
@@ -462,7 +491,7 @@
      } else if (handle_port_status(ext_port)) {
          return;
      }
-@@ -882,7 +1031,7 @@
+@@ -882,7 +1059,7 @@
 
      ext_port->flags.waiting_recycle = 0;
 
@@ -471,7 +500,7 @@
          // Port is awaiting the status
          return;
      }
-@@ -891,10 +1040,8 @@
+@@ -891,10 +1068,8 @@
      assert(ext_port->status.wPortChange.val == 0);
      switch (ext_port->state) {
      case USB_PORT_STATE_DISABLED:
@@ -484,7 +513,7 @@
          break;
      default:
          ext_port->state = USB_PORT_STATE_DISCONNECTED;
-@@ -926,10 +1073,19 @@
+@@ -926,10 +1101,19 @@
 
      if (ext_port->state == USB_PORT_STATE_ENABLED) {
          if (port_has_connection(ext_port)) {
@@ -508,7 +537,7 @@
 
              // Do not try to reset port anymore
              ext_port->dev_reset_attempts = EXT_PORT_RESET_ATTEMPTS;
-@@ -947,8 +1103,97 @@
+@@ -947,8 +1131,97 @@
 
      if (!ext_port->flags.is_gone) {
          // Port not gone, disable port
@@ -606,7 +635,7 @@
  }
 
  // -----------------------------------------------------------------------------
-@@ -1113,6 +1358,9 @@
+@@ -1113,6 +1386,9 @@
               ext_port->constant.port_num);
 
      ext_port->flags.has_enum_device = 1;
@@ -616,7 +645,7 @@
 
      return handle_complete(ext_port);
  }
-@@ -1169,6 +1417,7 @@
+@@ -1169,6 +1445,7 @@
               ext_port->constant.parent_dev_addr,
               ext_port->constant.port_num);
 
@@ -624,7 +653,7 @@
      heap_caps_free(ext_port);
 
      return ESP_OK;
-@@ -1198,9 +1447,14 @@
+@@ -1198,9 +1475,14 @@
               ext_port->state,
               ext_port->dev_state);
 
@@ -641,7 +670,7 @@
      ext_port->flags.waiting_free = 1;
 
      switch (ext_port->state) {
-@@ -1230,7 +1484,12 @@
+@@ -1230,7 +1512,12 @@
 
      // If the port is in handling list, stop it
      if (ext_port->flags.in_pending_list) {
@@ -654,7 +683,7 @@
      }
 
      return (has_device) ? ESP_ERR_NOT_FINISHED : ESP_OK;
-@@ -1275,9 +1534,57 @@
+@@ -1275,9 +1562,62 @@
      EXT_PORT_CHECK(port_hdl != NULL && port_status != NULL, ESP_ERR_INVALID_ARG);
      ext_port_t *ext_port = (ext_port_t *)port_hdl;
 
@@ -700,6 +729,11 @@
      // Update status
 -    ext_port->status.wPortChange.val = port_status->wPortChange.val;
 +    ext_port->ctrl_errors = 0;
++    // 拔插後即使仍讀到連接，原來的等待也不能用在新設備上。
++    if (!port_status->wPortStatus.PORT_CONNECTION || port_status->wPortChange.C_PORT_CONNECTION || over ||
++            port_status->wPortStatus.PORT_LOW_SPEED != ext_port->status.wPortStatus.PORT_LOW_SPEED) {
++        ext_port->flags.attach_waited = 0;
++    }
 +    // USB 2.0 表 11-20 僅低 5 位有定義。保留位沒有對應的 CLEAR_FEATURE。
 +    ext_port->status.wPortChange.val = port_status->wPortChange.val & 0x1f;
 +    ext_port->change_count = ext_port->status.wPortChange.val ? ext_port->change_count + 1 : 0;
@@ -713,7 +747,7 @@
      // Status valid
      ext_port->flags.status_outdated = 0;
      // Remove status lock
-@@ -1304,7 +1611,15 @@
+@@ -1304,7 +1644,15 @@
      EXT_PORT_CHECK(port_hdl != NULL, ESP_ERR_INVALID_ARG);
      ext_port_t *ext_port = (ext_port_t *)port_hdl;
 
@@ -730,7 +764,7 @@
          port_set_actions(ext_port, PORT_ACTION_GET_STATUS);
      } else {
          port_set_actions(ext_port, PORT_ACTION_HANDLE);
-@@ -1412,7 +1727,18 @@
+@@ -1412,7 +1760,18 @@
          * - transfer completion callback
          * - further request of new port status via get_status(), except PORT_ACTION_GET_STATUS itself
          */
@@ -750,7 +784,7 @@
              port_request_status(ext_port);
          } else if (action_flags & PORT_ACTION_RESET) {
              if (ext_port->state != USB_PORT_STATE_RESETTING) {
-@@ -1427,6 +1753,7 @@
+@@ -1427,6 +1786,7 @@
                         ext_port->state == USB_PORT_STATE_ENABLED);
                  ext_port->state = USB_PORT_STATE_RESETTING;
              }
