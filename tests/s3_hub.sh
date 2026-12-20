@@ -52,8 +52,10 @@ sed -n -e '/^#define MAX_IFACES/,/^} iface_t;/p' \
     -e '/^static iface_t ifaces\[/,/^static uint32_t last_input;/p' \
     -e '/^static uint8_t transfer_errors;/,/^static TickType_t recover_inputs(/{ /^static TickType_t recover_inputs(/!p; }' \
     -e '/^static void set_protocol(/,/^static void device_cb(/{ /^static void device_cb(/!p; }' \
+    -e '/^static volatile uint8_t usb_diag/p' -e '/^static volatile bool hide_doubtful/p' \
+    -e '/^static void snapshot(/,/^}/p' \
     input-side/main/main.c > "$P/open-ifaces.inc"
 cc -std=gnu11 -Wall -Wextra -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -I"$P" -I"$U/private_include" -I"$U/include" -Iinput-side/main tests/test_s3_channels.c \
+    -I"$P" -I"$U/private_include" -I"$U/include" -Iinput-side/main -Icommon/kmlink tests/test_s3_channels.c \
     input-side/main/iface_order.c input-side/main/hid_iface.c input-side/main/kbd_parser.c input-side/main/mouse_parser.c -o "$P/test"
 "$P/test"

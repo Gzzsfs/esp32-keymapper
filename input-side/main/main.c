@@ -103,11 +103,24 @@ static void on_input(iface_t *f, const uint8_t *d, size_t len)
         mouse_reports++;
         if (s.dx || s.dy || s.wheel || s.buttons) f->seen_mouse = true;
     }
+    const bool had_keys = f->seen_kbd;
     if (s.mods) f->seen_kbd = true;
     for (int k = 0; k < 6; k++) if (s.keys[k]) f->seen_kbd = true;
     if (s.dx || s.dy || s.wheel || s.buttons || s.mods || f->buttons || f->mods || memcmp(f->keys, s.keys, 6)) last_input = now_ms();
     f->mods = s.mods;
     memcpy(f->keys, s.keys, 6);
+    // 同址獨立鍵盤確實送過按鍵後，停用鼠標附帶的鍵盤狀態。避免同一按鍵
+    // 佔兩格，或只有獨立鍵盤送鬆開時卡鍵。不同 USB 地址互不影響。
+    if (f->hub && !had_keys && f->seen_kbd) {
+        for (int i = 0; i < MAX_IFACES; i++) {
+            iface_t *o = &ifaces[i];
+            if (!o->handle || o->addr != f->addr || !o->seen_kbd || o->kbd == f->kbd) continue;
+            iface_t *aux = f->kbd ? o : f;
+            aux->seen_kbd = false;
+            aux->mods = 0;
+            memset(aux->keys, 0, sizeof aux->keys);
+        }
+    }
     portEXIT_CRITICAL(&lock);
 }
 
@@ -268,6 +281,7 @@ static void setup_mouse(hid_host_device_handle_t h, iface_t *f)
     if (f->handle != h) return;
     hid_iface_t io;
     const bool boot = hid_iface_boot_mouse(&io, desc, len);
+    if (f->hub && !boot) hid_iface_hub_mouse_keys(&io, desc, len);
     f->fallback_mouse = boot && desc && len;
     f->io = io;
     set_protocol(h, boot);
@@ -592,7 +606,7 @@ static void look(usb_seen_t *s)
     for (int i = 0; i < MAX_IFACES; i++) {
         const iface_t *f = &ifaces[i];
         if (!f->handle) continue;
-        s->kbd |= f->kbd && (f->sure || f->seen_kbd);
+        s->kbd |= f->seen_kbd || (f->kbd && f->sure);
         s->mouse |= f->mouse && (f->sure || f->seen_mouse);
         busy |= f->mods || f->buttons;
         for (int k = 0; k < 6; k++) busy |= f->keys[k];
@@ -693,7 +707,7 @@ static void snapshot(kmlink_state_t *s)
     for (int i = 0; i < MAX_IFACES; i++) {
         const iface_t *f = &ifaces[i];
         if (!f->handle) continue;
-        if (f->kbd && (f->sure || f->seen_kbd || !hide_doubtful)) s->flags |= KMLINK_F_KEYBOARD;
+        if (f->seen_kbd || (f->kbd && (f->sure || !hide_doubtful))) s->flags |= KMLINK_F_KEYBOARD;
         if (f->mouse && (f->sure || f->seen_mouse || !hide_doubtful)) s->flags |= KMLINK_F_MOUSE;
         s->mods |= f->mods;
         s->buttons |= f->buttons;

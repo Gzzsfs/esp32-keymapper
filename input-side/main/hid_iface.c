@@ -56,6 +56,33 @@ bool hid_iface_boot_mouse(hid_iface_t *f, const uint8_t *desc, size_t len)
     return true;
 }
 
+void hid_iface_hub_mouse_keys(hid_iface_t *f, const uint8_t *desc, size_t len)
+{
+    if (!f->mouse || f->kbd || !f->layout.report_id || !desc) return;
+    f->parsed = false;
+    if (!kbd_parse_descriptor(desc, len, &f->keymap) || !f->keymap.has_id) return;
+    for (unsigned i = 0; i < f->keymap.n; i++) {
+        const uint8_t id = f->keymap.f[i].id;
+        if (!id || id == f->layout.report_id) return;
+    }
+    f->parsed = true;  // kbd 仍為 false，不能擋住同一接收器的獨立鍵盤
+}
+
+// 鍵盤報告可能分成修飾鍵、按鍵兩個 ID。一次只檢查本 ID，短包不能鬆開原先按住的鍵。
+static bool complete_keys(const kbd_layout_t *m, const uint8_t *d, size_t len)
+{
+    if (len < 2) return false;
+    bool found = false;
+    for (unsigned i = 0; i < m->n; i++) {
+        const kbd_field_t *p = &m->f[i];
+        if (p->id != d[0]) continue;
+        const unsigned bits = p->bit + p->count * (p->array ? 8u * p->array : 1u);
+        if ((bits + 7) / 8 > len - 1) return false;
+        found = true;
+    }
+    return found;
+}
+
 bool hid_iface_other(hid_iface_t *f, const uint8_t *desc, size_t len, bool have_kbd, bool have_mouse)
 {
     *f = (hid_iface_t){0};
@@ -77,6 +104,10 @@ bool hid_iface_input(const hid_iface_t *f, const uint8_t *d, size_t len, hid_sta
         } else if (f->parsed) {
             kbd_decode(&f->keymap, d, len, &s->mods, s->keys);
         }
+    }
+    if (!f->kbd && f->parsed && len && d[0] != f->layout.report_id) {
+        if (complete_keys(&f->keymap, d, len)) kbd_decode(&f->keymap, d, len, &s->mods, s->keys);
+        return false;
     }
     mouse_report_t r;
     if (!f->mouse || !mouse_decode(&f->layout, d, len, &r)) return false;

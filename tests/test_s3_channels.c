@@ -3,6 +3,7 @@
 #include "s3_hcd_mocks.h"
 #include "hid_iface.h"
 #include "iface_order.h"
+#include "kmlink.h"
 
 // 原有壓力測試刻意讓 EP0 佔住通道。另跑正常的控制傳輸，驗證閒置後的回收。
 static bool transfer_ep0;
@@ -90,9 +91,17 @@ static const uint8_t *hid_host_get_report_descriptor(struct device *d, size_t *l
         0x29,5,0x91,2,0x95,1,0x75,3,0x91,3,0xc0,
     };
     static const uint8_t vendor[] = {6,0,0xff,9,1,0xa1,1,0xc0};
+    // Boot 鼠標。同一介面用 ID 1 傳修飾鍵與六鍵陣列、ID 6 傳鼠標。
+    static const uint8_t combo[] = {
+        5,1,9,6,0xa1,1,0x85,1,5,7,0x19,0xe0,0x29,0xe7,0x15,0,0x25,1,0x95,8,0x75,1,0x81,2,
+        0x95,1,0x75,8,0x81,3,0x95,6,0x75,8,0x15,0,0x26,0xff,0,0x19,0,0x2a,0xff,0,0x81,0,0xc0,
+        5,1,9,2,0xa1,1,0x85,6,9,1,0xa1,0,5,9,0x19,1,0x29,3,0x15,0,0x25,1,0x95,3,0x75,1,0x81,2,
+        0x95,1,0x75,5,0x81,1,5,1,9,0x30,9,0x31,0x15,0x81,0x25,0x7f,0x75,8,0x95,2,0x81,6,0xc0,0xc0,
+    };
     assert(!d->closed && d->pipe);
     if (++d->reads <= d->bad_reads) { clock_ms += d->delay_ms; *len = 0; return NULL; }
     if (transfer_ep0) ctrl_transfer(d->ctrl, true);
+    if (d->type == 'C') { *len = sizeof combo; return combo; }
     if (d->type == 'M' || d->type == 'm') { *len = sizeof mouse; return mouse; }
     if (d->type == 'K' || d->type == 'k') { *len = sizeof keyboard; return keyboard; }
     *len = sizeof vendor;
@@ -203,7 +212,7 @@ static void plug(int dev, const char *ids)
         assert(n < sizeof hid[dev] / sizeof *hid[dev]);
         struct device *d = &hid[dev][n];
         bool kbd = *id == 'K' || *id == 'z';
-        bool mouse = *id == 'M' || *id == 'u';  // u 標稱 Boot 鼠標，描述符只有廠商欄位
+        bool mouse = *id == 'M' || *id == 'C' || *id == 'u';  // C 鍵鼠共用，u 只有廠商欄位
         *d = (struct device){.ctrl = control[dev], .type = *id, .params = {addr, n, kbd || mouse, kbd ? 1 : mouse ? 2 : 0}, .dummy = id[1] == 'f'};
         if (d->dummy) id++;
         on_connected(d);
@@ -702,8 +711,64 @@ static void test_first_input(void)
     printf("S3-A HID 首次開啟、讀描述符及啟動通過 %u 組，另測重試中拔出與重插\n", count);
 }
 
+static void test_mouse_keyboard(void)
+{
+    const uint8_t down[9] = {1,2,0,26}, up[9] = {1}, move[] = {6,1,5,2};
+    kmlink_state_t s = {0};
+    for (int hubs = 0; hubs <= 2; hubs++) for (unsigned miss = 0; miss <= (hubs ? 2 : 0); miss++) {
+        begin(hubs);
+        plug(MOUSE, "C");
+        hid[MOUSE][0].bad_reads = miss;
+        step(5000);
+        iface_t *f = hid[MOUSE][0].cfg.callback_arg;
+        assert(f && f->started && f->mouse && !f->kbd);
+        const uint16_t x = acc_x;
+        on_input(f, move, sizeof move);
+        snapshot(&s);
+        assert((s.flags & 3) == KMLINK_F_MOUSE && s.x == (uint16_t)(x+5) && s.buttons == 1);
+        on_input(f, down, sizeof down);
+        for (unsigned n = 0; n < sizeof up; n++) on_input(f, up, n);
+        on_input(f, move, sizeof move);
+        hide_doubtful = true;
+        snapshot(&s);
+        hide_doubtful = false;
+        assert(s.mods == (hubs ? 2 : 0) && s.keys[0] == (hubs ? 26 : 0));
+        assert((s.flags & 3) == (hubs ? 3 : 2) && s.x == (uint16_t)(x+10));
+        on_input(f, up, sizeof up);
+        snapshot(&s);
+        assert(!s.mods && !s.keys[0]);
+        on_input(f, down, sizeof down);
+        unplug(MOUSE);
+        snapshot(&s);
+        assert(!(s.flags & 3) && !s.mods && !s.keys[0] && !s.buttons);
+        free_host();
+    }
+    // 同址獨立鍵盤不能被附帶欄位擋掉，重複按鍵不能佔兩格。放開只由獨立介面送。
+    for (int first = 0; first <= 1; first++) for (int k = 0; k <= 1; k++) {
+        begin(1);
+        plug(MOUSE, k ? "CK" : "KC");
+        step(5000);
+        iface_t *key = hid[MOUSE][k].cfg.callback_arg, *m = hid[MOUSE][!k].cfg.callback_arg;
+        assert(key && key->started && m && m->started);
+        if (first) on_input(m, down, sizeof down);
+        // 有的鍵盤在第一個按鍵放開後，W 還留在第六格。
+        const uint8_t sparse[8] = {0,0,0,0,0,0,0,26};
+        on_input(key, sparse, sizeof sparse);
+        on_input(m, down, sizeof down);
+        snapshot(&s);
+        assert(s.keys[0] == 26 && !s.keys[1] && !s.mods);
+        on_input(key, up + 1, 8);
+        snapshot(&s);
+        assert(!s.keys[0] && !s.mods);
+        unplug(MOUSE);
+        free_host();
+    }
+    puts("S3-A Hub 鼠標介面附帶六鍵、修飾鍵、短包、直連、重報及拔出通過");
+}
+
 int main(void)
 {
+    test_mouse_keyboard();
     test_first_input();
     test_second_mouse();
     test_alloc();

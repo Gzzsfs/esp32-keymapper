@@ -14,7 +14,7 @@
 typedef struct {
     bool kbd, mouse;          // 這個介面提供的
     bool fixed;               // 鍵盤照 Boot 的 8 byte 格式讀
-    bool parsed;              // keymap 可用（fixed 時當備用：收到的不是 8 byte 就改照描述符讀）
+    bool parsed;              // keymap 可用。fixed 時是非 8 byte 的備用格式，未標 kbd 時只接收鼠標附帶的獨立 ID
     kbd_layout_t keymap;
     mouse_layout_t layout;
 } hid_iface_t;
@@ -28,6 +28,8 @@ typedef struct {
 bool hid_iface_boot_keyboard(hid_iface_t *f, const uint8_t *desc, size_t len);
 // Boot 鼠標介面。回傳 true = 要切成 Boot 協議（看不懂描述符時）
 bool hid_iface_boot_mouse(hid_iface_t *f, const uint8_t *desc, size_t len);
+// Hub 下游的 Boot 鼠標也可能夾帶獨立的鍵盤報告。先備好解碼，不宣告佔用鍵盤介面。
+void hid_iface_hub_mouse_keys(hid_iface_t *f, const uint8_t *desc, size_t len);
 // 非 Boot 介面：have_kbd / have_mouse = 目前已經能用的（所有設備合計），已經有的那一種不再佔用 USB 通道。
 // 回傳這個介面要不要開著
 bool hid_iface_other(hid_iface_t *f, const uint8_t *desc, size_t len, bool have_kbd, bool have_mouse);
