@@ -42,6 +42,9 @@ typedef struct {
 joy_tune_t joy_preset_tune(uint8_t style);
 void joy_tune_sanitize(joy_tune_t *t);
 
+// 輪盤的互斥階段，按新方向時從目前位置回到 JOY_TRACK。
+typedef enum { JOY_TRACK, JOY_TAIL, JOY_HOLD, JOY_RETURN, JOY_CENTER } joy_phase_t;
+
 typedef struct { bool down; float x, y; } touch_t;      // 遊戲方向比例 0..1
 
 typedef struct {
@@ -102,13 +105,16 @@ typedef struct {
     uint8_t joy_style;                     // JOY_* 輪盤移動風格（mapper_release 保留）
     bool joy_tune_custom;                  // true = 使用 joy_tune 自訂滑桿值；false = 自動跟隨 joy_style 預設值
     joy_tune_t joy_tune;                   // 使用者自訂擬真參數（mapper_release 保留）
-    bool joy_launching, joy_releasing;     // 起步推出弧線中、鬆手往內收指拖尾中
-    bool joy_holding, joy_hold_sprint;     // 延遲抬手等待中（已滑回輪盤中心死區不抬指）、進入等待前是否為奔跑態
+    bool android_touch;                   // Android 觸控螢幕輸出限速、邊距和穩態節流
+    bool joy_wait;                        // 首次按下尚未送出或 USB 持續忙，暫停累積輸出位移
+    bool joy_quiet, joy_launching;
+    uint8_t joy_cmd;                      // 方向和奔跑狀態，變動時結束穩態
+    joy_phase_t joy_phase;
     bool joy_sp_active;                    // 目前正處於奔跑斜向角度連續游走期
     bool joy_has_raw;                      // 已記錄上一次按鍵原始角度
     int8_t joy_turn_dir;                   // 連續轉向方向（+1 順時針、-1 逆時針、0 無）
     uint16_t joy_turn_gap;                 // 最近兩次同向 45° 換鍵間隔（ms）
-    uint32_t joy_last_ms, joy_rel_ms, joy_turn_ms, joy_idle_ms, joy_dir_ms;
+    uint32_t joy_last_ms, joy_turn_ms, joy_idle_ms, joy_dir_ms;
     float joy_vx, joy_vy;                  // 擬真輪盤連續速度（半徑／ms）
     float joy_ahx, joy_ahy;                // 四階筆鋒前級平滑錨點（確保加速度連續無尖角）
     float joy_bias_a, joy_arch_k;          // 自然基準角偏置（rad）、本段內外弧曲率
@@ -145,6 +151,8 @@ typedef struct {
 } mapper_t;
 
 void mapper_init(mapper_t *m);
+// 套用已驗證的輪盤設定，保留當前觸點和收指計時。
+void mapper_set_joy(mapper_t *m, uint8_t style, joy_tune_t tune);
 // 鬆開全部手指（斷線、換設定、進入編輯時呼叫）。不改變遊戲/鼠標模式。
 void mapper_release(mapper_t *m);
 // 約每 1ms 呼叫一次

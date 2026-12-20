@@ -7,7 +7,10 @@ const [p1, p2, p3, p4, p5] = process.argv.slice(2).map(f => new Uint8Array(fs.re
 
 // 和 Dump.java 的 p 相同的內容
 const p = P.defaults();
-assert.strictEqual(p.lookMode, 1);
+assert.strictEqual(p.lookMode, 0);
+assert.strictEqual(P.defaultLook(false), 0);
+assert.strictEqual(P.defaultLook(true), 1);
+assert.strictEqual(P.fromBytes(P.toBytes(p)).lookMode, 0);
 p.rotation = 3; p.screenW = 2712; p.screenH = 1220; p.sensX = 1.5; p.sensY = .05; p.lookMode = 1; p.sprintOn = true; p.sprintReach = 3.45;
 const n = P.node(P.SWIPE, 0xE1, 1, 0); n.x2 = .25; n.y2 = 1; p.nodes.push(n);
 p.cursorX = .25; p.cursorY = .75; p.sprintAngle = 30; p.touchMs = 4;
@@ -86,3 +89,29 @@ assert(r3.joyRangeOn && r3.nodes[0].mode === P.MODE_REPEAT && r3.nodes[0].repeat
   q.sprintSize = .05; const got = P.adopt(q, P.toBytes(q)); assert(got.sprintSize === .05, 'adopt 保留奔跑鈕大小');
 }
 console.log('網頁鍵位格式與 APP 一致');
+
+// 直接試首次讀板子的流程，空板依系統決定，已存的 0/1/2 不受預設值影響。
+async function checkInitialLook() {
+  const html = fs.readFileSync('touch-side/web/CHY.html', 'utf8');
+  const body = html.slice(html.indexOf('async function load(quiet'), html.indexOf('async function save()'));
+  assert(html.includes('load(true, true);'));
+  const read = new Function('P', 'fetch', 'initial', `
+    "use strict";
+    let p = P.defaults(), rev, board, appChanged, sel;
+    const hist = [], hex = String, commit = () => {}, panel = commit, rotation = commit, layout = commit;
+    function toast(message) { throw new Error(message); }
+    ${body}
+    return load(true, initial).then(() => p.lookMode);
+  `);
+  for (const mode of [0, 1]) {
+    const headers = new Map([['X-Look-Mode', String(mode)]]);
+    const get = b => async () => ({ headers, arrayBuffer: async () => b });
+    assert.strictEqual(await read(P, get([]), true), mode);
+    assert.strictEqual(await read(P, get([]), false), 0);
+    for (const lookMode of [0, 1, 2]) {
+      const b = P.toBytes({ ...P.defaults(), lookMode });
+      assert.strictEqual(await read(P, get(b), true), lookMode);
+    }
+  }
+}
+checkInitialLook().catch(err => { console.error(err); process.exitCode = 1; });

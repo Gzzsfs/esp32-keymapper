@@ -53,7 +53,7 @@ static volatile int8_t active_src = -1;     // 目前用哪個來源，-1 = 都�
 static portMUX_TYPE src_lock = portMUX_INITIALIZER_UNLOCKED;
 
 static SemaphoreHandle_t lock;              // 保護以下設定和映射狀態
-static profile_t profile = {.look_mode = LOOK_RELAY};
+static profile_t profile;
 static uint8_t raw[PROFILE_MAX_LEN];        // 原始 profile，供 APP 讀回
 static uint16_t raw_len;
 static volatile uint8_t revision;           // 每寫入一次加一；開機時隨機，APP 和網頁看到變了就重新讀取
@@ -162,9 +162,7 @@ static void load_hand(void)
 {
     joy_rev = (uint8_t)esp_random();
     joy_tune = joy_preset_tune(joy_style);
-    mapper.joy_style = joy_style;
-    mapper.joy_tune = joy_tune;
-    mapper.joy_tune_custom = true;
+    mapper_set_joy(&mapper, joy_style, joy_tune);
     static uint8_t buf[HAND_MAX_LEN];
     size_t len = sizeof buf;
     nvs_handle_t h;
@@ -183,11 +181,11 @@ static void load_hand(void)
             .speed_var = jlen == 10 ? jblob[9] : def.speed_var,
         };
         joy_tune_sanitize(&joy_tune);
-        mapper.joy_style = joy_style;
-        mapper.joy_tune = joy_tune;
+        mapper_set_joy(&mapper, joy_style, joy_tune);
     } else if (nvs_get_u8(h, "joy", &js) == ESP_OK && joy_style_valid(js)) {
-        joy_style = mapper.joy_style = js;
-        joy_tune = mapper.joy_tune = joy_preset_tune(js);
+        joy_style = js;
+        joy_tune = joy_preset_tune(js);
+        mapper_set_joy(&mapper, joy_style, joy_tune);
     }
     bool ok = nvs_get_blob(h, "hand", buf, &len) == ESP_OK && apply_hand(buf, len);
     nvs_close(h);
@@ -233,19 +231,9 @@ uint8_t app_set_joy_cfg(uint8_t source, uint8_t style, const uint16_t cfg[8])
         if (style == JOY_CLASSIC) tn.sprint_jitter = joy_tune.sprint_jitter;
     }
     joy_tune_sanitize(&tn);
-    if (mapper.joy_style != style) {
-        mapper.joy_style = style;
-        mapper.joy_launching = mapper.joy_releasing = false;
-    }
-    if (!tn.hold_ms && mapper.joy_holding) {
-        mapper.joy_holding = mapper.joy_hold_sprint = false;
-        mapper.touch[0].down = false;
-        mapper.joy_px = mapper.joy_py = mapper.joy_vx = mapper.joy_vy = mapper.joy_hx = mapper.joy_hy = mapper.joy_ahx = mapper.joy_ahy = 0;
-    }
     joy_style = style;
     joy_tune = tn;
-    mapper.joy_tune = tn;
-    mapper.joy_tune_custom = true;
+    mapper_set_joy(&mapper, style, tn);
     joy_writer = source;
     joy_rev++;
     xSemaphoreGive(lock);
@@ -267,7 +255,7 @@ uint8_t app_set_joy_cfg(uint8_t source, uint8_t style, const uint16_t cfg[8])
     return err == ESP_OK ? 1 : 2;
 }
 
-static void load_profile(void)
+static void load_profile(bool ios)
 {
     static uint8_t buf[PROFILE_MAX_LEN];
     size_t len = sizeof buf;
@@ -281,7 +269,7 @@ static void load_profile(void)
     }
     revision = (uint8_t)esp_random();
     if (!ok) {
-        profile.look_mode = LOOK_RELAY;
+        profile.look_mode = ios ? LOOK_RELAY : LOOK_SINGLE;
         mapper.game_mode = false;      // 還沒設定鍵位時不輸出觸控
     }
     ESP_LOGI(TAG, "%s", ok ? "已載入鍵位" : "沒有鍵位，等待 APP 寫入");
@@ -795,6 +783,7 @@ static void map_task(void *arg)
                           usb_ios_look_reported(relay),
                           usb_ios_pad_seq());
         } else {
+            mapper.joy_wait = usb_android_joy_wait();
             mapper_step(&mapper, &profile, &in, now);
         }
         if (usb_ios()) {                         // 墊底手指（網頁設定的位置，換算成手機直放座標；副墊底並列在旁）
@@ -849,9 +838,10 @@ void app_main(void)
     mapper_init(&mapper);
     mapper.offset_seed = (uint32_t)esp_timer_get_time();
     mapper.hand = &hand;
-    load_profile();
-    load_hand();
     const bool ios = load_ios();
+    mapper.android_touch = !ios;
+    load_profile(ios);
+    load_hand();
     load_dummy();                           // 只有 iOS 用；P4 的網頁可以先改成 iPhone 再拖墊底位置，所以都要讀
     if (ios) {
         mapper.slot_limit = 6;              // iOS 觸控板 7 指，最後一格留給墊底手指（usb.c）
@@ -906,6 +896,8 @@ void app_main(void)
     xTaskCreatePinnedToCore(map_task, "map", 4096, NULL, 11, NULL, 1);
     web_start();                            // 映射先跑起來，Wi-Fi 開機要一點時間
 
+    uint16_t last_cuts = 0;
+    uint32_t last_drops = 0, last_errors = 0;
     uint32_t last = 0;
     for (int tick = 0;; tick++) {
         vTaskDelay(pdMS_TO_TICKS(500));
@@ -913,6 +905,7 @@ void app_main(void)
         // 給 Windows 程式讀的狀態行（每 0.5 秒）：手機有沒有接上、APP 懸浮窗在不在、用哪個輸入來源、app_on_flags
         xSemaphoreTake(lock, portMAX_DELAY);
         bool app = cursor_requested && now_ms() - cursor_request_ms < 3000;
+        uint8_t style = mapper.joy_style, look = profile.look_mode;
         xSemaphoreGive(lock);
         // ios=（2026-12 起）：輸出模式 0 Android、1 iOS，Windows 程式的「手機系統」按鈕用；舊版 Windows 程式只讀前四個欄位
         // fw=（2026-12-14 第 2 版起）：固件版本，見 version.h
@@ -931,6 +924,18 @@ void app_main(void)
         if (n != last) ESP_LOGI(TAG, "觸控 %lu 次/秒（限 %u ms），最長間隔 %lu ms，USB 忙 %lu，新按下 %lu｜鍵鼠幀最長間隔 %lu ms，CRC 錯 %lu｜映射迴圈最長 %lu ms",
                                 (unsigned long)(n - last), usb_ios() ? IOS_TOUCH_MS : profile.touch_ms ? profile.touch_ms : TOUCH_MS_DEFAULT, (unsigned long)gap, (unsigned long)busy, (unsigned long)downs,
                                 (unsigned long)in_gap, (unsigned long)sources[0].rx.crc_errors, (unsigned long)lg);
+        uint16_t cuts = usb_phone_cuts();
+        if (!usb_ios() && (n != last || busy || cuts != last_cuts || diag_drops != last_drops || diag_a_errors != last_errors)) {
+            usb_android_diag_t d = usb_android_diag();
+            // 只記成功交給 TinyUSB 的按放和累計數，方便與 A 板事件對時。沒有記錄按鍵內容或座標。
+            printf("#TOUCH ms=%lu style=%u look=%u mask=%02x joy_up=%lu all_up=%lu multi=%lu cuts=%u drops=%lu boots=%lu errors=%lu busy=%lu\n",
+                   (unsigned long)now_ms(), style, look, d.mask, (unsigned long)d.joy_up, (unsigned long)d.all_up,
+                   (unsigned long)d.multi, cuts, (unsigned long)diag_drops, (unsigned long)diag_a_boots,
+                   (unsigned long)diag_a_errors, (unsigned long)busy);
+            last_cuts = cuts;
+            last_drops = diag_drops;
+            last_errors = diag_a_errors;
+        }
         last = n;
     }
 }

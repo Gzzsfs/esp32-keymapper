@@ -6,6 +6,9 @@ K=input-side/components/kminput
 cc $F tests/test_host.c common/kmlink/kmlink.c $K/mouse_parser.c $K/kbd_parser.c $K/hid_iface.c $K/iface_order.c $K/usb_watch.c -o "$O/a" && "$O/a"
 cc $F -DCONFIG_IDF_TARGET_ESP32P4=1 -fsyntax-only $K/usb_watch.c
 cc $F tests/test_mapper.c common/mapper/mapper.c common/mapper/profile.c common/mapper/hand.c -lm -o "$O/b" && "$O/b"
+python3 tests/android_touch_extract.py touch-side/main/usb.c > "$O/android.inc"
+cc $F -I"$O" -Itouch-side/main tests/test_android_touch.c common/mapper/mapper.c common/mapper/profile.c common/mapper/hand.c -lm -o "$O/android"
+"$O/android"
 python3 tests/ios_pad_extract.py touch-side/main/usb.c > "$O/pad.inc"
 cc $F -I"$O" tests/test_ios_pad.c common/mapper/mapper.c common/mapper/profile.c common/mapper/hand.c -lm -o "$O/i" && "$O/i"
 cc $F -Itouch-side/main tests/test_phone_link.c -o "$O/l" && "$O/l"
