@@ -37,7 +37,7 @@
  } port_action_t;
 
  /**
-@@ -63,7 +72,20 @@
+@@ -63,7 +72,22 @@
              uint32_t has_enum_device: 1;    /**< Port has an enumerated device */
              uint32_t waiting_recycle: 1;    /**< Port is waiting to be recycled */
              uint32_t waiting_free: 1;       /**< Port is waiting to be freed */
@@ -55,11 +55,13 @@
 +            uint32_t reset_unconfirmed: 1;  /**< 重置指令無成功回覆，不能只看舊的啟用位 */
 +            uint32_t disable_echo: 1;     /**< 停用時曾收到仍連接的 C_CONNECTION */
 +            uint32_t replace_tried: 1;    /**< 同一輪最多為換插額外識別一次 */
-+            uint32_t reserved12: 12;
++            uint32_t was_empty: 1;        /**< 上一輪已完整處理完畢且確認空口 */
++            uint32_t check_swap: 1;       /**< 熱插非鍵鼠，關口時若又報連接，允許再確認一次 */
++            uint32_t reserved10: 10;
          };
          uint32_t val;                       /**< Ports' flags value */
      } flags;                                /**< Ports' flags */
-@@ -72,6 +94,10 @@
+@@ -72,6 +96,10 @@
      usb_port_status_t status;               /**< Ports' status data */
      port_dev_state_t dev_state;             /**< Ports' device state */
      uint8_t dev_reset_attempts;             /**< Ports' device reset failure */
@@ -70,7 +72,7 @@
 
      struct {
          // Ports' parent info for optimisation and better debug output
-@@ -111,6 +137,60 @@
+@@ -111,6 +139,60 @@
 
  const char *EXT_PORT_TAG = "EXT_PORT";
 
@@ -131,7 +133,7 @@
  // -----------------------------------------------------------------------------
  // --------------------------- Helpers & Macros --------------------------------
  // -----------------------------------------------------------------------------
-@@ -288,8 +368,9 @@
+@@ -288,8 +370,9 @@
 -        vTaskDelay(pdMS_TO_TICKS(ext_port->constant.power_on_delay_ms));
 +        wait_power_good(ext_port);
          break;
@@ -144,7 +146,7 @@
          break;
      default:
          break;
-@@ -356,6 +437,7 @@
+@@ -356,6 +439,7 @@
          // Add port to pending list
          ext_port->flags.in_pending_list = 1;
          TAILQ_INSERT_TAIL(&p_ext_port_driver->single_thread.pending_tailq, ext_port, tailq_entry);
@@ -152,7 +154,7 @@
      }
 
      ext_port->action_flags |= action_flags;
-@@ -385,6 +467,7 @@
+@@ -385,6 +469,7 @@
          // Add port to pending list
          ext_port->flags.in_pending_list = 0;
          TAILQ_REMOVE(&p_ext_port_driver->single_thread.pending_tailq, ext_port, tailq_entry);
@@ -160,7 +162,7 @@
      }
      if (ext_port->action_flags) {
          // Port should be freed but has actions
-@@ -487,7 +570,8 @@
+@@ -487,7 +572,8 @@
      ext_port->constant.context = context;
      ext_port->constant.port_num = parent_port_num;
  #if (EXT_PORT_POWER_ON_CUSTOM_DELAY)
@@ -170,7 +172,7 @@
  #else
      // We don't need any additional delay in case port_delay_ms == 0, because this usually means
      // that parent Hub device has no power switches
-@@ -497,7 +581,7 @@
+@@ -497,7 +583,7 @@
      ext_port->state = USB_PORT_STATE_NOT_CONFIGURED;
      ext_port->dev_state = PORT_DEV_NOT_PRESENT;
 
@@ -179,7 +181,7 @@
               ext_port->constant.parent_dev_addr,
               ext_port->constant.port_num,
               ext_port->constant.power_on_delay_ms);
-@@ -537,6 +621,10 @@
+@@ -537,6 +623,14 @@
      assert(ext_port->flags.waiting_recycle == 0);   // Port should not await to be recycled
      assert(ext_port->flags.in_pending_list == 1);   // Port should be in pending list
 
@@ -187,10 +189,14 @@
 +    ext_port->flags.attach_waited = 0;
 +    ext_port->attach_checks = 0;
 +    ext_port->flags.disable_echo = ext_port->flags.replace_tried = 0;
++    ext_port->flags.check_swap = 0;
++    ext_port->flags.was_empty = ext_port->state == USB_PORT_STATE_DISCONNECTED &&
++                                port_is_powered(ext_port) && !port_has_connection(ext_port) &&
++                                !ext_port->flags.failed && !ext_port->flags.over_current;
      // Remove port from it
      port_stop_handling(ext_port);
 
-@@ -568,9 +656,13 @@
+@@ -568,9 +662,13 @@
              .type = EXT_PORT_PARENT_REQ_PROC_COMPLETED,
          };
 
@@ -207,7 +213,7 @@
      }
 
      if (has_pending_ports) {
-@@ -592,7 +684,9 @@
+@@ -592,7 +690,9 @@
  static bool handle_port_status(ext_port_t *ext_port)
  {
      bool need_processing = false;
@@ -218,7 +224,7 @@
          ESP_LOGD(EXT_PORT_TAG, "[%d:%d] Port still in reset, wait and repeat get status...",
                   ext_port->constant.parent_dev_addr,
                   ext_port->constant.port_num);
-@@ -611,16 +705,30 @@
+@@ -611,16 +711,30 @@
  static void handle_port_connection(ext_port_t *ext_port)
  {
      bool has_device = false;
@@ -253,7 +259,7 @@
          if (port_has_connection(ext_port)) {
              if (ext_port->dev_state == PORT_DEV_PRESENT) {
                  ESP_LOGE(EXT_PORT_TAG, "[%d:%d] Mismatch port state and device status",
-@@ -636,22 +744,20 @@
+@@ -636,22 +750,20 @@
              }
          }
          break;
@@ -285,7 +291,7 @@
          }
          break;
 
-@@ -668,6 +774,21 @@
+@@ -668,6 +780,21 @@
      }
  }
 
@@ -307,7 +313,7 @@
  /**
   * @brief Handles port changes
   *
-@@ -679,7 +800,19 @@
+@@ -679,7 +806,19 @@
  static bool handle_port_changes(ext_port_t *ext_port)
  {
      bool need_processing = false;
@@ -328,7 +334,7 @@
          handle_port_connection(ext_port);
          port_clear_feature(ext_port, USB_FEATURE_C_PORT_CONNECTION);
          need_processing = true;
-@@ -693,14 +826,33 @@
+@@ -693,14 +832,33 @@
          port_clear_feature(ext_port, USB_FEATURE_C_PORT_ENABLE);
          need_processing = true;
      } else if (port_has_finished_reset(ext_port)) {
@@ -363,7 +369,7 @@
  }
 
  /**
-@@ -723,55 +875,89 @@
+@@ -723,55 +881,89 @@
      case USB_PORT_STATE_POWERED_OFF:
          // Port power state depends on the wHubCharacteristics.power_switching
          new_state = USB_PORT_STATE_DISCONNECTED;
@@ -496,7 +502,7 @@
          break;
      case USB_PORT_STATE_ENABLED:
          if (port_is_enabled(ext_port)) {
-@@ -783,13 +969,20 @@
+@@ -783,13 +975,20 @@
                                      ? USB_SPEED_HIGH
                                      : USB_SPEED_FULL;
                      }
@@ -518,7 +524,7 @@
                      ext_port->dev_reset_attempts = 0;
                      port_event(ext_port, EXT_PORT_RESET_COMPLETED);
                  }
-@@ -854,6 +1047,9 @@
+@@ -854,6 +1053,9 @@
 
      if (handle_port_changes(ext_port)) {
          return;
@@ -528,7 +534,7 @@
      } else if (handle_port_status(ext_port)) {
          return;
      }
-@@ -882,7 +1078,7 @@
+@@ -882,7 +1084,7 @@
 
      ext_port->flags.waiting_recycle = 0;
 
@@ -537,7 +543,7 @@
          // Port is awaiting the status
          return;
      }
-@@ -891,10 +1087,8 @@
+@@ -891,10 +1093,8 @@
      assert(ext_port->status.wPortChange.val == 0);
      switch (ext_port->state) {
      case USB_PORT_STATE_DISABLED:
@@ -550,7 +556,7 @@
          break;
      default:
          ext_port->state = USB_PORT_STATE_DISCONNECTED;
-@@ -926,10 +1120,20 @@
+@@ -926,10 +1126,22 @@
 
      if (ext_port->state == USB_PORT_STATE_ENABLED) {
          if (port_has_connection(ext_port)) {
@@ -558,6 +564,8 @@
 -                     ext_port->constant.parent_dev_addr,
 -                     ext_port->constant.port_num,
 -                     ext_port->dev_reset_attempts);
++            ext_port->flags.check_swap = ext_port->flags.was_empty && ext_port->flags.skipped &&
++                                         !ext_port->enum_attempts;
 +            if (ext_port->flags.skipped) {
 +                ESP_LOGI(EXT_PORT_TAG, "[%u:%u] 略過非鍵鼠，釋放 EP0", ext_port->constant.parent_dev_addr,
 +                         ext_port->constant.port_num);
@@ -575,7 +583,7 @@
 
              // Do not try to reset port anymore
              ext_port->dev_reset_attempts = EXT_PORT_RESET_ATTEMPTS;
-@@ -947,8 +1151,105 @@
+@@ -947,8 +1159,105 @@
 
      if (!ext_port->flags.is_gone) {
          // Port not gone, disable port
@@ -681,7 +689,7 @@
  }
 
  // -----------------------------------------------------------------------------
-@@ -1113,6 +1414,9 @@
+@@ -1113,6 +1422,9 @@
               ext_port->constant.port_num);
 
      ext_port->flags.has_enum_device = 1;
@@ -691,7 +699,7 @@
 
      return handle_complete(ext_port);
  }
-@@ -1169,6 +1473,7 @@
+@@ -1169,6 +1481,7 @@
               ext_port->constant.parent_dev_addr,
               ext_port->constant.port_num);
 
@@ -699,7 +707,7 @@
      heap_caps_free(ext_port);
 
      return ESP_OK;
-@@ -1198,9 +1503,14 @@
+@@ -1198,9 +1511,14 @@
               ext_port->state,
               ext_port->dev_state);
 
@@ -716,7 +724,7 @@
      ext_port->flags.waiting_free = 1;
 
      switch (ext_port->state) {
-@@ -1230,7 +1540,12 @@
+@@ -1230,7 +1548,12 @@
 
      // If the port is in handling list, stop it
      if (ext_port->flags.in_pending_list) {
@@ -729,7 +737,7 @@
      }
 
      return (has_device) ? ESP_ERR_NOT_FINISHED : ESP_OK;
-@@ -1275,9 +1590,77 @@
+@@ -1275,9 +1598,79 @@
      EXT_PORT_CHECK(port_hdl != NULL && port_status != NULL, ESP_ERR_INVALID_ARG);
      ext_port_t *ext_port = (ext_port_t *)port_hdl;
 
@@ -775,13 +783,15 @@
      // Update status
 -    ext_port->status.wPortChange.val = port_status->wPortChange.val;
 +    ext_port->ctrl_errors = 0;
-+    // 已停用的口若換速，或前兩次停用都很安靜、最後一次才報 C_CONNECTION，
-+    // 只給一次重新辨識。常態重複通知、仍在啟用、過流或隔離時均不可重啟。
++    // 停用時換速、最後一次才報連接，或原本空口在略過熱插設備時又報一次連接。
++    // 最後一種也可能是同速換插，與 Hub 重報無法分辨。僅允許一次，開機內建讀卡器不追加。
 +    if (ext_port->flags.disabling && !ext_port->flags.replace_tried && !ext_port->flags.isolating && !over &&
 +            port_status->wPortStatus.PORT_CONNECTION && port_status->wPortChange.C_PORT_CONNECTION &&
 +            port_feature_applied(USB_FEATURE_PORT_ENABLE, port_status) &&
 +            (port_status->wPortStatus.PORT_LOW_SPEED != ext_port->status.wPortStatus.PORT_LOW_SPEED ||
-+             (!ext_port->flags.disable_echo && ext_port->enum_attempts == EXT_PORT_ENUM_ATTEMPTS))) {
++             (!ext_port->flags.disable_echo &&
++              ((ext_port->flags.check_swap && port_status->wPortStatus.PORT_POWER) ||
++               ext_port->enum_attempts == EXT_PORT_ENUM_ATTEMPTS)))) {
 +        ext_port->flags.replace_tried = 1;
 +        ext_port->flags.disabling = ext_port->flags.retry_enum = 0;
 +        ext_port->enum_attempts = ext_port->attach_checks = 0;
@@ -808,7 +818,7 @@
      // Status valid
      ext_port->flags.status_outdated = 0;
      // Remove status lock
-@@ -1304,7 +1687,15 @@
+@@ -1304,7 +1697,15 @@
      EXT_PORT_CHECK(port_hdl != NULL, ESP_ERR_INVALID_ARG);
      ext_port_t *ext_port = (ext_port_t *)port_hdl;
 
@@ -825,7 +835,7 @@
          port_set_actions(ext_port, PORT_ACTION_GET_STATUS);
      } else {
          port_set_actions(ext_port, PORT_ACTION_HANDLE);
-@@ -1412,7 +1803,18 @@
+@@ -1412,7 +1813,18 @@
          * - transfer completion callback
          * - further request of new port status via get_status(), except PORT_ACTION_GET_STATUS itself
          */
@@ -845,7 +855,7 @@
              port_request_status(ext_port);
          } else if (action_flags & PORT_ACTION_RESET) {
              if (ext_port->state != USB_PORT_STATE_RESETTING) {
-@@ -1427,6 +1829,7 @@
+@@ -1427,6 +1839,7 @@
                         ext_port->state == USB_PORT_STATE_ENABLED);
                  ext_port->state = USB_PORT_STATE_RESETTING;
              }
@@ -1649,16 +1659,65 @@
          CACHE_SYNC_DATA_BUFFER_M2C(pipe, urb);
 --- a/enum.c
 +++ b/enum.c
-@@ -129,2 +129,3 @@
+@@ -128,4 +128,7 @@
+     uint8_t str_desc_bLength;       /**< Saved bLength from getting a short string descriptor */
      uint8_t bConfigurationValue;    /**< Device's current configuration number */
 +    bool hub_path;                  /**< 本體為 Hub 或設備位於 Hub 下游 */
++    bool root_fs;                  /**< 直連主機全速口。尚未收到前八個位元組前無法確定設備類別 */
++    uint8_t read_retries;          /**< 當前裝置或配置描述符已重讀幾次 */
  } enum_device_params_t;
-@@ -514,2 +515,4 @@
+
+@@ -348,7 +351,12 @@
+         // Initialize a short device descriptor request
+         USB_SETUP_PACKET_INIT_GET_DEVICE_DESC((usb_setup_packet_t *)transfer->data_buffer);
+-        ((usb_setup_packet_t *)transfer->data_buffer)->wLength = ENUM_SHORT_DESC_REQ_LEN;
+-        transfer->num_bytes = sizeof(usb_setup_packet_t) + usb_round_up_to_mps(ENUM_SHORT_DESC_REQ_LEN, ctrl_ep_mps);
+-        // IN data stage should return exactly ENUM_SHORT_DESC_REQ_LEN bytes
++        // 直連全速設備的第一次請求失敗時試 64，再回 8。仍只用前八個位元組，
++        // 按原流程重置、設定位址後重新讀完整描述符。第一次傳輸大小與舊版相同。
++        const bool wide = p_enum_driver->single_thread.dev_params.read_retries == 1 &&
++                          ctrl_ep_mps == 64 && transfer->data_buffer_size >= sizeof(usb_setup_packet_t) + 64;
++        const uint16_t len = wide ? 64 : ENUM_SHORT_DESC_REQ_LEN;
++        ((usb_setup_packet_t *)transfer->data_buffer)->wLength = len;
++        transfer->num_bytes = sizeof(usb_setup_packet_t) + usb_round_up_to_mps(len, ctrl_ep_mps);
++        // IN data stage should return at least ENUM_SHORT_DESC_REQ_LEN bytes
+         p_enum_driver->single_thread.expect_num_bytes = sizeof(usb_setup_packet_t) + ENUM_SHORT_DESC_REQ_LEN;
+         break;
+@@ -465,4 +473,13 @@
+         goto exit;
+     }
++    enum_device_params_t *params = &p_enum_driver->single_thread.dev_params;
++    if (params->root_fs) {
++        if (params->read_retries) {
++            const uint8_t mps = dev_desc->bMaxPacketSize0;
++            ENUM_CHECK(dev_desc->bLength == sizeof(usb_device_desc_t) &&
++                       (mps == 8 || mps == 16 || mps == 32 || mps == 64), ESP_ERR_INVALID_RESPONSE);
++        }
++        params->hub_path = dev_desc->bDeviceClass == USB_CLASS_HUB;
++    }
+     // Update and save actual MPS of the default pipe
+     ret = usbh_dev_set_ep0_mps(dev_hdl, dev_desc->bMaxPacketSize0);
+@@ -513,4 +530,6 @@
+         goto exit;
      }
 +    p_enum_driver->single_thread.dev_params.hub_path = p_enum_driver->single_thread.parent_dev_hdl != NULL ||
 +                                                     dev_desc->bDeviceClass == USB_CLASS_HUB;
      // Save string parameters
-@@ -1105,2 +1108,13 @@
+     p_enum_driver->single_thread.dev_params.iManufacturer = dev_desc->iManufacturer;
+@@ -782,5 +801,10 @@
+
+     // Check Control IN transfer returned the expected correct number of bytes
+-    if (expected_num_bytes != 0 && expected_num_bytes != ctrl_xfer->actual_num_bytes) {
++    // 初次重讀請求可能要求 64。設備合法回傳 8 到 18 個位元組時，不應誤報超長。
++    const bool wide_reply = stage == ENUM_STAGE_CHECK_SHORT_DEV_DESC &&
++                            ((const usb_setup_packet_t *)ctrl_xfer->data_buffer)->wLength == 64 &&
++                            ctrl_xfer->actual_num_bytes >= expected_num_bytes &&
++                            ctrl_xfer->actual_num_bytes <= (int)(sizeof(usb_setup_packet_t) + sizeof(usb_device_desc_t));
++    if (!wide_reply && expected_num_bytes != 0 && expected_num_bytes != ctrl_xfer->actual_num_bytes) {
+         ESP_LOGW(ENUM_TAG, "[%d:%d] Unexpected (%d) device response length (expected %d)",
+                  p_enum_driver->single_thread.parent_dev_addr,
+@@ -1104,4 +1128,15 @@
+
          if (stage_skip) {
 +            // 可選字串讀取失敗後，下一項索引為零就已成功略過，不可再把它當傳輸失敗。
 +            // 僅處理 Hub 及其下游的 STALL／已回覆；拔線、取消及匯流排錯誤保留原路徑。
@@ -1672,3 +1731,57 @@
 +                }
 +            }
              // Loop back around to get the next stage again
+             last_stage = next_stage;
+@@ -1237,4 +1272,6 @@
+     // Device params
+     memset(&p_enum_driver->single_thread.dev_params, 0, sizeof(enum_device_params_t));
++    p_enum_driver->single_thread.dev_params.root_fs = !dev_info.parent.dev_hdl &&
++            dev_info.parent.port_num == 0 && dev_info.speed == USB_SPEED_FULL;
+     p_enum_driver->single_thread.dev_params.bMaxPacketSize0 = (dev_info.speed == USB_SPEED_LOW)
+                                                               ? ENUM_WORST_CASE_MPS_LS
+@@ -1304,4 +1341,37 @@
+
+     return ESP_OK;
++}
++
++// 只能在 USBH 已交回這次控制傳輸後重讀。直連設備在第一筆讀取前類別未知，
++// 之後只為 Hub 重讀必要的描述符。下游另由 ext_port.c 逐口回收、重試。
++// 絕不重送設定位址或配置，也不以重試代替描述符解析或上層的主動略過。
++static bool retry_root_descriptor(enum_stage_t stage)
++{
++    enum_device_params_t *params = &p_enum_driver->single_thread.dev_params;
++    if (!params->root_fs || params->read_retries >= 2) return false;
++    enum_stage_t next;
++    switch (stage) {
++    case ENUM_STAGE_CHECK_SHORT_DEV_DESC:    next = ENUM_STAGE_GET_SHORT_DEV_DESC; break;
++    case ENUM_STAGE_CHECK_FULL_DEV_DESC:     next = ENUM_STAGE_GET_FULL_DEV_DESC; break;
++    case ENUM_STAGE_CHECK_SHORT_CONFIG_DESC: next = ENUM_STAGE_GET_SHORT_CONFIG_DESC; break;
++    case ENUM_STAGE_CHECK_FULL_CONFIG_DESC:  next = ENUM_STAGE_GET_FULL_CONFIG_DESC; break;
++    default: return false;
++    }
++    const bool first = stage == ENUM_STAGE_CHECK_SHORT_DEV_DESC;
++    if (!first && !params->hub_path) return false;
++    const usb_transfer_t *t = &p_enum_driver->constant.urb->transfer;
++    if (t->status != USB_TRANSFER_STATUS_ERROR && t->status != USB_TRANSFER_STATUS_TIMED_OUT &&
++            !(first && t->status == USB_TRANSFER_STATUS_STALL) &&
++            !(t->status == USB_TRANSFER_STATUS_COMPLETED &&
++              t->actual_num_bytes < p_enum_driver->single_thread.expect_num_bytes)) return false;
++
++    params->read_retries++;
++    ESP_LOGW(ENUM_TAG, "[0:0] %s status=%d bytes=%d，重讀 %u/2",
++             enum_stage_strings[stage], t->status, t->actual_num_bytes, params->read_retries);
++    p_enum_driver->single_thread.stage = next;
++    vTaskDelay(pdMS_TO_TICKS(params->read_retries == 1 ? 20 : 60));
++    // 讓下一輪先處理拔線與取消。不要在本輪直接提交或重新開啟 EP0。
++    p_enum_driver->constant.proc_req_cb(USB_PROC_REQ_SOURCE_ENUM, false, p_enum_driver->constant.proc_req_cb_arg);
++    return true;
+ }
+
+@@ -1352,5 +1422,7 @@
+     case ENUM_STAGE_CHECK_SHORT_SER_STR_DESC:
+     case ENUM_STAGE_CHECK_FULL_SER_STR_DESC:
++        if (retry_root_descriptor(stage)) return ESP_OK;
+         res = control_response_handling(stage);
++        p_enum_driver->single_thread.dev_params.read_retries = 0;
+         break;
+     case ENUM_STAGE_SELECT_CONFIG:
