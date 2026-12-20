@@ -283,6 +283,91 @@ static void test_composite(void)
     assert(acc_x == 5);
 }
 
+static void test_mouse_keyboard(void)
+{
+    kmlink_state_t s = {0};
+    usb_seen_t seen;
+    // 同一份全鍵無衝描述符標為 Boot 鼠標。只在 Hub 後且收到實際按鍵時才算鍵盤。
+    for (int hub = 0; hub <= 1; hub++) for (unsigned miss = 0; miss <= (hub ? 2 : 0); miss++) {
+        begin(hub + 1);
+        struct device *d = add(hub + 1, 0, 2, combo);
+        d->miss_desc = miss;
+        step(5000);
+        assert(d->started && d->reads == miss + 1);
+        report(d, "030100");
+        report(d, "05010203");
+        report(d, "0601050001");
+        look(&seen);
+        kminput_snapshot(&s);
+        assert(!seen.kbd && seen.mouse && (s.flags & 3) == KMLINK_F_MOUSE);
+        report(d, "01000000040000000000000000000000");
+        report(d, "0100000000");      // 同一 ID 的短包不能當作鬆開
+        report(d, "0600050000");
+        look(&seen);
+        kminput_snapshot(&s);
+        assert(seen.kbd == hub && (s.flags & 3) == (hub ? 3 : 2));
+        assert(s.keys[0] == (hub ? 26 : 0) && !s.mods && s.x == 10 && !s.buttons && s.wheel == 1);
+        report(d, "01000000000000000000000000000000");
+        kminput_snapshot(&s);
+        assert(!s.keys[0] && !s.mods);
+        report(d, "01000000040000000000000000000000");
+        assert(hid_host_device_close(d) == ESP_OK);
+        kminput_snapshot(&s);
+        assert(!(s.flags & 3) && !s.keys[0] && !s.buttons);
+    }
+    for (int same = 0; same <= 1; same++) for (int first = 0; first <= 1; first++) {
+        begin(same ? 2 : 3);
+        struct device *m = add(2, 0, 2, combo);
+        step(5000);
+        if (first) report(m, "01000000040000000000000000000000");
+        struct device *k = add(same ? 2 : 3, same ? 1 : 0, 1, key);
+        step(5000);
+        assert(k->started && m->started);
+        report(k, same ? "00001a0000000000" : "0000040000000000");
+        report(m, "01000000040000000000000000000000");
+        kminput_snapshot(&s);
+        assert(s.keys[0] == 26 && s.keys[1] == (same ? 0 : 4));
+        report(k, "0000000000000000");
+        kminput_snapshot(&s);
+        assert(s.keys[0] == (same ? 0 : 26));
+    }
+    begin(2);
+    struct device *d = add(2, 0, 2, mouse);
+    step(5000);
+    report(d, "01000500000000");
+    report(d, "02000000040000000000000000000000");
+    kminput_snapshot(&s);
+    assert((s.flags & 3) == KMLINK_F_MOUSE && s.x == 5 && !s.keys[0] && !s.mods);
+    // 指明 ID 0 或與鼠標相同時不能猜鍵盤，亦不接受沒有鍵盤欄位的普通鼠標。
+    for (int id = 0; id <= 6; id += 6) {
+        uint8_t desc[384];
+        const size_t n = decode(desc, sizeof desc, combo);
+        for (size_t i = 1; i < n; i++) if (desc[i - 1] == 0x85 && desc[i] == 1) desc[i] = id;
+        hid_iface_t io;
+        assert(!hid_iface_boot_mouse(&io, desc, n));
+        hid_iface_hub_mouse_keys(&io, desc, n);
+        assert(!io.kbd && !io.parsed);
+    }
+    // 鍵碼和修飾鍵各有 ID，後收到的那一份不能抹掉另一份。
+    uint8_t desc[384];
+    const size_t n = decode(desc, sizeof desc,
+        "05010906a1018502050719e029e715002501750195088102850395067508150026ff0019002aff008100c0"
+        "05010902a10185010901a1000501093009311581257f750895028106c0c0");
+    hid_iface_t io;
+    assert(!hid_iface_boot_mouse(&io, desc, n));
+    hid_iface_hub_mouse_keys(&io, desc, n);
+    assert(!io.kbd && io.parsed);
+    hid_state_t state = {0};
+    const uint8_t mods[] = {2,2}, w[7] = {3,26}, roll[7] = {3,1}, up[7] = {3};
+    assert(!hid_iface_input(&io, mods, sizeof mods, &state));
+    assert(!hid_iface_input(&io, w, sizeof w, &state));
+    assert(!hid_iface_input(&io, roll, sizeof roll, &state));
+    assert(state.mods == 2 && state.keys[0] == 26);
+    assert(!hid_iface_input(&io, up, sizeof up, &state));
+    assert(state.mods == 2 && !state.keys[0]);
+    puts("P4 Hub 鼠標附帶全鍵無衝、獨立鍵盤、報告 ID 衝突、短包、直連與拔出通過");
+}
+
 static void test_limits(void)
 {
     for (int stage = 0; stage < 2; stage++) {
@@ -329,6 +414,7 @@ int main(void)
 {
     test_pair();
     test_composite();
+    test_mouse_keyboard();
     test_limits();
     puts("P4 HID 複合接收器、重複位移、重試中拔插、逾時、直連、重試上限及關閉失敗通過");
     return 0;
