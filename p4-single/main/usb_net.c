@@ -46,6 +46,8 @@ static uint16_t last_sum(void) { return (uint16_t)(0x5A5A ^ last.reports ^ last.
 
 void p4_session_save(bool linked, uint32_t reports, unsigned cuts)
 {
+    // 調鍵位也會跑映射迴圈，但 USB 此時是網卡。不能用網卡的零值蓋掉上局。
+    if (p4_net_mode()) return;
     static bool ever;
     ever |= linked;                         // 按 BOOT 前手機可能剛好鎖屏，這次有連上過就算
     last.magic = LAST_MAGIC;

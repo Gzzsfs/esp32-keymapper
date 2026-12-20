@@ -1270,11 +1270,19 @@ const WHY = P4 ? ['檢查 HUSB 上的擴展塢：充電器和鍵鼠有沒有插�
 : ['S3-A 的固件太舊，很多鍵鼠認不到。用電腦打開燒錄網頁，更新 S3-A。', 'S3-A 的 USB 口沒有偵測到任何設備。鍵盤燈不亮就是沒有電，檢查擴展塢的充電器和 S3-A 的供電；燈亮就換一個轉接頭或線。',
   '正在識別鍵鼠，請等幾秒。', '插上了設備但識別失敗，正在自動重試。換一個轉接頭或線，或先只插一個有線鍵盤。', '只偵測到 Hub，上面沒有認到鍵鼠。把鍵鼠插緊，三模鍵鼠撥到有線，帶供電口的擴展塢要插充電器。',
   '插上的設備不是鍵盤或鼠標。三模鍵鼠要撥到有線，或換一套鍵鼠試試。', '插的設備太多，S3-A 接不下。換成簡單的 USB 2.0 Hub，只接鍵盤和鼠標。', '鍵鼠耗電太大，S3-A 已限流。拔掉多餘的設備，或用帶電源的 Hub。'];
-let why = 0, phoneOk = 1, lastIos = null, count, cuts = 0, detail = '';   // count：手機收走幾筆觸控；cuts：自動重接幾次
-/** 說明文字後面接上手機實際收到幾筆：按鍵盤時數字會增加，代表板子到手機這一段是通的 */
+let why = 0, phoneOk = 1, lastIos = null, count, cuts = 0, detail = '';
+// 完成回報來自 HID 介面，包含游標，無法得知遊戲有沒有處理。
 function showDetail() {
-  const num = count === undefined ? '' : P4 ? (phoneOk === 1 ? ` 上次遊戲模式手機收到 ${count} 次觸控${cuts ? `，自動重連 ${cuts} 次` : ''}。` : phoneOk === 0 ? ' 上次遊戲模式手機沒有認到板子：換一條能傳資料的線，或解鎖手機後重插。' : '')
-    : (phoneOk ? ` 手機已收到 ${count} 次觸控${cuts ? `，自動重連 ${cuts} 次` : ''}。` : cuts ? ` 已自動重連 ${cuts} 次。` : '');
+  const retry = cuts ? `，嘗試重連 ${cuts} 次` : '';
+  let num = '';
+  if (count !== undefined) {
+    if (P4) {
+      if (phoneOk === 1) num = ` 上次遊戲模式曾連上 USB，完成 ${count} 筆 HID 傳輸（含游標）${retry}。`;
+      else if (phoneOk === 0) num = ` 上次遊戲模式未記錄到 USB 連線${retry}。請先解鎖再重插。Lightning 請用支援 USB 配件的轉接器。`;
+      else num = ' 沒有可用的上次遊戲記錄。';
+    } else if (phoneOk) num = ` 本次開機已完成 ${count} 筆 HID 傳輸（含游標）${retry}。`;
+    else if (cuts) num = ` 已嘗試重連 ${cuts} 次。`;
+  }
   const t = detail + (flags >= 0 ? num : '');
   if ($('#detail').textContent !== t) $('#detail').textContent = t;
 }
@@ -1283,6 +1291,7 @@ function statusP4(on, kb, ms, edit) {
   const km = kb || ms, modeName = iosMode ? 'iPhone／iPad' : 'Android';
   $('#state').textContent = !on ? '連不到板子' : edit ? '等你按鍵' : km ? `調鍵位中 · ${modeName}` : '沒偵測到鍵鼠';
   detail = !on ? '按一下板上的 BOOT，燈變青色後這裡會自動連上。' : !km ? WHY[why] || WHY[0]
+    : !(flags & 32) ? '現在是有線網卡。請先保存鍵位，再按「完成」回到遊戲試按。'
     : '現在是有線網卡，不會點到手機。' + (iosMode ? '蘋果設備需開「輔助使用 → 縮放」；' : isIOS ? '若接的是蘋果設備請在下方改成 iPhone／iPad；' : '') + '調好後按「完成」，約 3 秒後變回觸控，就能進遊戲。';
   showDetail();
   $('#dot').style.background = on && km ? 'var(--good)' : 'var(--warn)';

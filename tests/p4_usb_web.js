@@ -35,3 +35,19 @@ const fields = {rename:'PRODUCT',fresh:'SERIAL',maker:'MAKER',iface:'INTERFACE',
   assert($('#pair').hidden);
   console.log('P4 USB web: six settings and NVS key mappings OK');
 })().catch(err=>{console.error(err); process.exitCode=1});
+
+// 網卡模式看上局資料，不能誤稱游標是遊戲觸控，也不能把未知當成失敗。
+{
+  const src = html.slice(html.indexOf('let why = 0, phoneOk ='), html.indexOf('function status(f,'));
+  const el = { style:{},replaceChildren(){} };
+  const render = new Function('P4','$','node','seg','flags','iosMode','isIOS','p','n','q',src+
+    ';phoneOk=p;count=n;cuts=q;statusP4(true,true,true,false);return $("#detail").textContent;');
+  const show = (p,n,q=0,f=55) => render(true,()=>el,()=>{},()=>{},f,true,true,p,n,q);
+  assert(show(1,0).includes('完成 0 筆 HID'));
+  assert(show(1,25,3).includes('完成 25 筆 HID 傳輸（含游標），嘗試重連 3 次'));
+  assert(show(0,0,2).includes('未記錄到 USB 連線，嘗試重連 2 次'));
+  assert(show(-1,0).includes('沒有可用的上次遊戲記錄'));
+  assert(show(1,25,3,7).includes('先保存鍵位'));
+  assert(!show(1,15).includes('次觸控'));
+  assert(!show(0,undefined).includes('上次遊戲'));
+}

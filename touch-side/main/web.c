@@ -211,7 +211,7 @@ static esp_err_t get_poll(httpd_req_t *r)
     static char out[1024];
     uint8_t rev[2];
     app_profile_rev(rev);
-    // p：手機 0 沒連上、1 連上、2 連過但沒動靜；n：手機收走幾筆觸控；q：自動重接幾次
+    // p：手機 0 沒連上、1 連上、2 連過但沒動靜；n：完成的 HID 傳輸（含游標），q：自動嘗試重接幾次
     int state = usb_phone_state();
     uint32_t count_n = usb_touch_reports();
     unsigned cuts = usb_phone_cuts();
