@@ -545,4 +545,31 @@ static void test_order(void)
     }
 }
 
-int main(void) { test_mouse(); test_kbd(); test_iface(); test_link(); test_watch(); test_watch_loop(); test_order(); puts("全部通過"); }
+// Hub 本體已取得位址但類別描述符讀不到。回報故障，不為此打斷另一座上的鍵鼠。
+static void test_hub_setup_failure(void)
+{
+    usb_watch_t w = {0};
+    usb_seen_t s = {.conn = true, .idle = true, .devices = 1, .ready = 1, .hubs = 1, .hub_error = true};
+    uint8_t d;
+    unsigned cuts = 0;
+    for (unsigned t = 250; t <= 60000; t += 250) cuts += usb_watch(&w, &s, t, &d);
+    assert(cuts == 3 && d == KMLINK_D_FAILED);
+    s.hub_error = false;
+    assert(!usb_watch(&w, &s, 60250, &d) && d == KMLINK_D_HUB_ONLY);
+    s.hub_error = true;
+    s.devices = s.ready = 3;
+    s.hubs = 2;
+    s.kbd = true;
+    for (unsigned t = 60500; t <= 120000; t += 250) {
+        s.idle = t > 90000;
+        assert(!usb_watch(&w, &s, t, &d) && d == KMLINK_D_FAILED);
+    }
+    s.channels = USB_CHANNELS;
+    assert(!usb_watch(&w, &s, 120250, &d) && d == KMLINK_D_FULL);
+    s.mouse = true;
+    assert(!usb_watch(&w, &s, 120500, &d) && d == KMLINK_D_OK);
+    s.over = true;
+    assert(!usb_watch(&w, &s, 120750, &d) && d == KMLINK_D_OVERCURRENT);
+}
+
+int main(void) { test_mouse(); test_kbd(); test_iface(); test_link(); test_watch(); test_watch_loop(); test_hub_setup_failure(); test_order(); puts("全部通過"); }

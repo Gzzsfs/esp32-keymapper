@@ -16,6 +16,7 @@ typedef struct {
     uint8_t ready;      // 其中識別完成的
     uint8_t hubs;
     uint8_t fails;      // 仍然有連接但重置或枚舉失敗的下游口數，拔掉該口就扣回
+    bool hub_error;     // Hub 本身無法建立下游埠，和個別埠的失敗數分開
     uint8_t pending;    // Hub 仍在上電、查狀態或枚舉的口，可能還看不到 EP0
     uint8_t channels;   // HCD 目前使用的 USB 通道
 } usb_seen_t;

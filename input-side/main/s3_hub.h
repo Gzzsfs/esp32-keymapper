@@ -22,3 +22,5 @@ void s3_port_hub_overcurrent(void *port, bool over);
 unsigned s3_failed_ports(void);
 unsigned s3_pending_ports(void);
 bool s3_hub_overcurrent(void);
+// 外接 Hub 在建立下游埠前失敗。僅供狀態提示，拔掉該 Hub 即清除。
+bool s3_hub_setup_failed(void);

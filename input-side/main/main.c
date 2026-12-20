@@ -607,6 +607,7 @@ static void look(usb_seen_t *s)
     int n = 0;
     if (usb_host_lib_info(&info) != ESP_OK || usb_host_device_addr_list_fill(sizeof addr, addr, &n) != ESP_OK) return;
     s->fails = s3_failed_ports();
+    s->hub_error = s3_hub_setup_failed();
     s->pending = s3_pending_ports();
     s->devices = info.num_devices;
     s->ready = n;

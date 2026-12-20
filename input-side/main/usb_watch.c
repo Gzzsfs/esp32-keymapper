@@ -33,10 +33,12 @@ bool usb_watch(usb_watch_t *w, const usb_seen_t *s, uint32_t now, uint8_t *diag)
     const bool full = s->channels >= USB_CHANNELS, failed = s->devices > s->ready || s->fails || s->pending;
     if (s->over) { *diag = KMLINK_D_OVERCURRENT; w->since = now; return false; }    // 等限流開關或 Hub 通知解除
     if (have == 3) { *diag = KMLINK_D_OK; return false; }
+    // Hub 本體讀取已在驅動重試，只更新提示。不要為了它重連另一座正在用的鍵鼠。
+    const bool report_failed = failed || s->hub_error;
 
     if (have) {
         bool working = s->pending && !s->fails && now - w->since < FIRST_MS;
-        *diag = working ? KMLINK_D_TRYING : full ? KMLINK_D_FULL : failed ? KMLINK_D_FAILED : KMLINK_D_OK;
+        *diag = working ? KMLINK_D_TRYING : full ? KMLINK_D_FULL : report_failed ? KMLINK_D_FAILED : KMLINK_D_OK;
         if (!failed || !s->idle || w->tries >= PART_MAX || now - w->since < FIRST_MS) return false;
     } else {
         if (!s->conn) {
@@ -46,7 +48,7 @@ bool usb_watch(usb_watch_t *w, const usb_seen_t *s, uint32_t now, uint8_t *diag)
             *diag = KMLINK_D_NONE;
             return false;
         }
-        *diag = !w->tries || (w->best && now - w->since < FIRST_MS) ? KMLINK_D_TRYING : full ? KMLINK_D_FULL : failed || !s->devices ? KMLINK_D_FAILED
+        *diag = !w->tries || (w->best && now - w->since < FIRST_MS) ? KMLINK_D_TRYING : full ? KMLINK_D_FULL : report_failed || !s->devices ? KMLINK_D_FAILED
               : s->ready == s->hubs ? KMLINK_D_HUB_ONLY : KMLINK_D_NOT_HID;
         if (s->devices && !failed && !full && w->tries >= BLIND_MAX) return false;
         if (now - w->since < (w->tries < 3 ? FIRST_MS : w->tries < 8 ? LATER_MS : SLOW_MS)) return false;

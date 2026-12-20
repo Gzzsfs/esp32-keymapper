@@ -751,7 +751,7 @@
 
 --- a/ext_hub.c
 +++ b/ext_hub.c
-@@ -13,11 +13,15 @@
+@@ -13,11 +13,16 @@
  #include "usb_private.h"
  #include "ext_hub.h"
  #include "ext_port.h"
@@ -759,6 +759,7 @@
  #include "usb/usb_helpers.h"
 +#include "freertos/FreeRTOS.h"
 +#include "freertos/task.h"
++#include <stdatomic.h>
 
  #define EXT_HUB_MAX_STATUS_BYTES_SIZE               (sizeof(uint32_t))
 +#define EXT_HUB_FS_INTR_MAX_PACKET                   64
@@ -768,7 +769,7 @@
  #define EXT_HUB_CTRL_TRANSFER_MAX_DATA_LEN          CONFIG_USB_HOST_CONTROL_TRANSFER_MAX_SIZE
 
  /**
-@@ -117,6 +121,12 @@
+@@ -117,6 +122,14 @@
 
      struct {
          ext_hub_stage_t stage;                      /**< Device's stage */
@@ -776,12 +777,32 @@
 +        uint8_t hub_changes;                        /**< bit0 C_HUB_LOCAL_POWER，bit1 C_HUB_OVER_CURRENT */
 +        uint8_t status_errors;
 +        uint8_t interrupt_errors;
++        uint8_t desc_attempt;
++        bool desc_failed;
 +        bool retry_interrupt;
 +        bool over_current;
          uint8_t maxchild;                           /**< Amount of allocated ports. Could be 0 for some Hubs. Is increased when new port is added and decreased when port has been freed. */
          ext_hub_state_t state;                      /**< Device's state */
      } single_thread;                                /**< Single thread members don't require a critical section, as long as they are never accessed from multiple threads */
-@@ -262,8 +272,15 @@
+@@ -152,6 +165,17 @@
+ static ext_hub_driver_t *p_ext_hub_driver = NULL;
+
+ const char *EXT_HUB_TAG = "EXT_HUB";
++
++// 先照 IDF 取固定表頭，失敗時再試一次。其後帶兩組各 1 或 4 bytes 的位圖（7／31 口）。
++// 只在收到完整表頭後讀取固定欄位，實際回覆可以比最後兩次的請求短。
++static const uint8_t desc_lengths[] = {
++    sizeof(usb_hub_descriptor_t), sizeof(usb_hub_descriptor_t),
++    sizeof(usb_hub_descriptor_t) + 2, sizeof(usb_hub_descriptor_t) + 2 * EXT_HUB_MAX_STATUS_BYTES_SIZE,
++};
++
++// 尚未建立埠的 Hub 不能算進失敗埠數，否則會佔用其他埠的重連預算。
++static atomic_uint desc_failures;
++bool s3_hub_setup_failed(void) { return atomic_load(&desc_failures) != 0; }
+
+ // -----------------------------------------------------------------------------
+ // ------------------------------- Helpers -------------------------------------
+@@ -262,8 +286,15 @@
      ext_hub_dev_t *ext_hub_dev = (ext_hub_dev_t *)intr_xfer->context;
      assert(ext_hub_dev);
 
@@ -797,7 +818,7 @@
          ESP_LOG_BUFFER_HEXDUMP(EXT_HUB_TAG, intr_xfer->data_buffer, intr_xfer->actual_num_bytes, ESP_LOG_VERBOSE);
          device_status_change_handle(ext_hub_dev, intr_xfer->data_buffer, intr_xfer->actual_num_bytes);
          break;
-@@ -274,9 +291,13 @@
+@@ -274,9 +305,13 @@
          // Cancellation due to USB Host uninstall routine
          break;
      default:
@@ -813,7 +834,7 @@
          break;
      }
 
-@@ -340,14 +361,8 @@
+@@ -340,14 +375,8 @@
      return ESP_OK;
  }
 
@@ -830,7 +851,7 @@
 
  //
  // Figure 11-22. Hub and Port Status Change Bitmap
-@@ -364,24 +379,32 @@
+@@ -364,24 +393,32 @@
  static void device_status_change_handle(ext_hub_dev_t *ext_hub_dev, const uint8_t* data, const int length)
  {
      uint32_t device_status = 0;
@@ -877,13 +898,13 @@
              // Check ports statuses
              if (device_status & (EXT_HUB_STATUS_PORT1_CHANGE_FLAG << i)) {
                  assert(i < ext_hub_dev->single_thread.maxchild);        // Port should be in range
-@@ -526,13 +549,12 @@
+@@ -526,13 +563,12 @@
 
  static esp_err_t device_alloc_desc(ext_hub_dev_t *ext_hub_hdl, const usb_hub_descriptor_t *hub_desc)
  {
 -    // Allocate memory to store the configuration descriptor
 -    usb_hub_descriptor_t *desc = heap_caps_malloc(hub_desc->bDescLength, MALLOC_CAP_DEFAULT);  // Buffer to copy over full configuration descriptor (wTotalLength)
-+    // GET_HUB_DESCRIPTOR 只要求 7 個位元組。bDescLength 還包含未要求的兩組可變長度位圖。
++    // bDescLength 包含可變長度的位圖，只保存已驗證長度的固定表頭。
 +    usb_hub_descriptor_t *desc = heap_caps_malloc(sizeof(*desc), MALLOC_CAP_DEFAULT);
      if (desc == NULL) {
          return ESP_ERR_NO_MEM;
@@ -894,7 +915,7 @@
      // Assign the hub descriptor to the device object
      assert(ext_hub_hdl->constant.hub_desc == NULL);
      ext_hub_hdl->constant.hub_desc = desc;
-@@ -576,7 +598,8 @@
+@@ -576,7 +612,8 @@
          goto ctrl_urb_fail;
      }
 
@@ -904,7 +925,7 @@
          ESP_LOGE(EXT_HUB_TAG, "[%d] wMaxPacketSize=%d is not supported",
                   config->dev_addr,
                   config->ep_in_desc->wMaxPacketSize);
-@@ -672,9 +695,9 @@
+@@ -672,9 +709,9 @@
          ESP_LOGD(EXT_HUB_TAG, "\tStandalone HUB");
      }
 
@@ -917,7 +938,7 @@
 
      switch (hub_desc->wHubCharacteristics.power_switching) {
      case USB_W_HUB_CHARS_PORT_PWR_CTRL_NO:
-@@ -737,16 +760,14 @@
+@@ -737,16 +774,14 @@
      return ESP_OK;
 
  fail:
@@ -939,7 +960,15 @@
      }
 
      return ret;
-@@ -863,6 +884,12 @@
+@@ -774,6 +809,7 @@
+         heap_caps_free(ext_hub_dev->constant.ports);
+     }
+
++    if (ext_hub_dev->single_thread.desc_failed) atomic_fetch_sub(&desc_failures, 1);
+     urb_free(ext_hub_dev->constant.ctrl_urb);
+     urb_free(ext_hub_dev->constant.in_urb);
+     heap_caps_free(ext_hub_dev);
+@@ -863,6 +899,12 @@
 
      ESP_LOG_BUFFER_HEXDUMP(EXT_HUB_TAG, ctrl_xfer->data_buffer, ctrl_xfer->actual_num_bytes, ESP_LOG_VERBOSE);
 
@@ -952,7 +981,7 @@
      if (hub_desc->bDescriptorType != USB_CLASS_DESCRIPTOR_TYPE_HUB) {
          ESP_LOGE(EXT_HUB_TAG, "[%d] Hub Descriptor has wrong bDescriptorType", ext_hub_dev->constant.dev_addr);
          return false;
-@@ -903,23 +930,28 @@
+@@ -903,23 +945,28 @@
      return true;
  }
 
@@ -998,7 +1027,7 @@
      return true;
  }
 
-@@ -936,7 +968,7 @@
+@@ -936,7 +983,7 @@
      ESP_ERROR_CHECK(p_ext_hub_driver->constant.port_driver->req_process(ext_hub_dev->constant.ports[port_idx]));
  }
 
@@ -1007,7 +1036,7 @@
  {
      usb_transfer_t *ctrl_xfer = &ext_hub_dev->constant.ctrl_urb->transfer;
 
-@@ -946,8 +978,8 @@
+@@ -946,8 +993,8 @@
 
      assert(port_idx < ext_hub_dev->constant.hub_desc->bNbrPorts);
      assert(p_ext_hub_driver->constant.port_driver);
@@ -1018,9 +1047,23 @@
  }
 
  static bool device_control_request(ext_hub_dev_t *ext_hub_dev)
-@@ -965,8 +997,18 @@
-         transfer->num_bytes = sizeof(usb_setup_packet_t) + sizeof(usb_hub_descriptor_t);
+@@ -960,13 +1007,28 @@
+         USB_SETUP_PACKET_INIT_GET_STATUS((usb_setup_packet_t *)transfer->data_buffer);
+         transfer->num_bytes = sizeof(usb_setup_packet_t) + sizeof(usb_device_status_t);
          break;
+-    case EXT_HUB_STAGE_GET_HUB_DESCRIPTOR:
+-        USB_SETUP_PACKET_INIT_GET_HUB_DESCRIPTOR((usb_setup_packet_t *)transfer->data_buffer);
+-        transfer->num_bytes = sizeof(usb_setup_packet_t) + sizeof(usb_hub_descriptor_t);
+-        break;
++    case EXT_HUB_STAGE_GET_HUB_DESCRIPTOR: {
++        usb_setup_packet_t *setup = (usb_setup_packet_t *)transfer->data_buffer;
++        unsigned length = desc_lengths[ext_hub_dev->single_thread.desc_attempt];
++        if (sizeof(*setup) + length > transfer->data_buffer_size) return false;
++        USB_SETUP_PACKET_INIT_GET_HUB_DESCRIPTOR(setup);
++        setup->wLength = length;
++        transfer->num_bytes = sizeof(*setup) + length;
++        break;
++    }
      case EXT_HUB_STAGE_GET_HUB_STATUS:
 -        USB_SETUP_PACKET_INIT_GET_HUB_STATUS((usb_setup_packet_t *)transfer->data_buffer);
 -        transfer->num_bytes = sizeof(usb_setup_packet_t) + sizeof(usb_hub_status_t);
@@ -1039,7 +1082,7 @@
          break;
      default:
          // Should never occur
-@@ -983,10 +1025,32 @@
+@@ -983,10 +1045,32 @@
      return true;
  }
 
@@ -1072,7 +1115,7 @@
 
      // Check transfer status
      if (ctrl_xfer->status != USB_TRANSFER_STATUS_COMPLETED) {
-@@ -1014,8 +1078,7 @@
+@@ -1014,8 +1098,7 @@
          stage_pass =  true;
          break;
      case EXT_HUB_STAGE_CHECK_PORT_STATUS:
@@ -1082,10 +1125,60 @@
          break;
      default:
          // Should never occur
-@@ -1108,6 +1171,30 @@
+@@ -1084,6 +1167,45 @@
+     return call_proc_req_cb;
+ }
+
++// 只重送已經由 USBH 交回的 GET_HUB_DESCRIPTOR。取消、拔出、內容錯誤、
++// 送出失敗或已進入分配埠的階段都不重送，不會覆蓋另一筆控制傳輸。
++static bool descriptor_failure(ext_hub_dev_t *h)
++{
++    const usb_transfer_t *t = &h->constant.ctrl_urb->transfer;
++    bool check = h->single_thread.stage == EXT_HUB_STAGE_CHECK_HUB_DESCRIPTOR;
++    if (check && (t->status == USB_TRANSFER_STATUS_NO_DEVICE || t->status == USB_TRANSFER_STATUS_CANCELED)) return false;
++    bool retry = check && !h->constant.hub_desc && h->single_thread.desc_attempt + 1u < sizeof(desc_lengths) &&
++                 (t->status == USB_TRANSFER_STATUS_ERROR || t->status == USB_TRANSFER_STATUS_TIMED_OUT ||
++                  t->status == USB_TRANSFER_STATUS_STALL || t->status == USB_TRANSFER_STATUS_OVERFLOW ||
++                  (t->status == USB_TRANSFER_STATUS_COMPLETED &&
++                   t->actual_num_bytes < (int)(sizeof(usb_setup_packet_t) + sizeof(usb_hub_descriptor_t))));
++    if (retry) {
++        int devices;
++        // 只有第一座 Hub 才等待它穩定。有其他設備時不在 USB 主機任務加延遲。
++        if (usbh_devs_num(&devices) == ESP_OK && devices == 1) {
++            vTaskDelay(pdMS_TO_TICKS(10 * (h->single_thread.desc_attempt + 1)));
++        }
++    }
++    EXT_HUB_ENTER_CRITICAL();
++    bool gone = h->dynamic.flags.is_gone || h->dynamic.flags.waiting_release || h->dynamic.flags.waiting_free;
++    bool notify = false;
++    if (!gone && retry) {
++        h->single_thread.desc_attempt++;
++        h->single_thread.stage = EXT_HUB_STAGE_GET_HUB_DESCRIPTOR;
++        notify = _device_set_actions(h, DEV_ACTION_REQ);
++    } else if (!gone && !h->single_thread.desc_failed) {
++        h->single_thread.desc_failed = true;
++        atomic_fetch_add(&desc_failures, 1);
++    }
++    EXT_HUB_EXIT_CRITICAL();
++    if (gone) return true;  // 已排入釋放，不再追加 ERROR
++    if (!retry) return false;
++    ESP_LOGW(EXT_HUB_TAG, "[%u] 重讀 Hub 描述符 第 %u 次，要求 %u bytes",
++             h->constant.dev_addr, h->single_thread.desc_attempt + 1, desc_lengths[h->single_thread.desc_attempt]);
++    if (notify) p_ext_hub_driver->constant.proc_req_cb(false, p_ext_hub_driver->constant.proc_req_cb_arg);
++    return true;
++}
++
+ static void handle_device(ext_hub_dev_t *ext_hub_dev)
+ {
+     bool call_proc_req_cb;
+@@ -1108,6 +1230,34 @@
          break;
      }
 
++    if (!stage_pass && (ext_hub_dev->single_thread.stage == EXT_HUB_STAGE_GET_HUB_DESCRIPTOR ||
++                        ext_hub_dev->single_thread.stage == EXT_HUB_STAGE_CHECK_HUB_DESCRIPTOR) &&
++            descriptor_failure(ext_hub_dev)) return;
++
 +    if (ext_hub_dev->single_thread.stage == EXT_HUB_STAGE_CHECK_HUB_STATUS &&
 +            ext_hub_dev->single_thread.pending_irq) {
 +        // 某些 Hub 不支援整座狀態查詢，不能因此丟掉同一筆中斷內的埠通知。
@@ -1113,7 +1206,7 @@
      call_proc_req_cb = device_set_next_stage(ext_hub_dev, stage_pass);
 
      if (call_proc_req_cb) {
-@@ -1479,6 +1566,17 @@
+@@ -1479,6 +1629,17 @@
          ext_hub_dev->dynamic.action_flags = 0;
          ext_hub_dev->dynamic.flags.in_pending_list = 0;
 
@@ -1131,7 +1224,7 @@
          /* ---------------------------------------------------------------------
          Exit critical section to handle device action flags in their listed order
          --------------------------------------------------------------------- */
-@@ -1497,6 +1595,11 @@
+@@ -1497,6 +1658,11 @@
          }
          if (action_flags & DEV_ACTION_EP1_CLEAR) {
              handle_ep1_clear(ext_hub_dev);

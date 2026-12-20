@@ -33,7 +33,8 @@ enum { ESP_OK, ESP_ERR_INVALID_ARG, ESP_ERR_INVALID_STATE, ESP_ERR_NO_MEM, ESP_E
 struct usb_device_handle_s { uint8_t addr; };
 esp_err_t usbh_dev_get_addr(usb_device_handle_t h, uint8_t *addr) { *addr = h->addr; return ESP_OK; }
 static unsigned elapsed;
-static void vTaskDelay(unsigned ms) { elapsed += ms; }
+static void (*delay_hook)(void);
+static void vTaskDelay(unsigned ms) { elapsed += ms; if (delay_hook) delay_hook(); }
 unsigned s3_channels(void) { return 4; }
 #include "ext_port.c"
 
@@ -449,9 +450,111 @@ static void detach_with_completions(void)
     }
 }
 
+static ext_hub_dev_t *start_desc(int n)
+{
+    assert(!parents[n] && ext_hub_new_dev(hub[n].addr) == ESP_OK);
+    process_hub();
+    assert(ext_hub_get_handle(&hub[n], &parents[n]) == ESP_OK);
+    return parents[n];
+}
+
+static void gone_on_delay(void)
+{
+    delay_hook = NULL;
+    assert(ext_hub_dev_gone(1) == ESP_OK);
+}
+
+static void descriptor_retries(void)
+{
+    const uint8_t lengths[] = {7, 7, 9, 15};
+    const usb_transfer_status_t errors[] = {USB_TRANSFER_STATUS_STALL, USB_TRANSFER_STATUS_TIMED_OUT,
+        USB_TRANSFER_STATUS_ERROR, USB_TRANSFER_STATUS_OVERFLOW, USB_TRANSFER_STATUS_COMPLETED};
+    unsigned cases = 0;
+    // 先把第一座的第 1 口跑起來。第二座初始化失敗不能動到它或阻塞主機任務。
+    for (int n = 0; n < 2; n++) {
+        if (n) {
+            create_hub(0);
+            drain();
+            plug(&ports[0][0], true);
+            drain();
+        }
+        for (unsigned e = 0; e < sizeof errors / sizeof *errors; e++) for (int bad = 0; bad <= 4; bad++) {
+            ext_hub_dev_t *h = start_desc(n);
+            unsigned before = elapsed;
+            urb_t *urb = h->constant.ctrl_urb;
+            for (int attempt = 0; attempt < 4; attempt++) {
+                assert(h->single_thread.stage == EXT_HUB_STAGE_CHECK_HUB_DESCRIPTOR && urb->usb_host_inflight);
+                const usb_setup_packet_t *setup = (void *)urb->transfer.data_buffer;
+                int len = setup->wLength;
+                assert(setup->bmRequestType == 0xa0 && setup->bRequest == 6 && setup->wValue == 0x2900 && !setup->wIndex);
+                assert(len == lengths[attempt] && urb->transfer.num_bytes == (int)sizeof(*setup) + len);
+                assert(!s3_pending_ports() && !s3_hub_setup_failed());
+                usb_hub_descriptor_t desc = {.bDescLength = 9, .bDescriptorType = USB_CLASS_DESCRIPTOR_TYPE_HUB, .bNbrPorts = 4};
+                unsigned char *data = urb->transfer.data_buffer + sizeof(*setup);
+                memcpy(data, &desc, sizeof desc);
+                data[7] = 0;
+                data[8] = 255;
+                // 失敗時只交回 6 bytes，即使緩衝區殘留有效的表頭，也不能據此建埠。
+                int actual = attempt < bad ? 6 : len > 9 ? 9 : len;
+                finish_control(urb, attempt < bad ? errors[e] : USB_TRANSFER_STATUS_COMPLETED, len - actual);
+                process_hub();
+                if (attempt == bad) break;
+            }
+            unsigned retries = bad < 4 ? bad : 3;
+            assert(elapsed - before == (n ? 0 : 5 * retries * (retries + 1)));
+            assert(!urb->usb_host_inflight && s3_hub_setup_failed() == (bad == 4));
+            if (bad == 4) {
+                assert(h->single_thread.stage == EXT_HUB_STAGE_ERROR && !h->constant.ports && !s3_pending_ports());
+            } else {
+                assert(h->single_thread.stage == EXT_HUB_STAGE_IDLE && h->single_thread.maxchild == 4);
+                for (int i = 0; i < 4; i++) ports[n][i] = (port_test_t){.h = h->constant.ports[i]};
+                drain();
+                plug(&ports[n][3], true);
+                drain();
+                assert(ports[n][3].ready == 1);
+            }
+            remove_hub(n);
+            assert(!s3_hub_setup_failed() && !s3_failed_ports() && !s3_pending_ports());
+            if (n) assert(ports[0][0].ready == 1 && ports[0][0].resets == 2 && !ports[0][0].disables);
+            cases++;
+        }
+        if (n) remove_hub(0);
+    }
+    // 中止或拔出不重送，也不當成尚在場的故障 Hub。
+    for (int i = 0; i < 2; i++) {
+        ext_hub_dev_t *h = start_desc(0);
+        finish_control(h->constant.ctrl_urb, i ? USB_TRANSFER_STATUS_NO_DEVICE : USB_TRANSFER_STATUS_CANCELED, 0);
+        process_hub();
+        assert(h->single_thread.stage == EXT_HUB_STAGE_ERROR && !h->single_thread.desc_attempt);
+        assert(!s3_hub_setup_failed());
+        remove_hub(0);
+    }
+    unsigned old = frees;
+    ext_hub_dev_t *h = start_desc(0);
+    finish_control(h->constant.ctrl_urb, USB_TRANSFER_STATUS_STALL, 0);
+    delay_hook = gone_on_delay;  // 在第一次失敗和重送之間拔掉
+    process_hub();
+    assert(!delay_hook && frees == old + 1 && !s3_hub_setup_failed());
+    parents[0] = NULL;
+
+    // 提交失敗沒有待收的完成事件。每座獨立計數，拔掉其中一座不能清空另一座。
+    fail_ctrl = true;
+    for (int i = 0; i < 2; i++) {
+        h = start_desc(i);
+        assert(h->single_thread.stage == EXT_HUB_STAGE_ERROR && !h->single_thread.desc_attempt);
+        assert(!h->constant.ctrl_urb->usb_host_inflight && s3_hub_setup_failed());
+    }
+    fail_ctrl = false;
+    remove_hub(0);
+    assert(s3_hub_setup_failed());
+    remove_hub(1);
+    assert(!s3_hub_setup_failed() && !open_hubs);
+    printf("S3-A Hub 描述符長度與重試通過 %u 組，取消、拔出與雙 Hub 錯誤回收通過\n", cases);
+}
+
 static void setup_failure(void)
 {
-    // 只收到部分描述符、宣告長度太短，或者在配置埠列表／各個埠時耗盡記憶體。
+    // 類型錯誤、宣告長度太短，或者在配置埠列表／各個埠時耗盡記憶體，都不能重新提交。
     for (int i = -2; i < 5; i++) {
         assert(ext_hub_new_dev(1) == ESP_OK);
         process_hub();
@@ -461,11 +564,13 @@ static void setup_failure(void)
                                      .bDescriptorType = USB_CLASS_DESCRIPTOR_TYPE_HUB, .bNbrPorts = 4};
         urb_t *urb = h->constant.ctrl_urb;
         memcpy(urb->transfer.data_buffer + sizeof(usb_setup_packet_t), &desc, sizeof desc);
-        finish_control(urb, USB_TRANSFER_STATUS_COMPLETED, i == -2 ? 1 : 0);
+        if (i == -2) urb->transfer.data_buffer[sizeof(usb_setup_packet_t) + 1] = 0;
+        finish_control(urb, USB_TRANSFER_STATUS_COMPLETED, 0);
         allocations_left = i;
         process_hub();
         allocations_left = -1;
         assert(h->single_thread.stage == EXT_HUB_STAGE_ERROR && !h->constant.ports);
+        assert(!h->single_thread.desc_attempt && s3_hub_setup_failed());
         assert(!h->single_thread.maxchild && !s3_pending_ports());
         remove_hub(0);
     }
@@ -1019,6 +1124,7 @@ int main(void)
     detach_while_recycling();
     detach_with_completions();
     setup_failure();
+    descriptor_retries();
     control_errors();
     disable_readback();
     probe_readback();
