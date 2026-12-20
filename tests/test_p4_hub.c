@@ -1,0 +1,1219 @@
+// 真正的 IDF 下游口佇列與狀態機。Hub 的控制傳輸完成事件由測試回送，每個請求只能回一次。
+#include <assert.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/queue.h>
+
+#define CONFIG_USB_HOST_HUB_MULTI_LEVEL 1
+#define CONFIG_USB_HOST_EXT_PORT_RESET_RECOVERY_DELAY_MS 100
+#define ESP_STATIC_ASSERT _Static_assert
+#define ESP_LOGD(...) ((void)0)
+#define ESP_LOGI(tag, ...) do { if (0) printf(__VA_ARGS__); } while (0)
+#define ESP_LOGW ESP_LOGI
+#define ESP_LOGE ESP_LOGI
+#define ESP_ERROR_CHECK(x) assert((x) == ESP_OK)
+static int allocations_left = -1;
+static void *test_calloc(size_t n, size_t size)
+{
+    if (allocations_left == 0) return NULL;
+    if (allocations_left > 0) allocations_left--;
+    return calloc(n, size);
+}
+#define heap_caps_calloc(n, size, caps) test_calloc(n, size)
+#define heap_caps_free free
+#define pdMS_TO_TICKS(ms) (ms)
+typedef int esp_err_t;
+enum { ESP_OK, ESP_ERR_INVALID_ARG, ESP_ERR_INVALID_STATE, ESP_ERR_NO_MEM, ESP_ERR_NOT_ALLOWED,
+       ESP_ERR_NOT_FINISHED, ESP_ERR_NOT_SUPPORTED, ESP_ERR_INVALID_SIZE, ESP_ERR_NOT_FOUND };
+#include "ext_port.h"
+struct usb_device_handle_s { uint8_t addr; };
+esp_err_t usbh_dev_get_addr(usb_device_handle_t h, uint8_t *addr) { *addr = h->addr; return ESP_OK; }
+static unsigned elapsed;
+static void vTaskDelay(unsigned ms) { elapsed += ms; }
+#include "ext_port.c"
+
+#include "p4_hub_mocks.h"
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#define handle_port_status hub_handle_port_status
+#include "ext_hub.c"
+#undef handle_port_status
+#pragma GCC diagnostic pop
+
+static uint32_t changed;
+static esp_err_t changed_port(void *p) { changed |= 1U << (uintptr_t)p; return ESP_OK; }
+static const ext_port_driver_api_t mock = {.get_status = changed_port};
+static ext_hub_dev_t *parents[2];
+static bool hub_scheduled;
+static bool hub_cb(bool isr, void *arg) { (void)isr; (void)arg; hub_scheduled = true; return false; }
+static void process_hub(void)
+{
+    assert(hub_scheduled && ext_hub_process() == ESP_OK);
+    assert(TAILQ_EMPTY(&p_ext_hub_driver->dynamic.ext_hubs_pending_tailq));
+    hub_scheduled = false;
+}
+
+static void bitmap(void)
+{
+    ext_hub_dev_t h = {.constant.ports = (ext_port_hdl_t[31]){0}};
+    for (int i = 0; i < 31; i++) h.constant.ports[i] = (void *)(uintptr_t)(i + 1);
+    h.single_thread.maxchild = 4;
+    device_status_change_handle(&h, (uint8_t[]){0xFE}, 1);        // 4 個埠同時變化，忽略保留位
+    assert(changed == 0x1e && !arms);
+    changed = 0;
+    device_status_change_handle(&h, (uint8_t[]){0x80}, 1);
+    device_status_change_handle(&h, (uint8_t[]){0}, 1);
+    assert(!changed && arms == 2);
+    h.single_thread.maxchild = 31;
+    device_status_change_handle(&h, (uint8_t[]){0, 1, 0x10, 0x80}, 4);
+    assert(changed == 0x80100100U && arms == 2);
+}
+
+typedef struct {
+    ext_port_hdl_t h;
+    usb_port_status_t status;
+    int resets, fail, ready, transient, disables;
+    int short_reads, bad_reads, bad_resets, bad_clears, bad_disables;
+    unsigned inject_at, inject_status, inject_change;
+    unsigned slow_polls, polls_left, reset_end;
+    bool missing_change, skip, enum_error, second_fail, stuck, no_ep0, slow_free;
+    bool echo_connection, unplug_on_disable, fail_after_disable, sticky, lost_disable_ack;
+} port_test_t;
+static port_test_t ports[2][4];
+static ext_port_hdl_t request_port, event_port, late_recycle;
+static unsigned power_sets;
+static unsigned power_mode, attached_on_power;
+static ext_port_parent_request_data_t request;
+static ext_port_event_t event;
+
+static port_test_t *port(ext_port_hdl_t h)
+{
+    return &ports[h->constant.parent_dev_addr - 1][h->constant.port_num - 1];
+}
+
+static bool scheduled, removing;
+static unsigned detached, changes[2];
+static void process_cb(void *arg) { (void)arg; scheduled = true; }
+
+// hub_process() 只在驅動主動請求時處理埠，同一輪多次請求會合併。
+static void process_pending(void)
+{
+    assert(scheduled);
+    scheduled = false;
+    assert(ext_port_process() == ESP_OK);
+}
+static void event_cb(ext_port_hdl_t h, ext_port_event_data_t *e, void *arg)
+{
+    (void)arg;
+    if (removing) {
+        assert(e->event == EXT_PORT_DISCONNECTED && !(detached & (1U << h->constant.port_num)));
+        detached |= 1U << h->constant.port_num;
+        return;
+    }
+    assert(!event_port);
+    if (port(h)->slow_polls && e->event != EXT_PORT_DISCONNECTED) {
+        // 兩次重置皆須從「已結束」起算。若 100 ms 只是下令前後的等待，就不能通過。
+        assert(!port(h)->polls_left && port(h)->reset_end);
+        assert(elapsed - port(h)->reset_end == CONFIG_USB_HOST_EXT_PORT_RESET_RECOVERY_DELAY_MS);
+        port(h)->reset_end = 0;
+    }
+    if (e->event == EXT_PORT_CONNECTED && port(h)->no_ep0) {
+        assert(port_disable(h) == ESP_OK);  // 對齊 hub.c 的 new_ds_dev_err，同步 disable 且不會有回收回呼
+        return;
+    }
+    event_port = h;
+    event = e->event;
+}
+static esp_err_t request_cb(ext_port_hdl_t h, ext_port_parent_request_data_t *data, void *arg)
+{
+    esp_err_t ret = ext_hub_request(h, data, arg);
+    if (data->type == EXT_PORT_PARENT_REQ_PROC_COMPLETED || ret != ESP_OK) return ret;
+    assert(!request_port);
+    request_port = h;
+    request = *data;
+    return ESP_OK;
+}
+
+static void change(port_test_t *p)
+{
+    changes[p->h->constant.parent_dev_addr - 1] |= 1U << p->h->constant.port_num;
+}
+
+static void report_changes(void)
+{
+    for (int i = 0; i < 2; i++) {
+        if (!changes[i]) continue;
+        finish_irq(parents[i]->constant.ep_in_hdl, USB_TRANSFER_STATUS_COMPLETED, changes[i]);
+        changes[i] = 0;
+        process_hub();
+    }
+}
+
+static void plug(port_test_t *p, bool connected)
+{
+    p->status.wPortStatus.PORT_CONNECTION = connected;
+    p->status.wPortStatus.PORT_ENABLE = 0;
+    p->status.wPortChange.C_PORT_CONNECTION = 1;
+    change(p);
+}
+
+static void finish_control(urb_t *urb, usb_transfer_status_t status, int missing)
+{
+    assert(urb->usb_host_inflight);
+    urb->usb_host_inflight = false;
+    urb->transfer.status = status;
+    urb->transfer.actual_num_bytes = urb->transfer.num_bytes - missing;
+    urb->transfer.callback(&urb->transfer);
+}
+
+static bool control_done(ext_port_hdl_t h, usb_transfer_status_t status, int missing)
+{
+    ext_hub_dev_t *parent = ext_port_get_context(h);
+    urb_t *urb = parent->constant.ctrl_urb;
+    const usb_setup_packet_t *setup = (void *)urb->transfer.data_buffer;
+    assert(setup->wIndex == h->constant.port_num && setup->bRequest == request.control.req);
+    assert(setup->wValue == request.control.feature);
+    if (request.control.req == USB_B_REQUEST_HUB_GET_PORT_STATUS) {
+        usb_port_status_t s = port(h)->status;
+        if (missing) s.wPortStatus.PORT_CONNECTION = 1; // 模擬緩衝區殘留舊的連接位
+        memcpy(urb->transfer.data_buffer + sizeof(*setup), &s, sizeof s);
+    }
+    finish_control(urb, status, missing);
+    process_hub();
+    return parent->single_thread.stage == EXT_HUB_STAGE_IDLE;
+}
+
+// 接著的裝置在真正通電時才送出連接變化。整組上電會一次改變其餘埠的狀態。
+static void power_up(port_test_t *p, unsigned i)
+{
+    p->status.wPortStatus.PORT_POWER = 1;
+    if (attached_on_power & (1u << i)) {
+        p->status.wPortStatus.PORT_CONNECTION = 1;
+        p->status.wPortChange.C_PORT_CONNECTION = 1;
+    }
+}
+
+static void reply(void)
+{
+    ext_port_hdl_t h = request_port;
+    request_port = NULL;
+    port_test_t *p = port(h);
+    usb_port_status_t *s = &p->status;
+    int feature = request.control.feature;
+    if (request.control.req == USB_B_REQUEST_HUB_GET_PORT_STATUS) {
+        if (p->polls_left && !--p->polls_left) {
+            p->reset_end = elapsed;
+            s->wPortStatus.PORT_RESET = 0;
+            s->wPortStatus.PORT_ENABLE = 1;
+            s->wPortChange.C_PORT_RESET = !p->missing_change;
+        }
+        if (p->inject_at && !--p->inject_at) {
+            s->wPortChange.val |= p->inject_change;
+            s->wPortStatus.val = (s->wPortStatus.val & ~31u) | p->inject_status;
+        }
+        if (p->short_reads) {
+            p->short_reads--;
+            assert(control_done(h, USB_TRANSFER_STATUS_COMPLETED, 1 + p->short_reads));
+        } else if (p->bad_reads) {
+            p->bad_reads--;
+            assert(control_done(h, USB_TRANSFER_STATUS_ERROR, 0));
+        } else assert(control_done(h, USB_TRANSFER_STATUS_COMPLETED, 0));
+        return;
+    }
+    if (request.control.req == USB_B_REQUEST_HUB_SET_PORT_FEATURE) {
+        if (feature == USB_FEATURE_PORT_POWER) {
+            // 部分 Hub 可能拒絕重複上電，不能讓其餘已通電的口重送 SET_FEATURE。
+            if (attached_on_power) assert(!s->wPortStatus.PORT_POWER);
+            power_sets++;
+            for (unsigned i = 0; i < 4; i++) {
+                if (power_mode == 0 || i + 1 == h->constant.port_num) power_up(&ports[h->constant.parent_dev_addr - 1][i], i);
+            }
+        } else {
+            assert(feature == USB_FEATURE_PORT_RESET);
+            if (p->bad_resets) {
+                p->bad_resets--;
+                assert(control_done(h, USB_TRANSFER_STATUS_STALL, 0));
+                return;
+            }
+            p->resets++;
+            bool ok = p->resets > p->fail && !(p->second_fail && p->resets > 1) && !p->stuck;
+            s->wPortStatus.PORT_RESET = p->stuck;
+            s->wPortStatus.PORT_ENABLE = ok;
+            s->wPortChange.C_PORT_RESET = ok && !p->missing_change;
+            if (p->slow_polls) {
+                p->polls_left = p->slow_polls + 1;
+                s->wPortStatus.PORT_RESET = 1;
+                s->wPortStatus.PORT_ENABLE = s->wPortChange.C_PORT_RESET = 0;
+            }
+        }
+    } else {
+        assert(request.control.req == USB_B_REQUEST_HUB_CLEAR_FEATURE);
+        if (feature == USB_FEATURE_PORT_ENABLE) {
+            if (p->bad_disables) {
+                p->bad_disables--;
+                assert(control_done(h, USB_TRANSFER_STATUS_ERROR, 0));
+                return;
+            }
+            p->disables++;
+            if (p->fail_after_disable) p->bad_reads = 3;
+            s->wPortStatus.PORT_ENABLE = 0;
+            if (p->lost_disable_ack) {
+                p->lost_disable_ack = false;
+                assert(control_done(h, USB_TRANSFER_STATUS_TIMED_OUT, 0));
+                return;
+            }
+            if (p->unplug_on_disable) s->wPortStatus.PORT_CONNECTION = 0;
+            if (p->echo_connection || p->unplug_on_disable) s->wPortChange.C_PORT_CONNECTION = 1;
+        } else if (p->bad_clears) {
+            p->bad_clears--;
+            assert(control_done(h, USB_TRANSFER_STATUS_TIMED_OUT, 0));
+            return;
+        } else if (!p->sticky) s->wPortChange.val &= ~(1U << (feature - USB_FEATURE_C_PORT_CONNECTION));
+    }
+    assert(control_done(h, USB_TRANSFER_STATUS_COMPLETED, 0));
+}
+
+static void drain(void)
+{
+    report_changes();
+    for (int steps = 0; p4_pending_ports() || event_port || request_port || late_recycle; steps++) {
+        assert(steps < 1200);
+        if (scheduled) process_pending();
+        else assert(request_port || event_port || late_recycle);
+        if (event_port) {
+            ext_port_hdl_t h = event_port;
+            port_test_t *p = port(h);
+            event_port = NULL;
+            if (event == EXT_PORT_DISCONNECTED) {
+                assert(!p->no_ep0);
+                p->ready = 0;
+                if (p->slow_free) late_recycle = h;
+                else assert(port_recycle(h) == ESP_OK);
+            } else if (event == EXT_PORT_CONNECTED) {
+                assert(port_reset(h) == ESP_OK);
+            } else {
+                assert(event == EXT_PORT_RESET_COMPLETED);
+                if (p->skip || p->enum_error || p->transient) {
+                    if (p->transient) p->transient--;
+                    if (p->skip) assert(p4_skip_port(h->constant.parent_dev_hdl, h->constant.port_num));
+                    assert(port_disable(h) == ESP_OK);
+                } else {
+                    assert(port_active(h) == ESP_OK);
+                    p->ready++;
+                }
+            }
+        }
+        if (request_port) reply();
+        if (late_recycle && !late_recycle->action_flags && !late_recycle->flags.status_outdated && !late_recycle->flags.status_lock) {
+            assert(late_recycle == get_port_from_pending_list() && late_recycle->flags.waiting_recycle);
+            assert(port_recycle(late_recycle) == ESP_OK);
+            late_recycle = NULL;
+        }
+    }
+    assert(!get_port_from_pending_list());
+}
+
+static void create_hub_timed(int n, uint8_t power_delay)
+{
+    assert(!parents[n] && ext_hub_new_dev(hub[n].addr) == ESP_OK);
+    process_hub();
+    assert(ext_hub_get_handle(&hub[n], &parents[n]) == ESP_OK);
+    ext_hub_dev_t *parent = parents[n];
+    assert(parent->single_thread.stage == EXT_HUB_STAGE_CHECK_HUB_DESCRIPTOR);
+    usb_hub_descriptor_t desc = {.bDescLength = 9, .bDescriptorType = USB_CLASS_DESCRIPTOR_TYPE_HUB,
+                                 .bNbrPorts = 4, .bPwrOn2PwrGood = power_delay};
+    desc.wHubCharacteristics.power_switching = power_mode;
+    urb_t *urb = parent->constant.ctrl_urb;
+    memcpy(urb->transfer.data_buffer + sizeof(usb_setup_packet_t), &desc, sizeof desc);
+    finish_control(urb, USB_TRANSFER_STATUS_COMPLETED, 0);
+    process_hub();
+    assert(parent->single_thread.stage == EXT_HUB_STAGE_IDLE && parent->single_thread.maxchild == 4);
+    for (int i = 0; i < 4; i++) ports[n][i] = (port_test_t){.h = parent->constant.ports[i]};
+}
+
+static void create_hub(int n) { create_hub_timed(n, 0); }
+
+static void unplug_hub(int n)
+{
+    ext_hub_dev_t *parent = parents[n];
+    if (parent->constant.ep_in_hdl->pending) finish_irq(parent->constant.ep_in_hdl, USB_TRANSFER_STATUS_NO_DEVICE, 0);
+    if (parent->constant.ctrl_urb->usb_host_inflight) finish_control(parent->constant.ctrl_urb, USB_TRANSFER_STATUS_NO_DEVICE, 0);
+    assert(ext_hub_dev_gone(hub[n].addr) == ESP_OK);
+}
+
+static void remove_hub(int n)
+{
+    unsigned old = frees;
+    detached = 0;
+    removing = true;
+    unplug_hub(n);
+    process_hub();
+    removing = false;
+    for (int i = 1; i <= 4; i++) {
+        if (detached & (1U << i)) assert(ext_hub_port_recycle(parents[n], i) == ESP_OK);
+    }
+    if (detached) process_hub();
+    assert(frees == old + 1);
+    parents[n] = NULL;
+}
+
+static void cold_power_modes(void)
+{
+    const unsigned expected_sets[] = {1, 4, 0};  // 整組、逐口、常供電
+    const uint8_t delays[] = {0, 50, 115};
+    unsigned cases = 0;
+    for (power_mode = 0; power_mode <= 2; power_mode++)
+    for (int speed = 0; speed < 2; speed++)
+    for (int delay = 0; delay < 3; delay++)
+    for (unsigned mask = 1; mask <= 15; mask++) {
+        create_hub_timed(0, delays[delay]);
+        power_sets = 0;
+        attached_on_power = mask;
+        for (unsigned i = 0; i < 4; i++) {
+            ports[0][i].status.wPortStatus.PORT_LOW_SPEED = speed;
+            if (power_mode == 2) power_up(&ports[0][i], i);
+        }
+        drain();
+        assert(power_sets == expected_sets[power_mode] && !p4_failed_ports());
+        for (unsigned i = 0; i < 4; i++) {
+            int present = (mask >> i) & 1;
+            assert(ports[0][i].ready == present && ports[0][i].resets == 2 * present);
+        }
+        remove_hub(0);
+        cases++;
+    }
+    attached_on_power = power_mode = 0;
+    assert(cases == 270);
+    printf("P4 三種供電與四口冷啟動通過 %u 組\n", cases);
+}
+
+// 兩台裝置的埠與速率彼此獨立。第一台有時排在故障口後面，也必須完成。
+// 只驗證 USBH 交接到 active，鍵鼠實際報告由真板測試確認。
+static void pair_ports(void)
+{
+    unsigned count = 0;
+    for (int fixed = 0; fixed < 4; fixed++) for (int other = 0; other < 4; other++) {
+        if (fixed == other) continue;
+        for (unsigned speeds = 0; speeds < 4; speeds++) for (int hot = 0; hot < 2; hot++)
+        for (int fails = 0; fails <= 3; fails++) for (int late = 0; late < 2; late++) {
+            create_hub(0);
+            port_test_t *a = &ports[0][fixed], *b = &ports[0][other];
+            a->status.wPortStatus.PORT_LOW_SPEED = speeds & 1;
+            b->status.wPortStatus.PORT_LOW_SPEED = speeds >> 1;
+            a->status.wPortStatus.PORT_CONNECTION = 1;
+            b->transient = fails;
+            b->slow_free = late;
+            if (hot) {
+                drain();
+                assert(a->ready == 1 && a->resets == 2);
+                plug(b, true);
+            } else b->status.wPortStatus.PORT_CONNECTION = 1;
+            drain();
+            assert(a->ready == 1 && a->resets == 2 && !a->disables);
+            assert(b->ready == (fails < 3) && b->resets == (fails < 3 ? 2 * (fails + 1) : 6));
+            assert(p4_failed_ports() == (fails == 3) && !p4_pending_ports());
+            plug(b, false);
+            drain();
+            assert(!b->ready && !p4_failed_ports() && !p4_pending_ports());
+            plug(b, true);
+            drain();
+            assert(a->ready == 1 && a->resets == 2 && !a->disables && b->ready == 1);
+            remove_hub(0);
+            assert(!p4_failed_ports() && !p4_pending_ports() && !late_recycle);
+            count++;
+        }
+    }
+    assert(count == 768);
+    printf("P4 雙裝置四口互換、混合速率與故障口拔插通過 %u 組\n", count);
+}
+
+static void slow_reset_recovery(void)
+{
+    const unsigned polls[] = {1, 6, 11, 32, 40};
+    unsigned cases = 0;
+    for (int i = 0; i < 4; i++) for (int ls = 0; ls < 2; ls++) for (int missing = 0; missing < 2; missing++)
+    for (size_t k = 0; k < sizeof polls / sizeof *polls; k++) {
+        create_hub(0);
+        port_test_t *p = &ports[0][i];
+        p->status.wPortStatus.PORT_CONNECTION = 1;
+        p->status.wPortStatus.PORT_LOW_SPEED = ls;
+        p->missing_change = missing;
+        p->slow_polls = polls[k];
+        elapsed = 0;
+        drain();
+        assert(p->ready == 1 && p->resets == 2 && !p->reset_end);
+        assert(elapsed == 400 + 2 * (10 + polls[k] * 10 + CONFIG_USB_HOST_EXT_PORT_RESET_RECOVERY_DELAY_MS));
+        assert(!p4_failed_ports() && !p4_pending_ports());
+        remove_hub(0);
+        cases++;
+    }
+    assert(cases == 80);
+    printf("P4 慢重置完成後的恢復時間通過 %u 組\n", cases);
+}
+
+static void detach_while_recycling(void)
+{
+    // 第 1 口已通知斷線，在 EP0 回收前拔掉整座 Hub，第 2 口仍有一個使用中的鍵鼠。
+    for (int order = 0; order < 3; order++) {
+        create_hub(0);
+        ext_hub_dev_t *parent = parents[0];
+        for (int i = 0; i < 4; i++) {
+            ports[0][i].status.wPortStatus.PORT_CONNECTION = i < 2;
+        }
+        drain();
+        assert(ports[0][0].ready && ports[0][1].ready);
+        plug(&ports[0][0], false);
+        report_changes();
+        for (int i = 0; i < 10 && !event_port; i++) {
+            process_pending();
+            if (request_port) reply();
+        }
+        assert(event_port == ports[0][0].h && event == EXT_PORT_DISCONNECTED);
+        event_port = NULL;
+        frees = 0;
+        if (order == 1) assert(ext_hub_port_recycle(parent, 1) == ESP_OK); // RECYCLE 已排入
+        unplug_hub(0);
+        if (order == 2) assert(ext_hub_port_recycle(parent, 1) == ESP_OK); // RELEASE 已排入
+        process_hub();
+        assert(event_port == ports[0][1].h && event == EXT_PORT_DISCONNECTED);
+        event_port = NULL;
+        assert(!frees && parent->single_thread.maxchild == (order ? 1u : 2u));
+        if (order == 0) assert(ext_hub_port_recycle(parent, 1) == ESP_OK); // RELEASE 先執行
+        assert(ext_hub_port_recycle(parent, 2) == ESP_OK);
+        process_hub();
+        parents[0] = NULL;
+        assert(frees == 1 && !p4_pending_ports() && !p4_failed_ports());
+    }
+    // 兩座 Hub 在同一輪排隊，首埠正等控制傳輸時整座消失，另一座沒有新中斷仍須能繼續。
+    create_hub(0);
+    create_hub(1);
+    ports[1][3].status.wPortStatus.PORT_CONNECTION = 1;
+    process_pending();
+    assert(request_port == ports[0][0].h && !scheduled);
+    request_port = NULL;
+    remove_hub(0);
+    assert(scheduled && p4_pending_ports() == 4);
+    drain();
+    assert(ports[1][3].ready == 1);
+    remove_hub(1);
+}
+
+static void detach_with_completions(void)
+{
+    // 回覆已在佇列中，同一輪又收到實體拔出。不得再提交要求或要求第二次釋放。
+    create_hub(0);
+    process_pending();
+    assert(request_port == ports[0][0].h);
+    request_port = NULL;
+    finish_control(parents[0]->constant.ctrl_urb, USB_TRANSFER_STATUS_COMPLETED, 0);
+    remove_hub(0);
+    assert(!p4_pending_ports());
+    for (int i = 0; i < 3; i++) {
+        create_hub(0);
+        drain();
+        finish_irq(parents[0]->constant.ep_in_hdl, USB_TRANSFER_STATUS_COMPLETED, i);
+        remove_hub(0);
+        assert(!p4_pending_ports());
+    }
+    // Hub 描述符尚未送出、傳輸中或回覆待處理，三種順序都沒有已配置的埠。
+    for (int i = 0; i < 3; i++) {
+        assert(ext_hub_new_dev(1) == ESP_OK);
+        assert(ext_hub_get_handle(&hub[0], &parents[0]) == ESP_OK);
+        if (i) process_hub();
+        if (i == 2) finish_control(parents[0]->constant.ctrl_urb, USB_TRANSFER_STATUS_COMPLETED, 0);
+        remove_hub(0);
+        assert(!p4_pending_ports());
+    }
+}
+
+static void setup_failure(void)
+{
+    // 只收到部分描述符、宣告長度太短，或者在配置埠列表／各個埠時耗盡記憶體。
+    for (int i = -2; i < 5; i++) {
+        assert(ext_hub_new_dev(1) == ESP_OK);
+        process_hub();
+        assert(ext_hub_get_handle(&hub[0], &parents[0]) == ESP_OK);
+        ext_hub_dev_t *h = parents[0];
+        usb_hub_descriptor_t desc = {.bDescLength = i == -1 ? 2 : 9,
+                                     .bDescriptorType = USB_CLASS_DESCRIPTOR_TYPE_HUB, .bNbrPorts = 4};
+        urb_t *urb = h->constant.ctrl_urb;
+        memcpy(urb->transfer.data_buffer + sizeof(usb_setup_packet_t), &desc, sizeof desc);
+        finish_control(urb, USB_TRANSFER_STATUS_COMPLETED, i == -2 ? 1 : 0);
+        allocations_left = i;
+        process_hub();
+        allocations_left = -1;
+        assert(h->single_thread.stage == EXT_HUB_STAGE_ERROR && !h->constant.ports);
+        assert(!h->single_thread.maxchild && !p4_pending_ports());
+        remove_hub(0);
+    }
+}
+
+static void control_errors(void)
+{
+    create_hub(0);
+    port_test_t *a = ports[0], *b = a + 1, *c = a + 2, *d = a + 3;
+    // 短包不能拿殘留的連接位枚舉。後續同一埠的不同請求各有自己的一輪重試。
+    a->short_reads = 2;
+    b->status.wPortStatus.PORT_CONNECTION = 1;
+    b->bad_resets = b->bad_clears = 2;
+    c->bad_reads = 3;
+    c->status.wPortStatus.PORT_ENABLE = 1;  // 前兩次關口失敗，複查仍啟用
+    c->bad_disables = 2;
+    d->status.wPortStatus.PORT_CONNECTION = 1;
+    elapsed = 0;
+    drain();
+    assert(!a->short_reads && !a->ready && !a->resets && !a->disables);
+    assert(!b->bad_resets && !b->bad_clears && b->resets == 2 && b->ready == 1);
+    assert(!c->bad_reads && !c->bad_disables && c->disables == 1 && !c->ready);
+    // 新讀值已確認第 3 口有供電且沒有裝置，不應再為它重連整座 Hub。
+    assert(d->ready == 1 && d->resets == 2 && !p4_failed_ports());
+    // 第三口也須等供電穩定。成功 Reset 等 10+100 ms，兩筆失敗的 Reset 各只等首次輪詢，另有 11 次退避。
+    assert(elapsed == 4 * 100 + 4 * 110 + 2 * 10 + 11 * 10);
+    plug(c, true);
+    drain();
+    assert(c->ready && !p4_failed_ports());
+    // 已有設備，等它較晚釋放 EP0。兩個正常埠的重置次數不能增加。
+    c->slow_free = true;
+    c->short_reads = 3;
+    change(c);
+    drain();
+    assert(!c->ready && c->disables == 2 && p4_failed_ports() == 1);
+    assert(b->ready && b->resets == 2 && d->ready && d->resets == 2);
+    plug(c, false);
+    drain();
+    assert(!p4_failed_ports());
+    // 枚舉失敗的關口已成功，後續查詢連敗，不能重複關口或一直等 USBH。
+    c->enum_error = c->fail_after_disable = true;
+    plug(c, true);
+    drain();
+    assert(c->disables == 3 && !c->ready && p4_failed_ports() == 1);
+    remove_hub(0);
+    // 取消、拔掉或父裝置正在釋放，直接交回 Hub 驅動，不排入重試。
+    const usb_transfer_status_t aborts[] = {USB_TRANSFER_STATUS_CANCELED, USB_TRANSFER_STATUS_NO_DEVICE};
+    for (int i = 0; i < 2; i++) {
+        create_hub(0);
+        process_pending();
+        assert(request_port == a->h && !scheduled);
+        request_port = NULL;
+        assert(!control_done(a->h, aborts[i], 0));
+        assert(!scheduled && !p4_failed_ports());
+        remove_hub(0);
+    }
+}
+
+// 只走驅動送出的實際控制請求。讀取失敗後要先關同一口，再用全新的回覆判斷能否放行。
+static void expect_control(port_test_t *p, usb_hub_class_request_t req, uint8_t feature)
+{
+    process_pending();
+    assert(request_port == p->h && request.control.req == req && request.control.feature == feature);
+    request_port = NULL;
+}
+
+static void lose_disable(port_test_t *p)
+{
+    expect_control(p, USB_B_REQUEST_HUB_CLEAR_FEATURE, USB_FEATURE_PORT_ENABLE);
+    assert(control_done(p->h, USB_TRANSFER_STATUS_TIMED_OUT, 0));
+}
+
+static void start_isolation(port_test_t *p)
+{
+    for (int i = 0; i < 3; i++) {
+        expect_control(p, USB_B_REQUEST_HUB_GET_PORT_STATUS, 0);
+        assert(control_done(p->h, USB_TRANSFER_STATUS_STALL, 0));
+    }
+    lose_disable(p);
+}
+
+// 用取消、拔出、異常長度和裝置仍在使用位址 0 的回覆，驗證不可放行下一個埠。
+static void disable_readback(void)
+{
+    port_test_t *p = ports[0] + 1, *q = p + 1;
+    enum { ENABLED, RESETTING, SUSPENDED, SHORT, OVERSIZE, ERROR, CANCELED, GONE,
+           BUSY_THEN_OK, SHORT_THEN_OK, ERROR_THEN_OK, READBACK_CASES };
+    for (int k = 0; k < READBACK_CASES; k++) {
+        create_hub(0);
+        ports[0][0].status.wPortStatus.PORT_CONNECTION = 1;
+        drain();
+        change(p);
+        plug(q, true);
+        report_changes();
+        start_isolation(p);
+        const bool safe = k >= BUSY_THEN_OK;
+        for (int i = 0; i < 3; i++) {
+            expect_control(p, USB_B_REQUEST_HUB_GET_PORT_STATUS, 0);
+            assert(!q->resets && !q->ready);
+            const bool final = i == 2 || k == CANCELED || k == GONE;
+            const bool busy = k <= SUSPENDED || (k == BUSY_THEN_OK && !final);
+            p->status.wPortStatus.PORT_ENABLE = k == ENABLED || (k == BUSY_THEN_OK && !final);
+            p->status.wPortStatus.PORT_RESET = k == RESETTING;
+            p->status.wPortStatus.PORT_SUSPEND = k == SUSPENDED;
+            usb_transfer_status_t status = USB_TRANSFER_STATUS_COMPLETED;
+            if (k == ERROR || (k == ERROR_THEN_OK && !final)) status = USB_TRANSFER_STATUS_ERROR;
+            if (k == CANCELED) status = USB_TRANSFER_STATUS_CANCELED;
+            if (k == GONE) status = USB_TRANSFER_STATUS_NO_DEVICE;
+            int missing = k == OVERSIZE ? -1 : k == SHORT || (k == SHORT_THEN_OK && !final);
+            assert(control_done(p->h, status, missing) == (!final || safe));
+            if (final) break;
+            if (busy) lose_disable(p);
+        }
+        if (safe) {
+            drain();
+            assert(q->ready == 1 && q->resets == 2 && !p4_pending_ports() && !p4_failed_ports());
+            plug(p, true);
+            drain();
+            assert(p->ready == 1 && q->resets == 2 && !p4_failed_ports());
+        } else {
+            assert(!q->resets && !scheduled && p4_pending_ports() == 2 && p4_failed_ports() == (k < CANCELED));
+        }
+        assert(ports[0][0].ready == 1 && ports[0][0].resets == 2);
+        remove_hub(0);
+        assert(!p4_pending_ports() && !p4_failed_ports());
+    }
+    // 另一座 Hub 正在排隊，複查前、傳輸中或回覆後拔出父裝置。
+    for (int k = 0; k < 3; k++) {
+        create_hub(0);
+        create_hub(1);
+        ports[1][3].status.wPortStatus.PORT_CONNECTION = 1;
+        start_isolation(ports[0]);
+        if (k) expect_control(ports[0], USB_B_REQUEST_HUB_GET_PORT_STATUS, 0);
+        if (k == 2) assert(control_done(ports[0][0].h, USB_TRANSFER_STATUS_COMPLETED, 0));
+        remove_hub(0);
+        drain();
+        assert(ports[1][3].ready == 1 && !p4_pending_ports() && !p4_failed_ports());
+        remove_hub(1);
+    }
+}
+
+static void control_readback(void)
+{
+    port_test_t *p = ports[0], *q = p + 3;
+    // 已生效的上電只送一次。一直沒上電或複查發現過流時隔離此口，不能枚舉。
+    enum { APPLIED, NO_POWER, OVERCURRENT, MIXED_FAILURE };
+    for (int k = APPLIED; k <= MIXED_FAILURE; k++) {
+        power_mode = 1;
+        create_hub(0);
+        q->status.wPortStatus.PORT_CONNECTION = 1;
+        expect_control(p, USB_B_REQUEST_HUB_GET_PORT_STATUS, 0);
+        assert(control_done(p->h, USB_TRANSFER_STATUS_COMPLETED, 0));
+        for (int i = 0; i < (k == NO_POWER ? 3 : 1); i++) {
+            expect_control(p, USB_B_REQUEST_HUB_SET_PORT_FEATURE, USB_FEATURE_PORT_POWER);
+            assert(control_done(p->h, USB_TRANSFER_STATUS_TIMED_OUT, 0));
+            expect_control(p, USB_B_REQUEST_HUB_GET_PORT_STATUS, 0);
+            p->status.wPortStatus.PORT_POWER = k == APPLIED;
+            p->status.wPortStatus.PORT_CONNECTION = 1;
+            p->status.wPortStatus.PORT_OVER_CURRENT = k == OVERCURRENT;
+            assert(control_done(p->h, USB_TRANSFER_STATUS_COMPLETED, 0));
+        }
+        if (k == MIXED_FAILURE) {
+            // 未生效、GET 短包、GET 錯誤交替，不能重開一輪無限重試。
+            expect_control(p, USB_B_REQUEST_HUB_SET_PORT_FEATURE, USB_FEATURE_PORT_POWER);
+            assert(control_done(p->h, USB_TRANSFER_STATUS_STALL, 0));
+            expect_control(p, USB_B_REQUEST_HUB_GET_PORT_STATUS, 0);
+            assert(control_done(p->h, USB_TRANSFER_STATUS_COMPLETED, 1));
+            expect_control(p, USB_B_REQUEST_HUB_GET_PORT_STATUS, 0);
+            assert(control_done(p->h, USB_TRANSFER_STATUS_ERROR, 0));
+        }
+        power_sets = 0;
+        drain();
+        assert(power_sets == 3 && p->ready == (k == APPLIED) && p->disables == (k != APPLIED));
+        assert(q->ready && p4_hub_overcurrent() == (k == OVERCURRENT) && p4_failed_ports() == (k != APPLIED));
+        remove_hub(0);
+        assert(!p4_hub_overcurrent() && !p4_failed_ports());
+    }
+    power_mode = 0;
+    // 五種變化逐一檢查，其他位不能冒充目標位。半途增加另一個變化也不能被吞掉。
+    for (int feature = USB_FEATURE_C_PORT_CONNECTION; feature <= USB_FEATURE_C_PORT_RESET; feature++) {
+        create_hub(0);
+        drain();
+        p->status.wPortStatus.PORT_CONNECTION = 1;
+        p->status.wPortChange.val = 1u << (feature - USB_FEATURE_C_PORT_CONNECTION);
+        change(p);
+        plug(q, true);
+        report_changes();
+        expect_control(p, USB_B_REQUEST_HUB_GET_PORT_STATUS, 0);
+        assert(control_done(p->h, USB_TRANSFER_STATUS_COMPLETED, 0));
+        for (int i = 0; i < 2; i++) {
+            expect_control(p, USB_B_REQUEST_HUB_CLEAR_FEATURE, feature);
+            assert(control_done(p->h, USB_TRANSFER_STATUS_STALL, 0));
+            expect_control(p, USB_B_REQUEST_HUB_GET_PORT_STATUS, 0);
+            if (i) p->status.wPortChange.val = feature == USB_FEATURE_C_PORT_SUSPEND ? 2 : 4;
+            assert(control_done(p->h, USB_TRANSFER_STATUS_COMPLETED, 0));
+        }
+        drain();
+        assert(!p->status.wPortChange.val && p->ready == 1 && q->ready == 1 && !p4_failed_ports());
+        remove_hub(0);
+    }
+    // 回收與複查交錯，覆蓋非鍵鼠、單口重試及原本在用的鍵盤斷開。
+    enum { SKIP, TRANSIENT, DISCONNECT };
+    for (int k = SKIP; k <= DISCONNECT; k++) for (int late = 0; late <= 1; late++) {
+        create_hub(0);
+        p->slow_free = late;
+        p->skip = k == SKIP;
+        p->transient = k == TRANSIENT;
+        p->status.wPortStatus.PORT_CONNECTION = 1;
+        if (k == DISCONNECT) {
+            drain();
+            assert(p->ready);
+            p->bad_reads = 3;
+            change(p);
+            plug(q, true);
+        } else q->status.wPortStatus.PORT_CONNECTION = 1;
+        p->lost_disable_ack = true;
+        drain();
+        assert(!p->lost_disable_ack && p->disables == 1 && q->ready && q->resets == 2);
+        assert(p->ready == (k == TRANSIENT) && p4_failed_ports() == (k == DISCONNECT));
+        assert(!p4_pending_ports() && !late_recycle);
+        remove_hub(0);
+        assert(!p4_failed_ports());
+    }
+}
+
+// 已經收到關口成功和關口回覆遺失兩條路都要能恢復。補查失敗時，只有確定關口後才能繼續。
+static void probe_readback(void)
+{
+    enum { FOUND, COLD_AGAIN, UNREADABLE, NO_POWER, EMPTY_PORT, OVERLOAD, FIRST_POWER, BUSY_ACK };
+    for (int k = FOUND; k <= BUSY_ACK; k++) for (int lost = 0; lost <= 1; lost++) {
+        power_mode = 1;
+        create_hub(0);
+        port_test_t *p = ports[0], *q = p + 3;
+        q->status.wPortStatus.PORT_CONNECTION = 1;
+        for (int i = 0; i < 3; i++) {
+            expect_control(p, USB_B_REQUEST_HUB_GET_PORT_STATUS, 0);
+            assert(control_done(p->h, USB_TRANSFER_STATUS_ERROR, 0));
+        }
+        expect_control(p, USB_B_REQUEST_HUB_CLEAR_FEATURE, USB_FEATURE_PORT_ENABLE);
+        assert(control_done(p->h, lost ? USB_TRANSFER_STATUS_STALL : USB_TRANSFER_STATUS_COMPLETED, 0));
+        p->status.wPortStatus.PORT_OVER_CURRENT = k == OVERLOAD;
+        p->status.wPortStatus.PORT_CONNECTION = k != EMPTY_PORT && k != FIRST_POWER;
+        p->status.wPortStatus.PORT_POWER = k != NO_POWER && k != FIRST_POWER;
+        attached_on_power = k == FIRST_POWER;
+        if (k == EMPTY_PORT) p->status.wPortChange.val = 0xffe0; // 保留位不代表有待處理的變化
+        if (k == UNREADABLE || k == BUSY_ACK) {
+            const bool unsafe = lost || k == BUSY_ACK;
+            for (int i = 0; i < 3; i++) {
+                expect_control(p, USB_B_REQUEST_HUB_GET_PORT_STATUS, 0);
+                p->status.wPortStatus.PORT_ENABLE = k == BUSY_ACK;
+                usb_transfer_status_t result = k == BUSY_ACK ? USB_TRANSFER_STATUS_COMPLETED : USB_TRANSFER_STATUS_ERROR;
+                assert(control_done(p->h, result, 0) == (!unsafe || i != 2));
+                if (k == BUSY_ACK && i != 2) {
+                    expect_control(p, USB_B_REQUEST_HUB_CLEAR_FEATURE, USB_FEATURE_PORT_ENABLE);
+                    assert(control_done(p->h, USB_TRANSFER_STATUS_COMPLETED, 0));
+                }
+            }
+            if (unsafe) {
+                assert(!q->resets && !scheduled && p4_failed_ports() == 1);
+                remove_hub(0);
+                assert(!p4_pending_ports() && !p4_failed_ports());
+                continue;
+            }
+        } else if (k == COLD_AGAIN) {
+            expect_control(p, USB_B_REQUEST_HUB_GET_PORT_STATUS, 0);
+            assert(control_done(p->h, USB_TRANSFER_STATUS_COMPLETED, 0));
+            p->bad_reads = 3;  // 再一次斷訊，補查不能無限循環
+        }
+        drain();
+        assert(q->ready && q->resets == 2);
+        const bool ready = k == FOUND || k == FIRST_POWER;
+        assert(p->ready == ready && p->disables == (k == COLD_AGAIN));
+        assert(p4_failed_ports() == (!ready && k != EMPTY_PORT) && p4_hub_overcurrent() == (k == OVERLOAD));
+        remove_hub(0);
+        assert(!p4_pending_ports() && !p4_failed_ports() && !p4_hub_overcurrent());
+    }
+    power_mode = attached_on_power = 0;
+}
+
+// 整組已上電，首次複查仍像空口。穩定時間過後才有連接位，且沒有新的中斷或 C_CONNECTION。
+static void late_attach_after_recheck(void)
+{
+    unsigned cases = 0;
+    for (int lost = 0; lost <= 1; lost++) for (int slow = 0; slow <= 1; slow++)
+    for (int no = 1; no < 4; no++) for (int delay = 0; delay <= 1; delay++) {
+        create_hub_timed(0, delay ? 115 : 0);
+        port_test_t *p = ports[0] + no;
+        ports[0][0].status.wPortStatus.PORT_CONNECTION = 1;
+        p->status.wPortStatus.PORT_LOW_SPEED = slow;
+        p->bad_reads = 3;
+        p->lost_disable_ack = lost;
+        p->inject_at = 5; // 三次失敗、一次空口、等穩定後再讀
+        p->inject_status = 1;
+        elapsed = power_sets = 0;
+        drain();
+        assert(ports[0][0].ready == 1 && ports[0][0].resets == 2);
+        assert(!p->inject_at && p->ready == 1 && p->resets == 2 && p->disables == 1);
+        assert(!p4_pending_ports() && !p4_failed_ports() && power_sets == 1);
+        assert(elapsed == 4 * (delay ? 230 : 100) + 4 * 110 + 3 * 10);
+        remove_hub(0);
+        cases++;
+    }
+    printf("P4 關口複查後延遲接入通過 %u 組\n", cases);
+}
+
+static void interrupt_endpoint(void)
+{
+    const uint16_t sizes[] = {0, 1, 4, 8, 16, 32, 64, 65, 0xffff};
+    for (size_t i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
+        irq_packet_size = sizes[i];
+        if (!irq_packet_size || irq_packet_size > 64) {
+            assert(ext_hub_new_dev(1) == ESP_ERR_NOT_SUPPORTED && !hub_scheduled);
+            continue;
+        }
+        create_hub(0);
+        drain();
+        usbh_ep_handle_t ep = parents[0]->constant.ep_in_hdl;
+        assert(ep->pending && ep->pending->transfer.data_buffer_size == irq_packet_size);
+        port_test_t *p = &ports[0][3];
+        for (int connect = 1; connect >= 0; connect--) {
+            finish_irq(ep, USB_TRANSFER_STATUS_ERROR, 0);
+            process_hub();
+            finish_irq(ep, USB_TRANSFER_STATUS_STALL, 0);
+            process_hub();
+            assert(!ep->halted && ep->pending && !p4_pending_ports());
+            p->status.wPortStatus.PORT_CONNECTION = connect;
+            p->status.wPortStatus.PORT_ENABLE = 0;
+            p->status.wPortChange.C_PORT_CONNECTION = 1;
+            finish_irq(ep, USB_TRANSFER_STATUS_COMPLETED, 1 << 4);
+            memset(ep->done->transfer.data_buffer + 1, 0xff, irq_packet_size - 1);
+            ep->done->transfer.actual_num_bytes = irq_packet_size;
+            process_hub();
+            assert(p4_pending_ports() == 1);
+            drain();
+            assert(p->ready == connect && ep->pending);
+        }
+        remove_hub(0);
+    }
+    irq_packet_size = 1;
+    // 三次錯誤才交回 Hub 的釋放流程。重啟中斷本身若失敗也不能讓整板斷言。
+    for (int failure = 0; failure < 2; failure++) {
+        create_hub(0);
+        drain();
+        unsigned old = frees;
+        if (failure) {
+            fail_arm = true;
+            change(&ports[0][0]);
+            drain();
+            process_hub();
+            fail_arm = false;
+        } else {
+            for (int i = 0; i < 3; i++) {
+                assert(frees == old);
+                finish_irq(parents[0]->constant.ep_in_hdl, USB_TRANSFER_STATUS_ERROR, 0);
+                process_hub();
+            }
+        }
+        assert(frees == old + 1 && !p4_pending_ports());
+        parents[0] = NULL;
+    }
+}
+
+static void hub_notice(uint8_t bitmap)
+{
+    finish_irq(parents[0]->constant.ep_in_hdl, USB_TRANSFER_STATUS_COMPLETED, bitmap | 1);
+    process_hub();
+    assert(!p4_pending_ports() && !parents[0]->constant.ep_in_hdl->pending);
+}
+
+static void hub_reply(int clear, usb_transfer_status_t result, int missing, int status, int change_bits)
+{
+    ext_hub_dev_t *h = parents[0];
+    assert(h->single_thread.stage == EXT_HUB_STAGE_CHECK_HUB_STATUS);
+    urb_t *urb = h->constant.ctrl_urb;
+    const usb_setup_packet_t *setup = (void *)urb->transfer.data_buffer;
+    assert(!setup->wIndex && !h->constant.ep_in_hdl->pending && !p4_pending_ports());
+    if (clear < 0) {
+        assert(setup->bmRequestType == 0xa0 && !setup->bRequest && !setup->wValue && setup->wLength == 4);
+        usb_hub_status_t response = {.wHubStatus.val = status, .wHubChange.val = change_bits};
+        memcpy(urb->transfer.data_buffer + sizeof(*setup), &response, sizeof response);
+    } else {
+        assert(setup->bmRequestType == 0x20 && setup->bRequest == 1 && setup->wValue == clear && !setup->wLength);
+    }
+    finish_control(urb, result, missing);
+    process_hub();
+}
+
+static void hub_changes(void)
+{
+    create_hub(0);
+    create_hub(1);
+    port_test_t *p = ports[0];
+    ports[1][0].status.wPortStatus.PORT_CONNECTION = 1;
+    drain();
+    unsigned before = arms;
+    // 同一筆中斷包含整座 Hub 和第 4 口。先處理兩個 Hub 變化，再查第 4 口。
+    p[3].status.wPortStatus.PORT_CONNECTION = 1;
+    p[3].status.wPortChange.C_PORT_CONNECTION = 1;
+    hub_notice(1 << 4);
+    hub_reply(-1, USB_TRANSFER_STATUS_COMPLETED, 1, 2, 3);  // 短包的過流位不能採信
+    assert(!p4_hub_overcurrent());
+    hub_reply(-1, USB_TRANSFER_STATUS_COMPLETED, 0, 1, 0xffff);
+    hub_reply(0, USB_TRANSFER_STATUS_STALL, 0, 0, 0);
+    hub_reply(0, USB_TRANSFER_STATUS_COMPLETED, 0, 0, 0);
+    hub_reply(1, USB_TRANSFER_STATUS_COMPLETED, 0, 0, 0);
+    assert(p4_pending_ports() == 1 && arms == before);
+    drain();
+    assert(p[3].ready && p[3].resets == 2 && arms == before + 1);
+    // 整座過流，另一座的鍵盤必須維持可用。解除時第 2 口仍單獨過流。
+    hub_notice(0);
+    hub_reply(-1, USB_TRANSFER_STATUS_COMPLETED, 0, 2, 2);
+    hub_reply(1, USB_TRANSFER_STATUS_COMPLETED, 0, 0, 0);
+    assert(p4_hub_overcurrent() && p4_pending_ports() == 4);
+    drain();
+    assert(!p[3].ready && p4_failed_ports() == 4 && ports[1][0].ready && ports[1][0].resets == 2);
+    p[1].status.wPortStatus.PORT_OVER_CURRENT = 1;
+    hub_notice(0);
+    hub_reply(-1, USB_TRANSFER_STATUS_COMPLETED, 0, 0, 2);
+    hub_reply(1, USB_TRANSFER_STATUS_COMPLETED, 0, 0, 0);
+    drain();
+    assert(p4_hub_overcurrent() && p4_failed_ports() == 1 && p[3].ready && p[3].resets == 4);
+    p[1].status.wPortStatus.PORT_OVER_CURRENT = 0;
+    p[1].status.wPortChange.C_PORT_OVER_CURRENT = 1;
+    change(&p[1]);
+    drain();
+    assert(!p4_hub_overcurrent() && !p4_failed_ports());
+    // 拒絕 Hub GET_STATUS 時不能丟掉同一筆中斷的埠變化。只有 Hub 變化則只重啟一次。
+    p[3].status.wPortStatus.PORT_ENABLE = p[3].status.wPortStatus.PORT_CONNECTION = 0;
+    p[3].status.wPortChange.C_PORT_CONNECTION = 1;
+    hub_notice(1 << 4);
+    for (int i = 0; i < 3; i++) hub_reply(-1, USB_TRANSFER_STATUS_STALL, 0, 0, 0);
+    drain();
+    assert(!p[3].ready && !p4_pending_ports());
+    before = arms;
+    hub_notice(0);
+    hub_reply(-1, USB_TRANSFER_STATUS_COMPLETED, 0, 0, 0);
+    assert(arms == before + 1);
+    hub_notice(0);
+    hub_reply(-1, USB_TRANSFER_STATUS_COMPLETED, 0, 2, 2);
+    remove_hub(0); // 還在清變化時整座拔掉
+    assert(!p4_hub_overcurrent() && !p4_pending_ports() && !p4_failed_ports());
+    remove_hub(1);
+}
+
+static void port_changes(void)
+{
+    port_test_t *a = ports[0], *b = a + 1, *c = a + 2, *d = a + 3;
+    create_hub(0);
+    a->sticky = true;
+    a->status.wPortChange.C_PORT_CONNECTION = 1;
+    b->status.wPortChange.val = 0xffff; // 同一包含所有標準變化和保留位
+    b->status.wPortStatus.PORT_CONNECTION = 1;
+    c->status.wPortStatus.PORT_CONNECTION = c->status.wPortStatus.PORT_OVER_CURRENT = 1;
+    c->status.wPortChange.C_PORT_OVER_CURRENT = 1;
+    d->status.wPortStatus.PORT_CONNECTION = 1;
+    drain();
+    assert(a->disables == 1 && !a->ready && b->ready && b->status.wPortChange.val == 0xffe0);
+    assert(c->disables == 1 && !c->resets && !c->ready && d->ready);
+    assert(p4_hub_overcurrent() && p4_failed_ports() == 2);
+    // 解除過流時，沒有新的 C_CONNECTION 也應重新辨識。
+    c->status.wPortStatus.PORT_OVER_CURRENT = 0;
+    c->status.wPortChange.C_PORT_OVER_CURRENT = 1;
+    change(c);
+    drain();
+    assert(!p4_hub_overcurrent() && p4_failed_ports() == 1 && c->ready && c->resets == 2);
+    a->sticky = false;
+    plug(a, true);
+    drain();
+    assert(a->ready && !p4_failed_ports());
+    // 拔出和恢復同時發生，EP0 較晚歸還。保留位不應觸發回收斷言。
+    b->slow_free = true;
+    plug(b, false);
+    b->status.wPortChange.C_PORT_SUSPEND = 1;
+    drain();
+    assert(!b->ready && b->status.wPortChange.val == 0xffe0);
+    create_hub(1);
+    for (int i = 0; i < 2; i++) {
+        port_test_t *p = &ports[i][0];
+        p->slow_free = true;
+        p->status.wPortStatus.PORT_OVER_CURRENT = 1;
+        p->status.wPortChange.C_PORT_OVER_CURRENT = 1;
+        if (i == 0) change(p);
+    }
+    drain();
+    assert(!a->ready && d->ready && d->resets == 2 && p4_failed_ports() == 2 && p4_hub_overcurrent());
+    remove_hub(0);
+    assert(p4_hub_overcurrent() && p4_failed_ports() == 1);
+    remove_hub(1);
+    assert(!p4_hub_overcurrent() && !p4_failed_ports());
+}
+
+// 在每次 GET_STATUS 前改變連接、啟用、暫停、過流和重置位。包含互相矛盾的回覆。
+// 第 4 口必須仍能工作，且第 1 口在訊號恢復、實際拔插後能再次枚舉。
+static void status_sweep(void)
+{
+    unsigned cases = 0;
+    for (unsigned mode = 0; mode < 4; mode++) {
+        for (unsigned at = 1; at <= 32; at++) {
+            for (unsigned bits = 0; bits < 1024; bits++) {
+                create_hub(0);
+                port_test_t *p = ports[0];
+                p->status.wPortStatus.PORT_CONNECTION = 1;
+                p->status.wPortChange.C_PORT_CONNECTION = mode >> 1;
+                p->status.wPortStatus.PORT_POWER = mode & 1;
+                p->slow_free = p->transient = mode >> 1;
+                p->missing_change = p->fail = mode & 1;
+                p->echo_connection = true;
+                p->inject_at = at;
+                p->inject_change = bits & 31;
+                p->inject_status = bits >> 5;
+                p[3].status.wPortStatus.PORT_CONNECTION = 1;
+                drain();
+                assert(p[3].ready == 1 && !p4_pending_ports());
+                if (p->inject_at) {
+                    assert(!bits); // 此情境的正常辨識已沒有下一筆 GET_STATUS
+                    remove_hub(0);
+                    break;
+                }
+                p->status.wPortStatus.PORT_RESET = p->status.wPortStatus.PORT_SUSPEND = 0;
+                if (p->status.wPortStatus.PORT_OVER_CURRENT) {
+                    p->status.wPortStatus.PORT_OVER_CURRENT = 0;
+                    p->status.wPortChange.C_PORT_OVER_CURRENT = 1;
+                }
+                p->transient = p->fail = 0;
+                plug(p, false);
+                drain();
+                assert(!p->ready && !p4_hub_overcurrent() && !p4_failed_ports());
+                plug(p, true);
+                drain();
+                assert(p->ready && p[3].ready == 1 && !p4_failed_ports());
+                remove_hub(0);
+                assert(!p4_pending_ports() && !p4_failed_ports() && !p4_hub_overcurrent());
+                cases++;
+            }
+            if (ports[0][0].inject_at) break;
+        }
+    }
+    assert(cases >= 4 * 4 * 1024);
+    printf("P4 下游狀態回覆組合通過 %u 組\n", cases);
+}
+
+int main(void)
+{
+    ext_hub_config_t hc = {.port_driver = &mock, .proc_req_cb = hub_cb};
+    assert(ext_hub_install(&hc) == ESP_OK);
+    bitmap();
+    ext_port_driver_config_t cfg = {.proc_req_cb = process_cb, .event_cb = event_cb, .hub_request_cb = request_cb};
+    assert(ext_port_install(&cfg) == ESP_OK);
+    p_ext_hub_driver->constant.port_driver = ext_port_get_driver();
+    cold_power_modes();
+    pair_ports();
+    slow_reset_recovery();
+    detach_while_recycling();
+    detach_with_completions();
+    setup_failure();
+    control_errors();
+    disable_readback();
+    probe_readback();
+    late_attach_after_recheck();
+    control_readback();
+    interrupt_endpoint();
+    hub_changes();
+    port_changes();
+    status_sweep();
+    for (int i = 0; i < 4; i++) for (int change = 0; change <= 1; change++) {
+        create_hub_timed(0, i == 3 ? 115 : 0);
+        port_test_t *p = &ports[0][i];
+        p->status.wPortStatus.PORT_CONNECTION = 1;
+        p->status.wPortChange.C_PORT_CONNECTION = change;
+        p->status.wPortStatus.PORT_LOW_SPEED = 1;
+        p->missing_change = !change;
+        elapsed = power_sets = 0;
+        drain();
+        assert(power_sets == 1);
+        assert(p->ready == 1 && p->resets == 2 && !p4_failed_ports());
+        assert(elapsed == 4 * (i == 3 ? 230 : 100) + 2 * (100 + 10));
+        plug(p, false);
+        drain();
+        assert(!p->ready);
+        plug(p, true);
+        drain();
+        assert(p->ready == 1 && p->resets == 4);
+        remove_hub(0);
+    }
+    // 無電源開關、冷啟動帶過期 C_RESET、通道不足、USBH 較晚釋放 EP0，均不能卡住後面幾口。
+    create_hub(0);
+    power_sets = 0;
+    for (int i = 0; i < 4; i++) {
+        usb_port_status_t *s = &ports[0][i].status;
+        s->wPortStatus.PORT_POWER = s->wPortStatus.PORT_ENABLE = s->wPortStatus.PORT_CONNECTION = 1;
+        s->wPortChange.C_PORT_RESET = 1;
+    }
+    ports[0][0].no_ep0 = true;
+    ports[0][1].enum_error = ports[0][1].slow_free = true;
+    ports[0][2].skip = ports[0][2].slow_free = true;
+    // 關口又報 C_CONNECTION，前三個口都不能重開無限次阻擋第 4 口。
+    for (int i = 0; i < 3; i++) ports[0][i].echo_connection = true;
+    drain();
+    assert(!power_sets && p4_failed_ports() == 2 && ports[0][3].ready == 1);
+    assert(ports[0][0].resets == 3 && ports[0][1].resets == 6); // 無 EP0 只走第一次 Reset，ENUM 失敗走兩次
+    assert(ports[0][2].resets == 2 && ports[0][3].resets == 2); // 讀卡器不重試
+    ports[0][0].no_ep0 = false;
+    plug(&ports[0][0], true);             // 關口流程結束後的真正拔插，重新給機會
+    drain();
+    assert(ports[0][0].ready && ports[0][0].resets == 5 && p4_failed_ports() == 1);
+    port_test_t *swap = &ports[0][3];
+    swap->slow_free = true;
+    swap->status.wPortChange.C_PORT_CONNECTION = 1;   // 快速拔插，取狀態時連接與啟用位已恢復
+    change(swap);
+    drain();
+    assert(swap->ready == 1 && swap->resets == 4);
+    remove_hub(0);
+    assert(!p4_failed_ports());
+    // 第 1 口低速鍵盤持續可用，第 2..4 口熱插低速鼠標。兩次控制傳輸失敗後在原口恢復。
+    create_hub(0);
+    drain();
+    ports[0][0].status.wPortStatus.PORT_LOW_SPEED = 1;
+    plug(&ports[0][0], true);
+    drain();
+    for (int i = 1; i < 4; i++) {
+        port_test_t *p = &ports[0][i];
+        p->echo_connection = i == 2;
+        p->transient = 2;
+        p->slow_free = i & 1;
+        p->status.wPortStatus.PORT_LOW_SPEED = 1;
+        plug(p, true);
+        drain();
+        assert(p->ready && p->resets == 6 && !p4_failed_ports());
+        assert(ports[0][0].ready && ports[0][0].resets == 2);
+        plug(p, false);
+        drain();
+    }
+    port_test_t *gone = &ports[0][1];
+    gone->unplug_on_disable = true;
+    gone->transient = 1;
+    plug(gone, true);
+    drain();
+    assert(!gone->ready && gone->resets == 8 && !p4_failed_ports());
+    plug(gone, true);
+    drain();
+    assert(gone->ready && gone->resets == 10 && !p4_failed_ports());
+    remove_hub(0);
+    create_hub(0);
+    create_hub(1);
+    drain();
+    for (int i = 0; i < 4; i++) plug(&ports[0][i], true);
+    plug(&ports[1][1], true);
+    ports[0][0].fail = 2;                // 前兩次都失敗，第三次正常
+    ports[0][1].enum_error = true;
+    ports[0][2].second_fail = true;      // EP0 已配置才失敗，後續口仍需繼續
+    ports[1][1].skip = true;             // 另一個 Hub 的同號口是讀卡器
+    report_changes();
+    assert(p4_skip_port(&hub[1], 2) && !p4_skip_port(&hub[1], 4));
+    drain();
+    assert(ports[0][0].ready == 1 && ports[0][0].resets == 4 && ports[0][3].ready == 1);
+    assert(ports[0][2].resets == 4 && p4_failed_ports() == 2);
+    plug(&ports[0][1], false);
+    drain();
+    assert(p4_failed_ports() == 1);
+    remove_hub(0);
+    assert(!p4_failed_ports());
+    ports[1][0].stuck = true;
+    plug(&ports[1][0], true);
+    plug(&ports[1][3], true);
+    drain();
+    assert(ports[1][0].resets == 3 && ports[1][0].disables == 1 && p4_failed_ports() == 1 && ports[1][3].ready == 1);
+    remove_hub(1);
+    assert(!p4_failed_ports() && !p4_pending_ports());
+    assert(ext_hub_uninstall() == ESP_OK);
+    assert(ext_port_uninstall() == ESP_OK);
+    puts("P4 IDF 下游口模擬通過（4 口、整組上電、重置、雙 Hub、拔插、子裝置回收、控制傳輸錯誤、關口複查、首次上電、短包、過流）");
+}

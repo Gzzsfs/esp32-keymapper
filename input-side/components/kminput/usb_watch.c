@@ -14,6 +14,15 @@ bool usb_watch(usb_watch_t *w, const usb_seen_t *s, uint32_t now, uint8_t *diag)
     // 只有認到以前沒認到的、或用戶自己拔了東西，才重新計次數。以前一有變化就清零，而重新連接本身就會讓鍵盤消失再回來，
     // 結果一個設備一直識別失敗時，正常的鍵盤每 6 秒被斷開一次，沒有上限（2026-12-17）
     if (!w->cut && s->ready < w->ready) { w->tries = 0; w->best = have; }
+#ifdef KM_P4_HUB
+    // 拔掉枚舉失敗的設備時 ready 不會減少。整座重連造成的計數歸零不算拔插。
+    if (!w->cut && have && s->conn && s->fails < w->fails) { w->tries = 0; w->best = have; }
+    if (s->pending != w->pending || s->fails != w->fails) {
+        w->pending = s->pending;
+        w->fails = s->fails;
+        w->since = now;
+    }
+#endif
     if (have & ~w->best) { w->tries = 0; w->best |= have; }
     w->cut = false;
     w->ready = s->ready;
@@ -21,12 +30,26 @@ bool usb_watch(usb_watch_t *w, const usb_seen_t *s, uint32_t now, uint8_t *diag)
     if (s->devices != w->devices) { w->devices = s->devices; w->since = now; }      // 還在一個個認，不要打斷
     if (s->conn) w->gone = now;
 
-    const bool full = s->channels >= USB_CHANNELS, failed = s->devices > s->ready || s->fails;
+    const bool full = s->channels >= USB_CHANNELS;
+    bool failed = s->devices > s->ready || s->fails;
+#ifdef KM_P4_HUB
+    if (s->over) { *diag = KMLINK_D_OVERCURRENT; w->since = now; return false; }
+    if (s->pending && have != 3 && s->conn) {
+        if (!s->fails && now - w->since < FIRST_MS) { *diag = KMLINK_D_TRYING; return false; }
+        failed = true;
+    }
+#endif
     if (have == 3) { *diag = KMLINK_D_OK; return false; }
+#ifndef KM_P4_HUB
     if (s->over) { *diag = KMLINK_D_OVERCURRENT; w->since = now; return false; }    // 限流開關自己會恢復
+#endif
 
     if (have) {
         *diag = full ? KMLINK_D_FULL : failed ? KMLINK_D_FAILED : KMLINK_D_OK;
+#ifdef KM_P4_HUB
+        // 下游口已經個別重試。整座重連必須等到現有鍵鼠閒置，第一次也一樣。
+        if (!s->idle && (s->hubs || s->pending || s->fails)) return false;
+#endif
         if (!failed || (w->tries && !s->idle) || w->tries >= PART_MAX || now - w->since < FIRST_MS) return false;
     } else {
         if (!s->conn) {

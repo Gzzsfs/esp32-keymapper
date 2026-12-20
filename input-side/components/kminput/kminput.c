@@ -17,6 +17,9 @@
 #include "hid_iface.h"
 #include "iface_order.h"
 #include "usb_watch.h"
+#ifdef KM_P4_HUB
+#include "p4_hub.h"
+#endif
 
 static const char *TAG = "input";
 
@@ -311,6 +314,10 @@ static void open_waiting(uint32_t now)
     room = false;
     if (!any || usb_host_lib_info(&info) != ESP_OK || usb_host_device_addr_list_fill(sizeof addr, addr, &n) != ESP_OK) return;
     if (!late && (now - last_connect < QUIET_MS || info.num_devices > n)) return;
+#ifdef KM_P4_HUB
+    // 有些埠正在上電或重新枚舉，還沒有 USBH 物件。等其他口先報到，沿用原本 3 秒上限。
+    if (!late && p4_pending_ports()) return;
+#endif
 
     bool skip[WAITS] = {0};
     while (true) {
@@ -385,8 +392,10 @@ static void client_cb(const usb_host_client_event_msg_t *msg, void *arg) {}
 
 // 以下用連結器的 --wrap 接在 ESP-IDF 的 USB 主機裡（見 CMakeLists.txt），都在 usb_lib 任務執行；同 S3-A 的 main.c。
 // 簽名要和 ESP-IDF 的 usbh.h、ext_hub.h 一致（5.5.1 和 5.5.6 核對過相同），換版本時要再核對。
+#ifndef KM_P4_HUB
 static volatile uint8_t hub_fails;                         // Hub 上識別失敗的次數，重新連接時歸零
 static bool skipping;                                      // 這次關口是我們自己略過的，不是失敗
+#endif
 
 esp_err_t usbh_dev_get_info(usb_device_handle_t dev, usb_device_info_t *info);
 esp_err_t __real_usbh_dev_set_config_desc(usb_device_handle_t dev, const usb_config_desc_t *cfg);
@@ -395,15 +404,27 @@ esp_err_t __wrap_usbh_dev_set_config_desc(usb_device_handle_t dev, const usb_con
     // 擴展塢自帶的讀卡器、網卡等既耗電又佔 USB 通道。
     // 在這裡回錯誤，驅動就照識別失敗處理：關掉那個口、還回通道。直接插在 USB 口上的不略過，才說得出「不是鍵盤或鼠標」
     usb_device_info_t info;
+#ifdef KM_P4_HUB
+    if (usbh_dev_get_info(dev, &info) == ESP_OK && info.parent.dev_hdl) {
+        usb_device_info_t parent = {0};
+        usbh_dev_get_info(info.parent.dev_hdl, &parent);
+        ESP_LOGI(TAG, "Hub %u 第 %u 口 → 設備 %u，%s", parent.dev_addr, info.parent.port_num,
+                 info.dev_addr, info.speed == USB_SPEED_LOW ? "LS" : "FS");
+        if (!usb_config_useful((const uint8_t *)cfg, cfg->wTotalLength) &&
+            p4_skip_port(info.parent.dev_hdl, info.parent.port_num)) return ESP_ERR_NOT_SUPPORTED;
+    }
+#else
     if (!usb_config_useful((const uint8_t *)cfg, cfg->wTotalLength) && usbh_dev_get_info(dev, &info) == ESP_OK && info.parent.dev_hdl) {
         ESP_LOGI(TAG, "Hub 上有不是鍵鼠的設備，略過，把電源與通道留給鍵鼠");
         skipping = true;
         return ESP_ERR_NOT_SUPPORTED;
     }
+#endif
     usb_config_trim((uint8_t *)cfg, cfg->wTotalLength);      // 拿掉無用的輸出端點，並把間隔 0 改成 10 ms
     return __real_usbh_dev_set_config_desc(dev, cfg);
 }
 
+#ifndef KM_P4_HUB
 esp_err_t __real_ext_hub_port_disable(void *hub, uint8_t port);
 esp_err_t __wrap_ext_hub_port_disable(void *hub, uint8_t port)
 {
@@ -414,11 +435,17 @@ esp_err_t __wrap_ext_hub_port_disable(void *hub, uint8_t port)
     skipping = false;
     return __real_ext_hub_port_disable(hub, port);
 }
+#endif
 
 static void look(usb_seen_t *s)
 {
     static uint32_t last_reports, active;
     *s = (usb_seen_t){.conn = DWC.hprt_reg.prtconnsts, .over = flg_pin >= 0 && !gpio_get_level(flg_pin)};
+#ifdef KM_P4_HUB
+    s->over |= p4_hub_overcurrent();
+    s->pending = p4_pending_ports();
+    s->fails = p4_failed_ports();
+#endif
     bool busy = false;
     portENTER_CRITICAL(&lock);
     for (int i = 0; i < MAX_IFACES; i++) {
@@ -440,8 +467,10 @@ static void look(usb_seen_t *s)
     uint8_t addr[16];
     int n = 0;
     if (usb_host_lib_info(&info) != ESP_OK || usb_host_device_addr_list_fill(sizeof addr, addr, &n) != ESP_OK) return;
+#ifndef KM_P4_HUB
     if (!s->conn) hub_fails = 0;
     s->fails = hub_fails;
+#endif
     s->devices = info.num_devices;
     s->ready = n;
     s->channels += info.num_devices;
@@ -465,13 +494,17 @@ static int device_count(void)
 static void reconnect(void)
 {
     memset(waits, 0, sizeof waits);
+#ifndef KM_P4_HUB
     hub_fails = 0;
+#endif
     if (device_count()) {
         ESP_LOGW(TAG, "沒認到鍵鼠，重新連接 USB 口");
         usb_host_lib_set_root_port_power(false);
         for (int i = 0; i < 40 && device_count(); i++) vTaskDelay(pdMS_TO_TICKS(50));
         vTaskDelay(pdMS_TO_TICKS(300));
+#ifndef KM_P4_HUB
         hub_fails = 0;                                     // 斷開時正在識別的也會算一次失敗，不要帶到這一輪
+#endif
         for (int i = 0; i < 20 && !device_count(); i++) {
             if (usb_host_lib_set_root_port_power(true) == ESP_OK) return;
             vTaskDelay(pdMS_TO_TICKS(50));
@@ -505,6 +538,14 @@ static void watch_usb(void)
     hide_doubtful = s.devices > s.ready || s.fails;
     bool again = usb_watch(&w, &s, last, &d);
     if (d != KMLINK_D_OK && last < BROWNOUT_SHOW_MS && esp_reset_reason() == ESP_RST_BROWNOUT) d = KMLINK_D_OVERCURRENT;
+#ifdef KM_P4_HUB
+    static uint8_t last_fails, last_pending;
+    if (s.fails != last_fails || s.pending != last_pending) {
+        ESP_LOGI(TAG, "Hub 下游待處理 %u，失敗 %u", s.pending, s.fails);
+        last_fails = s.fails;
+        last_pending = s.pending;
+    }
+#endif
     if (d != usb_diag) {
         ESP_LOGI(TAG, "USB 狀態：%s（設備 %u、完成 %u、失敗 %u、Hub %u、通道 %u/%d）", WHY[d], s.devices, s.ready, s.fails, s.hubs, s.channels, USB_CHANNELS);
         usb_diag = d;

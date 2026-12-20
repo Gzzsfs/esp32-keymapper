@@ -13,17 +13,23 @@ typedef struct {
     bool conn;          // USB 口上有東西（D+ 或 D- 被拉高）
     bool kbd, mouse;    // 已經能用的。鍵盤自帶的「鼠標介面」這類還沒送過資料的不算，見 iface_order.h
     bool idle;          // 這兩秒沒有按鍵也沒有移動
-    bool over;          // 過流（只有一體板讀得到）
+    bool over;          // 板上限流開關或 P4 外接 Hub 回報過流
     uint8_t devices;    // 驅動知道的設備，包括識別失敗的
     uint8_t ready;      // 其中識別完成的
     uint8_t hubs;
-    uint8_t fails;      // Hub 上識別失敗的次數（重新連接後歸零）。Hub 的口失敗後驅動會刪掉設備、關掉那個口，從 devices 看不出來
+#ifdef KM_P4_HUB
+    uint8_t pending;    // 尚未建立 USBH 物件的埠也可能在上電或重試
+#endif
+    uint8_t fails;      // P4 一般版只計仍失敗的埠，其餘版本記累積次數。驅動刪除設備後，從 devices 看不出來
     uint8_t channels;   // 用掉的 USB 通道（S3 共 8 個、P4 高速口 16 個）：每個設備 1 個、Hub 再加 1 個、每個開著的介面 1 個
 } usb_seen_t;
 
 typedef struct {
     uint32_t since, gone;
     uint8_t tries, devices, ready, have;
+#ifdef KM_P4_HUB
+    uint8_t pending, fails;
+#endif
     uint8_t best;       // 試到現在認到過的。重新連接時東西會先消失再回來，不能當成新插的、把次數清零
     bool cut;           // 剛要求重新連接
 } usb_watch_t;
