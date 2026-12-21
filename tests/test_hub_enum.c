@@ -42,6 +42,17 @@ static urb_t *waiting;
 static bool opened, locked, pending, resetting, child;
 static unsigned started, canceled, complete, configured, strings, resets, saved;
 static usb_speed_t speed;
+static unsigned short_errors, addressed_short, queried;
+static bool use_address;
+bool p4_ls_address_first(const void *h, uint8_t port)
+{
+    assert(child && speed == USB_SPEED_LOW && h == &parent && port == 2 && !device.addr && !queried++);
+    return use_address;
+}
+void p4_ls_short_failed(const void *h, uint8_t port)
+{
+    assert(child && speed == USB_SPEED_LOW && h == &parent && port == 2 && !device.addr && !short_errors++);
+}
 
 urb_t *urb_alloc(size_t size, int iso)
 {
@@ -94,13 +105,13 @@ esp_err_t usbh_dev_get_addr(usb_device_handle_t d, uint8_t *out)
 }
 esp_err_t usbh_dev_set_addr(usb_device_handle_t d, uint8_t addr)
 {
-    assert(d == &device && addr && !device.addr && resets == 1);
+    assert(d == &device && addr && !device.addr && resets == (use_address && queried ? 0 : 1));
     device.addr = addr;
     return ESP_OK;
 }
 esp_err_t usbh_dev_set_ep0_mps(usb_device_handle_t d, uint16_t mps)
 {
-    assert(d == &device && mps == desc.bMaxPacketSize0);
+    assert(d == &device && !d->addr && mps == desc.bMaxPacketSize0);
     return ESP_OK;
 }
 esp_err_t usbh_dev_set_desc(usb_device_handle_t d, const usb_device_desc_t *dd)
@@ -150,7 +161,7 @@ static void notify(enum_event_data_t *e, void *arg)
     }
 }
 
-enum fault { CLEAN, STALL, SHORT, WRONG, REMOVED, ABORTED, NO_REPLY, BUS_ERROR, BAD_CONFIG, BAD_DEVICE, BAD_SET };
+enum fault { CLEAN, STALL, SHORT, WRONG, REMOVED, ABORTED, NO_REPLY, BUS_ERROR, BAD_CONFIG, BAD_DEVICE, BAD_SET, BAD_MPS, BAD_LEN, CHANGED, NO_CONFIG };
 // 裝置與配置描述符在類別驅動開始前就可能失敗。記下收到的實際請求，逐次回覆。
 static enum_stage_t inject_at;
 static usb_transfer_status_t injected;
@@ -175,8 +186,16 @@ static void reply(enum fault fault, int index, int full)
                     assert(!child && speed == USB_SPEED_FULL);
                     n = sizeof desc;
                 }
-            } else assert(n == sizeof desc);
+            } else if (n == 8) {
+                assert(use_address && queried && assigned == 1 && !initial_count && !addressed_short++);
+            } else {
+                assert(n == sizeof desc && addressed_short == (use_address && queried));
+            }
             memcpy(body, &desc, n);
+            if (n == 8 && fault == BAD_MPS) body[7] = 64;
+            if (n == 8 && fault == BAD_LEN) body[0] = 8;
+            if (n == sizeof desc && fault == CHANGED) body[2] ^= 1;
+            if (n == sizeof desc && fault == NO_CONFIG) body[17] = 0;
             if (fault == BAD_DEVICE) t->status = USB_TRANSFER_STATUS_STALL;
         } else if (r->wValue == 0x0200) {
             const uint8_t cfg[] = {9,2,25,0,1,1,0,0x80,10, 9,4,0,0,1,desc.bDeviceClass ? 9 : 3,0,0,0, 7,5,0x81,3,8,0,10};
@@ -227,14 +246,15 @@ static void reply(enum fault fault, int index, int full)
 
 static void one(int kind, unsigned mask, enum fault f, int index, int full)
 {
-    child = kind >= 2;
-    speed = kind == 3 ? USB_SPEED_LOW : USB_SPEED_FULL;
+    child = kind >= 2 && kind != 5;
+    speed = kind == 3 || kind == 5 ? USB_SPEED_LOW : USB_SPEED_FULL;
     desc = (usb_device_desc_t){.bLength = sizeof desc, .bDescriptorType = 1,
-        .bDeviceClass = (kind == 1 || kind == 4) ? USB_CLASS_HUB : 0, .bMaxPacketSize0 = kind == 3 ? 8 : 64,
+        .bDeviceClass = (kind == 1 || kind == 4) ? USB_CLASS_HUB : 0, .bMaxPacketSize0 = speed == USB_SPEED_LOW ? 8 : 64,
         .bNumConfigurations = 1, .iManufacturer = (mask & 1) ? 1 : 0,
         .iProduct = (mask & 2) ? 2 : 0, .iSerialNumber = (mask & 4) ? 3 : 0};
     started = canceled = complete = configured = strings = resets = saved = device.addr = 0;
     read_wait = initial_count = assigned = attempts = 0;
+    queried = short_errors = addressed_short = 0;
     assert(enum_start(7) == ESP_OK);
     for (int step = 0; pending || resetting || waiting; step++) {
         assert(step < 128);
@@ -320,6 +340,8 @@ int main(void)
         if (initial_count > 2) assert(initial_lengths[2] == 8);
         assert(resets <= 1 && assigned <= 1 && configured <= 1);
         if (complete) assert(resets == 1 && assigned == 1 && configured == 1 && saved == 3);
+        assert(short_errors == (kind == 3 && !i && (injected == USB_TRANSFER_STATUS_ERROR ||
+                                                       injected == USB_TRANSFER_STATUS_TIMED_OUT)));
         checks++;
     }
     assert(checks == 600);
@@ -335,6 +357,36 @@ int main(void)
     one(1, 7, CLEAN, 0, 0);
     assert(complete && !read_wait && initial_count == 1 && initial_lengths[0] == 8 && assigned == 1 && configured == 1);
     printf("根口讀取與拔線通過 %u 組，取消時未重送，下一件正常\n", checks + 2);
+    unsigned alternate = 0;
+    use_address = true;
+    for (int kind = 0; kind <= 5; kind++) for (unsigned mask = 0; mask < 8; mask++) {
+        one(kind, mask, CLEAN, 0, 0);
+        assert(complete && configured && assigned == 1 && !short_errors && !read_wait);
+        assert(queried == (kind == 3) && addressed_short == queried && initial_count == !queried && resets == !queried);
+        alternate++;
+    }
+    for (enum fault f = BAD_MPS; f <= NO_CONFIG; f++) {
+        one(3, 0, f, 0, 0);
+        assert(canceled && !configured && !resets && !initial_count && assigned == 1 && addressed_short == 1);
+        alternate++;
+    }
+    for (unsigned i = 0; i < sizeof stage / sizeof *stage; i++)
+    for (unsigned j = 0; j < sizeof status / sizeof *status; j++) {
+        inject_at = stage[i];
+        injected = status[j];
+        if (i >= 4 && injected == USB_TRANSFER_STATUS_COMPLETED) continue;
+        fail_first = 1;
+        one(3, 7, CLEAN, 0, 0);
+        assert(attempts == 1 && canceled && !complete && !short_errors && !read_wait && !resets);
+        assert(assigned == 1 && !initial_count && addressed_short == (inject_at != ENUM_STAGE_CHECK_ADDR));
+        assert(configured == (inject_at == ENUM_STAGE_CHECK_CONFIG));
+        alternate++;
+    }
+    use_address = false;
+    inject_at = ENUM_STAGE_IDLE;
+    one(3, 0, CLEAN, 0, 0);
+    assert(complete && !addressed_short && initial_count == 1 && resets == 1 && assigned == 1 && configured == 1);
+    printf("低速先配址、直連隔離及異常描述符通過 %u 組\n", alternate + 1);
     assert(enum_uninstall() == ESP_OK);
     printf("Hub 枚舉與可選字串通過 %u 組，略過後繼續 %u，保留取消 %u\n", total, recovered, stops);
     return 0;

@@ -76,6 +76,7 @@ typedef struct {
     ext_port_hdl_t h;
     usb_port_status_t status;
     int resets, fail, ready, transient, disables;
+    int short_failures, alternate;
     int short_reads, bad_reads, bad_resets, bad_clears, bad_disables;
     unsigned inject_at, inject_status, inject_change;
     unsigned slow_polls, polls_left, reset_end, reset_sent;
@@ -299,7 +300,22 @@ static void drain(void)
                 if (p->slow_free) late_recycle = h;
                 else assert(port_recycle(h) == ESP_OK);
             } else if (event == EXT_PORT_CONNECTED) {
-                assert(port_reset(h) == ESP_OK);
+                const void *parent = h->constant.parent_dev_hdl;
+                const uint8_t num = h->constant.port_num;
+                bool alt = p4_ls_address_first(parent, num);
+                assert(!p4_ls_address_first(parent, num)); // 已消耗，不可再用
+                p->alternate += alt;
+                if (p->short_failures) {
+                    p->short_failures--;
+                    if (!alt) {
+                        p4_ls_short_failed(parent, num);
+                        p4_ls_short_failed(parent, num); // 同一輪只能累加一次
+                    }
+                    assert(port_disable(h) == ESP_OK);
+                } else if (alt) {
+                    assert(port_active(h) == ESP_OK);
+                    p->ready++;
+                } else assert(port_reset(h) == ESP_OK);
             } else {
                 assert(event == EXT_PORT_RESET_COMPLETED);
                 if (p->skip || p->enum_error || p->transient) {
@@ -439,6 +455,44 @@ static void pair_ports(void)
 // 從送出 Reset 算起，不能把發令後才等的 10 ms 算入連接穩定時間。
 enum attach_event { CLEAN, AGAIN, TWICE, SPEED, UNPLUG, OVER, CHATTER, READ_FAIL, SHORT_ONCE };
 static enum attach_event attach_event;
+static void ls_descriptor_retry(void)
+{
+    unsigned count = 0;
+    for (int i = 0; i < 4; i++) for (int low = 0; low < 2; low++)
+    for (int fail = 0; fail <= 3; fail++) for (int late = 0; late < 2; late++)
+    for (int echo = 0; echo < 2; echo++) {
+        create_hub(0);
+        create_hub(1);
+        port_test_t *a = &ports[0][i], *peer = &ports[0][(i+1)%4], *other = &ports[1][i];
+        peer->status.wPortStatus.PORT_CONNECTION = other->status.wPortStatus.PORT_CONNECTION = 1;
+        peer->status.wPortStatus.PORT_LOW_SPEED = other->status.wPortStatus.PORT_LOW_SPEED = 1;
+        drain();
+        a->short_failures = fail;
+        a->slow_free = late;
+        a->echo_connection = echo;
+        a->status.wPortStatus.PORT_LOW_SPEED = low;
+        plug(a, true);
+        drain();
+        bool alt = low && fail >= 2 && !echo;
+        assert(a->alternate == alt && a->ready == (fail < 3) && a->disables == fail);
+        assert(a->resets == fail + (fail < 3 ? (alt ? 1 : 2) : 0));
+        assert(p4_failed_ports() == (fail == 3) && !p4_pending_ports());
+        assert(peer->ready && other->ready && !peer->alternate && !other->alternate);
+        assert(other->resets == 2 && peer->resets == 2 && !other->disables && !peer->disables);
+        plug(a, false);
+        drain();
+        assert(!a->ready && !a->h->ls_desc_errors && !p4_failed_ports());
+        int prior = a->resets;
+        plug(a, true);
+        drain();
+        assert(a->ready && a->alternate == alt && a->resets == prior + 2);
+        remove_hub(1);
+        remove_hub(0);
+        count++;
+    }
+    printf("同埠低速首包錯誤、換插及相鄰埠隔離通過 %u 組\n", count);
+}
+
 static port_test_t *moving;
 static unsigned last_edge, waits;
 static void on_attach_delay(void)
@@ -1555,6 +1609,7 @@ int main(void)
     p_ext_hub_driver->constant.port_driver = ext_port_get_driver();
     cold_power_modes();
     pair_ports();
+    ls_descriptor_retry();
     attach_before_first_reset();
     early_reset_response();
     slow_reset_recovery();

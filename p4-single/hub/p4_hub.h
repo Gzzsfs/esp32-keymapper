@@ -3,6 +3,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+// 只在同一 USB 主機任務的枚舉狀態機中呼叫，不儲存 parent。
+void p4_ls_short_failed(const void *parent, uint8_t port);
+bool p4_ls_address_first(const void *parent, uint8_t port);
 // 只在 USB 主機任務的配置描述符回呼內呼叫。
 bool p4_skip_port(const void *parent, uint8_t port);
 // 只在 Hub 的控制傳輸完成回呼內使用。回傳 false 時交回 IDF 的整座 Hub 錯誤處理。

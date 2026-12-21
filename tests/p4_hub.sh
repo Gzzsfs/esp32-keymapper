@@ -15,7 +15,7 @@ for h in esp_err.h esp_assert.h esp_log.h esp_heap_caps.h sdkconfig.h freertos/F
     touch "$E/$h"
 done
 cc -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
-    -I"$E" -I"$U/private_include" -I"$U/include" tests/test_hub_enum.c -o "$E/test"
+    -I"$E" -Ip4-single/hub -I"$U/private_include" -I"$U/include" tests/test_hub_enum.c -o "$E/test"
 "$E/test"
 mkdir "$D/freertos" "$D/usb" "$D/esp_private"
 for h in esp_err.h esp_assert.h sdkconfig.h esp_log.h esp_heap_caps.h freertos/FreeRTOS.h freertos/task.h usb_private.h usbh.h hcd.h esp_private/critical_section.h usb/usb_helpers.h; do
