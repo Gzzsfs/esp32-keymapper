@@ -456,6 +456,38 @@ static void verify_ios_custom_cursor(void)
     assert(abs_log[0].buttons == 0 && abs_log[0].x == edge_max && abs_log[0].y == edge_max);
     assert(abs_log[1].buttons == 1 && abs_log[1].x == edge_max && abs_log[1].y == edge_max);
 
+    // 左鍵拖動：滑鼠每 1 ms 都在動的同時按下左鍵，按下只能晚一包，之後一路帶著 btn=1 移動，不能等滑鼠停下才按、中途也不能放開
+    for (int busy = 0; busy <= 30; busy += 30) {
+        usb_busy_pct = 0;
+        in.buttons = 0;
+        in.x -= 3000; in.y -= 3000;                       // 離開邊角，留出拖動空間
+        for (int i = 0; i < 10; i++) step_ios_1ms(&il, &m, &p, &in);
+        assert(abs_log_n >= 1 && abs_log[abs_log_n - 1].buttons == 0);
+        usb_busy_pct = busy;
+        abs_log_n = 0;
+        int press_at = -1;
+        for (int i = 0; i < 60; i++) {
+            in.x += 4; in.y += 2;
+            if (i == 0) in.buttons = 1;
+            step_ios_1ms(&il, &m, &p, &in);
+            if (press_at < 0 && abs_log_n && abs_log[abs_log_n - 1].buttons == 1) press_at = i;
+        }
+        assert(press_at >= 0 && press_at <= (busy ? 12 : 2));
+        int first = -1;
+        for (int i = 0; i < abs_log_n; i++) {
+            if (first < 0 && abs_log[i].buttons == 1) first = i;
+            if (first >= 0) assert(abs_log[i].buttons == 1);
+        }
+        assert(first >= 0 && first <= 1 && abs_log_n - first >= 10);
+        assert(abs_log[abs_log_n - 1].x > abs_log[first].x);   // 按住期間游標確實帶著走
+        usb_busy_pct = 0;
+        in.buttons = 0;
+        for (int i = 0; i < 5; i++) { in.x += 4; step_ios_1ms(&il, &m, &p, &in); }
+        assert(abs_log[abs_log_n - 1].buttons == 0);           // 放開也要即時送出
+    }
+    in.buttons = 1;
+    for (int i = 0; i < 5; i++) step_ios_1ms(&il, &m, &p, &in);
+
     // 按著左鍵不放直接收起游標（同時模擬 USB 忙碌）：必在 USB 空出後補送 btn=0 釋放！
     usb_busy_pct = 40;
     abs_log_n = 0;
