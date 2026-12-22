@@ -616,17 +616,20 @@ bool usb_send_ios_cursor(bool active, uint32_t seq, uint8_t buttons, float x, fl
     static uint16_t sent_x = 16384, sent_y = 16384;
     static uint8_t sent_btn;
     static bool inited, nudge_pending;
+    static bool press_staged;   // 已先把新位置送出，下一包必須帶上按下（拖動時滑鼠每拍都在動，不能一直延後）
 
     if (!ios) return true;
     if (!linked()) {
         inited = false;
         nudge_pending = false;
+        press_staged = false;
         sent_btn = 0;
         return true;
     }
 
     if (!active) {
         nudge_pending = false;
+        press_staged = false;
         if (!sent_btn) return true;
         const abs_mouse_report_t up = {0, sent_x, sent_y};
         if (!tud_hid_n_ready(0) || !tud_hid_n_report(0, RID_IOS_ABS, &up, sizeof up)) return false;
@@ -657,16 +660,19 @@ bool usb_send_ios_cursor(bool active, uint32_t seq, uint8_t buttons, float x, fl
         return true;
     }
 
+    if (!(buttons & ~sent_btn)) press_staged = false;   // 按下還沒送出就放開了
     bool moved = !inited || tx != sent_x || ty != sent_y;
     bool btn_changed = buttons != sent_btn;
     if (!moved && !btn_changed) return true;
 
-    // 照 iOS 實測規則「先送新位置再按」：若座標與新按鍵同拍變化，先移到位、下一拍再按下
-    uint8_t out_btn = (moved && (buttons & ~sent_btn)) ? sent_btn : buttons;
+    // 照 iOS 實測規則「先送新位置再按」：若座標與新按鍵同拍變化，先移到位、下一拍再按下。
+    // 只延一包：拖動時滑鼠每 1 ms 都有位移，若每拍都延後，按下要等滑鼠停住才落下，造成拖不動、拖到一半才按下
+    uint8_t out_btn = (moved && (buttons & ~sent_btn) && !press_staged) ? sent_btn : buttons;
     if (out_btn == sent_btn && inited && (uint32_t)(now - prev_ms) < IOS_ABS_MIN_MS) return true;
 
     const abs_mouse_report_t r = {out_btn, tx, ty};
     if (!tud_hid_n_ready(0) || !tud_hid_n_report(0, RID_IOS_ABS, &r, sizeof r)) return false;
+    press_staged = out_btn != buttons;
     sent_btn = out_btn;
     sent_x = tx;
     sent_y = ty;
