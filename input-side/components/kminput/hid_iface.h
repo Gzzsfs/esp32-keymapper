@@ -11,12 +11,16 @@
 #include "kbd_parser.h"
 #include "mouse_parser.h"
 
+#define HID_MICE 4            // 同一個介面最多幾種鼠標報告
+
 typedef struct {
     bool kbd, mouse;          // 這個介面提供的
     bool fixed;               // 鍵盤照 Boot 的 8 byte 格式讀
     bool parsed;              // keymap 可用。fixed 時是非 8 byte 的備用格式，未標 kbd 時只接收鼠標附帶的獨立 ID
     kbd_layout_t keymap;
     mouse_layout_t layout;
+    uint8_t extras;           // 除了 layout，還有幾種不同 Report ID 的鼠標報告
+    mouse_layout_t extra[HID_MICE - 1];
 } hid_iface_t;
 
 typedef struct {

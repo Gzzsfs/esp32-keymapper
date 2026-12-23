@@ -256,6 +256,7 @@ static void setup_mouse(hid_host_device_handle_t h, iface_t *f)
     set_protocol(h, boot);
     if (boot) ESP_LOGW(TAG, "看不懂鼠標描述符，改用 Boot 格式（側鍵不可用）");
     else ESP_LOGI(TAG, "鼠標：%u 鍵，X/Y %u 位，滾輪%s", io.layout.buttons.size, io.layout.x.size, io.layout.wheel.size ? "有" : "無");
+    if (io.extras) ESP_LOGI(TAG, "同一個介面另有 %u 種鼠標報告，一起讀", io.extras);
 }
 
 // 開介面前後的共用資訊，給 iface_order.c 排次序

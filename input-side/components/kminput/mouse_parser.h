@@ -17,7 +17,10 @@ typedef struct {
     int32_t dx, dy, wheel;
 } mouse_report_t;
 
-// 找出第一個含相對 X/Y 的鼠標報告
+// 找出所有含相對 X/Y 的鼠標報告，每個 Report ID 一份，最多 max 份，回傳份數。
+// 有的接收器宣告兩種鼠標報告（不同 ID），實際只送後面那種，只認第一種就會「認到了但不動」
+int mouse_parse_all(const uint8_t *desc, size_t len, mouse_layout_t *out, int max);
+// 只要第一份
 bool mouse_parse_descriptor(const uint8_t *desc, size_t len, mouse_layout_t *out);
 // 報告不屬於此佈局（ID 不同或太短）時回傳 false
 bool mouse_decode(const mouse_layout_t *m, const uint8_t *data, size_t len, mouse_report_t *out);

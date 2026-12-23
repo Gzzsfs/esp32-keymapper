@@ -87,7 +87,11 @@ void usb_config_trim(uint8_t *d, size_t len)
 {
     uint8_t *hid = NULL;
     for (size_t i = 0; i + 2 <= len && d[i] >= 2 && i + d[i] <= len; i += d[i]) {
-        if (d[i + 1] == 4 && d[i] >= 9) hid = d[i + 5] == 3 ? d + i : NULL;
+        if (d[i + 1] == 4 && d[i] >= 9) {
+            hid = d[i + 5] == 3 ? d + i : NULL;
+            // usb_host_hid 只肯打開協議值 0..2 的介面。3 以上是保留值，當成 0 照描述符認，不是鍵鼠自然會關掉
+            if (hid && hid[7] > 2) hid[7] = 0;
+        }
         if (!hid || d[i + 1] != 5 || d[i] < 7) continue;
         if (!(d[i + 2] & 0x80)) { d[i + 1] = 0xFF; hid[4]--; }          // 換成沒人認得的描述符類型，長度不變
         else if (!d[i + 6]) d[i + 6] = 10;
