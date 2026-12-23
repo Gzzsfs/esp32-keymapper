@@ -3,14 +3,48 @@
 
 #define MAX_USAGES  32
 #define MAX_REPORTS 12
+#define MAX_SLOTS   8          // 同一個鼠標集合裡同時記幾個 Report ID
 
 typedef struct { uint32_t page, report_size, report_count; uint8_t report_id; } globals_t;
 
 static bool complete(const mouse_layout_t *m) { return m->x.size && m->y.size; }
 static uint32_t full_usage(uint32_t u, bool ext, uint32_t page) { return ext ? u : ((page << 16) | (u & 0xFFFF)); }
 
+typedef struct { mouse_layout_t m; bool used; int done; } slot_t;    // done：第幾個湊齊 X/Y，0 = 還沒
+
+static mouse_layout_t *find_slot(slot_t s[MAX_SLOTS], uint8_t id)
+{
+    int empty = -1;
+    for (int k = MAX_SLOTS - 1; k >= 0; k--) {
+        if (s[k].used && s[k].m.report_id == id) return &s[k].m;
+        if (!s[k].done) { s[k] = (slot_t){0}; empty = k; }       // 換了 ID：前一個還沒湊齊 X/Y 就不要了
+    }
+    if (empty < 0) return NULL;
+    s[empty] = (slot_t){.used = true, .m.report_id = id};
+    return &s[empty].m;
+}
+
+// 集合結束：照湊齊的先後交出去。已經交過的 ID 不再改
+static int collect(slot_t s[MAX_SLOTS], int done, mouse_layout_t *out, int n, int max)
+{
+    for (int want = 1; want <= done; want++) for (int k = 0; k < MAX_SLOTS; k++) {
+        if (s[k].done != want) continue;
+        bool dup = false;
+        for (int j = 0; j < n; j++) dup |= out[j].report_id == s[k].m.report_id;
+        if (!dup && n < max) out[n++] = s[k].m;
+    }
+    memset(s, 0, sizeof(slot_t) * MAX_SLOTS);
+    return n;
+}
+
 bool mouse_parse_descriptor(const uint8_t *d, size_t len, mouse_layout_t *out)
 {
+    return mouse_parse_all(d, len, out, 1) > 0;
+}
+
+int mouse_parse_all(const uint8_t *d, size_t len, mouse_layout_t *out, int max)
+{
+    int found = 0, done = 0;
     globals_t g = {0}, stack[4];
     int sp = 0, depth = 0, mouse_depth = 0;
     uint32_t usages[MAX_USAGES], umin = 0, umax = 0;
@@ -18,9 +52,9 @@ bool mouse_parse_descriptor(const uint8_t *d, size_t len, mouse_layout_t *out)
     int nu = 0;
     struct { uint8_t id; uint32_t bits; } pos[MAX_REPORTS] = {0};   // 每個 Report ID 各自的位元位置
     int npos = 0;
-    mouse_layout_t cur = {0};
+    slot_t slots[MAX_SLOTS] = {0};
 
-    for (size_t i = 0; i < len;) {
+    for (size_t i = 0; i < len && found < max;) {
         uint8_t h = d[i++];
         if (h == 0xFE) {                              // long item，略過
             if (i + 1 >= len) break;
@@ -59,8 +93,8 @@ bool mouse_parse_descriptor(const uint8_t *d, size_t len, mouse_layout_t *out)
             break;
         case 0xC0:                                    // End Collection
             if (mouse_depth && depth == mouse_depth) {
-                if (complete(&cur)) { *out = cur; return true; }
-                memset(&cur, 0, sizeof cur);
+                found = collect(slots, done, out, found, max);
+                done = 0;
                 mouse_depth = 0;
             }
             if (depth > 0) depth--;
@@ -71,7 +105,7 @@ bool mouse_parse_descriptor(const uint8_t *d, size_t len, mouse_layout_t *out)
             int p = 0;
             while (p < npos && pos[p].id != g.report_id) p++;
             if (p == npos) {
-                if (npos == MAX_REPORTS) return false;
+                if (npos == MAX_REPORTS) return found;
                 pos[npos++].id = g.report_id;
             }
             uint32_t base = pos[p].bits;
@@ -81,12 +115,9 @@ bool mouse_parse_descriptor(const uint8_t *d, size_t len, mouse_layout_t *out)
             uint32_t hi = full_usage(has_max ? umax : umin, has_max ? max_ext : min_ext, g.page);
 
             if (mouse_depth && !constant && variable && g.report_size <= 32 && base < 4096) {
-                // 已有 X/Y 後，其他 Report ID 的欄位不屬於同一份報告
-                if (!complete(&cur) && cur.report_id != g.report_id) {
-                    memset(&cur, 0, sizeof cur);
-                    cur.report_id = g.report_id;
-                }
-                if (cur.report_id == g.report_id) {
+                mouse_layout_t *cur = find_slot(slots, g.report_id);          // 不同 Report ID 的欄位各記各的
+                if (cur) {
+                    const bool had = complete(cur);
                     for (uint32_t k = 0; k < g.report_count && k < 64; k++) {
                         uint32_t u = 0;
                         if (has_range && hi >= lo) u = k <= hi - lo ? lo + k : hi;
@@ -96,19 +127,20 @@ bool mouse_parse_descriptor(const uint8_t *d, size_t len, mouse_layout_t *out)
                         }
                         uint32_t bit = base + k * g.report_size;
                         hid_field_t f = {(uint16_t)bit, (uint8_t)g.report_size};
-                        if (u == 0x00090001 && g.report_size == 1 && !cur.buttons.size) {
+                        if (u == 0x00090001 && g.report_size == 1 && !cur->buttons.size) {
                             uint32_t c = g.report_count - k;
-                            cur.buttons = (hid_field_t){(uint16_t)bit, (uint8_t)(c > 8 ? 8 : c)};
-                        } else if (cur.buttons.size && cur.buttons.size < 8 && g.report_size == 1 &&
-                                   u == 0x00090000u + cur.buttons.size + 1 &&
-                                   bit == (uint32_t)cur.buttons.bit + cur.buttons.size) {
+                            cur->buttons = (hid_field_t){(uint16_t)bit, (uint8_t)(c > 8 ? 8 : c)};
+                        } else if (cur->buttons.size && cur->buttons.size < 8 && g.report_size == 1 &&
+                                   u == 0x00090000u + cur->buttons.size + 1 &&
+                                   bit == (uint32_t)cur->buttons.bit + cur->buttons.size) {
                             // 部分滑鼠把左中右鍵（1..3）與側鍵（4..5）拆成兩段連續 Input 宣告
-                            uint32_t tot = (uint32_t)cur.buttons.size + (g.report_count - k);
-                            cur.buttons.size = (uint8_t)(tot > 8 ? 8 : tot);
-                        } else if (relative && u == 0x00010030 && !cur.x.size) cur.x = f;
-                        else if (relative && u == 0x00010031 && !cur.y.size) cur.y = f;
-                        else if (relative && u == 0x00010038 && !cur.wheel.size) cur.wheel = f;
+                            uint32_t tot = (uint32_t)cur->buttons.size + (g.report_count - k);
+                            cur->buttons.size = (uint8_t)(tot > 8 ? 8 : tot);
+                        } else if (relative && u == 0x00010030 && !cur->x.size) cur->x = f;
+                        else if (relative && u == 0x00010031 && !cur->y.size) cur->y = f;
+                        else if (relative && u == 0x00010038 && !cur->wheel.size) cur->wheel = f;
                     }
+                    if (!had && complete(cur)) ((slot_t *)cur)->done = ++done;   // m 是 slot_t 的第一個成員
                 }
             }
             uint64_t step = (uint64_t)g.report_size * g.report_count;
@@ -122,7 +154,7 @@ bool mouse_parse_descriptor(const uint8_t *d, size_t len, mouse_layout_t *out)
         default: break;
         }
     }
-    return false;
+    return found;
 }
 
 static uint32_t get_bits(const uint8_t *d, hid_field_t f)

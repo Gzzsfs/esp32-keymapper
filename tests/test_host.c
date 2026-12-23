@@ -220,6 +220,54 @@ static void test_iface(void)
     assert(hid_iface_input(&f, bm, 3, &s) && s.buttons == 2 && s.dx == 5 && s.dy == -5);
     assert(hid_iface_boot_mouse(&f, NULL, 0) && f.layout.x.size == 8);                       // 沒有描述符也用 Boot
 
+    // 7. 同一個介面宣告兩種鼠標報告（ID 1、ID 2），實際只送 ID 2：以前只認第一種，認到了但不動
+    #define MICE_HEAD(id) 0x05,1,0x09,2,0xA1,1,0x85,id,0x09,1,0xA1,0
+    #define MICE_BTN 0x05,9,0x19,1,0x29,8,0x15,0,0x25,1,0x95,8,0x75,1,0x81,2
+    #define MICE_XY(bits) 0x05,1,0x09,0x30,0x09,0x31,0x15,0x81,0x25,0x7f,0x75,bits,0x95,2,0x81,6
+    {
+        static const uint8_t two[] = {MICE_HEAD(1), MICE_BTN, MICE_XY(8), 0xC0, 0xC0, MICE_HEAD(2), MICE_BTN, MICE_XY(16), 0xC0, 0xC0};
+        static const uint8_t a1[] = {1, 1, 5, 0xFA}, a2[] = {2, 2, 0x2C, 0x01, 0xFF, 0xFF};
+        for (int way = 0; way < 2; way++) {
+            if (way) assert(!hid_iface_boot_mouse(&f, two, sizeof two)); else assert(hid_iface_other(&f, two, sizeof two, false, false));
+            assert(f.mouse && !f.kbd && f.layout.report_id == 1 && f.extras == 1 && f.extra[0].report_id == 2);
+            s = (hid_state_t){0};
+            assert(hid_iface_input(&f, a2, sizeof a2, &s) && s.dx == 300 && s.dy == -1 && s.buttons == 2);
+            assert(hid_iface_input(&f, a1, sizeof a1, &s) && s.dx == 305 && s.dy == -7 && s.buttons == 1);
+            assert(!hid_iface_input(&f, a2, 4, &s) && s.dx == 305 && s.buttons == 1);                       // 短包不收
+            const uint8_t other[] = {3, 1, 5, 6};
+            assert(!hid_iface_input(&f, other, sizeof other, &s) && s.dx == 305);                          // 沒宣告的 ID 不收
+        }
+        // 同一個集合裡放兩個 ID；第二種只有位移，不能放開第一種按住的鍵
+        static const uint8_t one[] = {MICE_HEAD(1), MICE_BTN, MICE_XY(8), 0x85, 2, MICE_XY(16), 0xC0, 0xC0};
+        assert(hid_iface_other(&f, one, sizeof one, false, false) && f.extras == 1 && !f.extra[0].buttons.size);
+        s = (hid_state_t){0};
+        const uint8_t only[] = {2, 7, 0, 8, 0};
+        assert(hid_iface_input(&f, a1, sizeof a1, &s) && hid_iface_input(&f, only, sizeof only, &s) && s.buttons == 1 && s.dx == 12 && s.dy == 2);
+        // 鍵盤報告和第二種鼠標報告用同一個 ID 時不當成附帶鍵盤；不同 ID 照舊
+        static const uint8_t keys[] = {0x05,1,0x09,6,0xA1,1,0x85,3,0x05,7,0x19,0xE0,0x29,0xE7,0x15,0,0x25,1,0x75,1,0x95,8,0x81,2,0x19,0,0x29,0x65,0x25,0x65,0x75,8,0x95,6,0x81,0,0xC0};
+        uint8_t mix[sizeof two + sizeof keys]; memcpy(mix, two, sizeof two); memcpy(mix + sizeof two, keys, sizeof keys);
+        assert(!hid_iface_boot_mouse(&f, mix, sizeof mix)); hid_iface_hub_mouse_keys(&f, mix, sizeof mix); assert(f.parsed && f.extras == 1);
+        s = (hid_state_t){0};
+        const uint8_t kw[] = {3, 2, 0x1A, 0, 0, 0, 0, 0};
+        assert(!hid_iface_input(&f, kw, sizeof kw, &s) && s.mods == 2 && s.keys[0] == 0x1A);
+        assert(hid_iface_input(&f, a2, sizeof a2, &s) && s.dx == 300 && s.mods == 2 && s.keys[0] == 0x1A); // 第二種鼠標報告不能誤當鍵盤
+        mix[sizeof two + 7] = 2;
+        assert(!hid_iface_boot_mouse(&f, mix, sizeof mix)); hid_iface_hub_mouse_keys(&f, mix, sizeof mix); assert(!f.parsed);
+        // 超過上限只留前幾種，重複的 ID 不重複收
+        uint8_t many[6 * 64]; size_t l = 0;
+        for (int id = 1; id <= 6; id++) { const uint8_t c[] = {MICE_HEAD(id == 2 ? 1 : id), MICE_BTN, MICE_XY(8), 0xC0, 0xC0}; memcpy(many + l, c, sizeof c); l += sizeof c; }
+        assert(hid_iface_other(&f, many, l, false, false) && f.extras == HID_MICE - 1 && f.layout.report_id == 1 && f.extra[0].report_id == 3);
+        srand(23);
+        for (int i = 0; i < 100000; i++) {
+            size_t z = 1 + rand() % sizeof mix; uint8_t *p = malloc(z); memcpy(p, mix, z);
+            for (int e = rand() % 6; e > 0; e--) p[rand() % z] = rand();
+            if (rand() & 1) hid_iface_other(&f, p, z, false, false); else { hid_iface_boot_mouse(&f, p, z); hid_iface_hub_mouse_keys(&f, p, z); }
+            assert(f.extras < HID_MICE);
+            hid_iface_input(&f, p, rand() % (z + 1), &s);
+            free(p);
+        }
+    }
+
     // 6. 雙 Boot 鍵盤介面的附帶介面（燈效／多媒體，帶 Report ID 1 但無鍵盤鍵）：絕不能當成 8 byte 鍵盤把 0x01 讀成左 Ctrl 常按
     n = unhex("0600ff0901a10185010902150026ff00750895088102c0", d);
     assert(!hid_iface_boot_keyboard(&f, d, n) && !f.kbd && !f.mouse && !f.fixed);
@@ -384,6 +432,10 @@ static void test_watch_loop(void)
     want[13] = 1; want[28] = 0xFF; want[40] = 10;
     usb_config_trim(c, sizeof c); assert(!memcmp(c, want, sizeof c));
     usb_config_trim(c, sizeof c); assert(!memcmp(c, want, sizeof c));                        // 再做一次也一樣
+    // 協議值 3 以上的 HID 介面改成 0，驅動才肯打開；0..2 和不是 HID 的介面不動
+    uint8_t proto[] = {9,4,0,0,1,3,0,3,0, 7,5,0x81,3,8,0,1, 9,4,1,0,1,3,1,2,0, 7,5,0x82,3,8,0,1, 9,4,2,0,1,3,1,0xFF,0, 7,5,0x83,3,8,0,1, 9,4,3,0,1,8,6,0x50,0, 7,5,0x84,2,64,0,0};
+    usb_config_trim(proto, sizeof proto);
+    assert(proto[7] == 0 && proto[23] == 2 && proto[39] == 0 && proto[55] == 0x50);
     // 同一個介面的額外 IN 不使用，另一個介面自己的第一個 IN 必須保留。
     uint8_t many[] = {9,4,0,0,3,3,1,1,0, 7,5,0x81,3,8,0,1, 7,5,0x82,3,8,0,1, 7,5,2,3,8,0,1,
                       9,4,1,0,1,3,1,2,0, 7,5,0x83,3,8,0,3};

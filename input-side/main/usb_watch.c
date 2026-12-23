@@ -73,6 +73,8 @@ void usb_config_trim(uint8_t *d, size_t len)
         if (d[i + 1] == 4) {
             hid = d[i] >= 9 && d[i + 5] == 3 ? d + i : NULL;
             if (hid) hid[4] = 0;
+            // usb_host_hid 只肯打開協議值 0..2 的介面。3 以上是保留值，當成 0 照描述符認，不是鍵鼠自然會關掉
+            if (hid && hid[7] > 2) hid[7] = 0;
         }
         if (!hid || d[i + 1] != 5 || d[i] < 7) continue;
         // espressif/usb_host_hid 的 get_iface_ep_in() 每個介面只用第一個 IN，
