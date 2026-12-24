@@ -429,7 +429,7 @@ static void test_watch_loop(void)
     }
 }
 
-// 通道有限時誰先開。一個設備的介面用字串表示：K、M = 標準鍵盤、鼠標，m = 非標準的鼠標，x = 看不懂的；小寫 f 接在後面 = 假的，不會送資料
+// 通道有限時誰先開。一個設備的介面用字串表示：K、M = 標準鍵盤、鼠標，m、k = 非標準的鼠標、鍵盤，x = 看不懂的；小寫 f 接在後面 = 假的，不會送資料
 typedef struct { iface_info_t w[12], o[6]; char wt[12], ot[6]; bool wf[12], of[6], done[12]; int n, used; } sim_t;
 
 static void sim_plug(sim_t *s, const char *dev, uint8_t addr)
@@ -470,6 +470,7 @@ static bool sim_open(sim_t *s)                             // 同 main.c 的 ope
         if (s->wt[best] == 'z') continue;                  // 標稱 Boot 鍵盤但描述符無鍵鼠欄位：打開看過後立刻關閉釋放通道
         bool k = s->wt[best] == 'K', m = s->wt[best] == 'M', hk, hm;
         if (s->wt[best] == 'm') { iface_have(&s->w[best], s->o, 6, &hk, &hm); m = !hm; }
+        if (s->wt[best] == 'k') { iface_have(&s->w[best], s->o, 6, &hk, &hm); k = !hk || iface_second_kbd(s->o, 6, s->w[best].addr); }
         if (!k && !m) continue;
         s->o[f] = (iface_info_t){.addr = s->w[best].addr, .used = true, .boot = s->w[best].boot, .kbd = k, .mouse = m, .real_kbd = k && rank < 2, .real_mouse = m && rank < 2};
         s->of[f] = s->wf[best];
@@ -481,7 +482,7 @@ static bool sim_open(sim_t *s)                             // 同 main.c 的 ope
 static void sim_use(sim_t *s, uint8_t addr)                // 用戶動了這個設備的鍵盤和鼠標
 {
     for (int i = 0; i < 6; i++) if (s->o[i].used && !s->of[i] && s->o[i].addr == addr) {
-        s->o[i].seen = true; s->o[i].real_kbd |= s->o[i].kbd; s->o[i].real_mouse |= s->o[i].mouse;
+        s->o[i].seen = true; s->o[i].real_kbd |= s->o[i].kbd; s->o[i].real_mouse |= s->o[i].mouse; s->o[i].typed |= s->o[i].kbd;
     }
 }
 
@@ -517,13 +518,36 @@ static void test_order(void)
     // 鍵鼠套裝接收器單獨用，標準和非標準的鼠標都要開
     sim_t s = {.used = 2}; sim_plug(&s, "KMx", 1); sim_open(&s); assert(works(&s, 1, false) && works(&s, 1, true));
     s = (sim_t){.used = 2}; sim_plug(&s, "Km", 1); sim_open(&s); assert(works(&s, 1, false) && works(&s, 1, true));
-    // 雙 Boot 鍵盤介面的電競／磁軸鍵盤：同一設備只開第一個真鍵盤，不再重複開第二個 Boot 鍵盤；若第一個是假廠商介面 (z) 關掉後，第二個仍能接手
+    // 雙 Boot 鍵盤介面的電競／磁軸鍵盤：主介面還沒送過按鍵時也開第二個（全鍵無衝，2026-12-24）；若第一個是假廠商介面 (z) 關掉後，第二個仍能接手
     s = (sim_t){.used = 2}; sim_plug(&s, "KKf", 1); sim_plug(&s, "M", 2); sim_open(&s);
     int kcnt = 0; for (int i = 0; i < 6; i++) if (s.o[i].used && s.o[i].addr == 1 && s.o[i].kbd) kcnt++;
-    assert(kcnt == 1 && works(&s, 1, false) && works(&s, 2, true));
+    assert(kcnt == 2 && works(&s, 1, false) && works(&s, 2, true));
     s = (sim_t){.used = 2}; sim_plug(&s, "zK", 1); sim_plug(&s, "M", 2); sim_open(&s);
     kcnt = 0; for (int i = 0; i < 6; i++) if (s.o[i].used && s.o[i].addr == 1 && s.o[i].kbd) kcnt++;
     assert(kcnt == 1 && works(&s, 1, false) && works(&s, 2, true));
+    // 帶驅動的鍵盤只從第二個鍵盤介面送按鍵，標準或非標準都要能用；鼠標先插、後插、同時插都不受影響
+    static const char *const SECOND[] = {"KfK", "Kfk", "Kfxk", "KfMfk", "KfMfK", "KfkMf"};
+    for (unsigned c = 0; c < sizeof SECOND / sizeof *SECOND; c++) for (int order = 0; order < 3; order++) {
+        s = (sim_t){.used = 2};
+        if (order == 1) { sim_plug(&s, "M", 2); sim_open(&s); }
+        sim_plug(&s, SECOND[c], 1);
+        if (order == 2) { sim_open(&s); assert(works(&s, 1, false)); }
+        if (order != 1) sim_plug(&s, "M", 2);
+        sim_open(&s);
+        assert(works(&s, 1, false) && works(&s, 2, true) && s.used <= 8);
+    }
+    // 主介面已經送過按鍵：不再開第二個。讓位時先關假鼠標，再關加開的鍵盤，主介面不動
+    s = (sim_t){.used = 2}; sim_plug(&s, "K", 1); sim_open(&s); sim_use(&s, 1);
+    assert(!iface_second_kbd(s.o, 6, 1));
+    s.o[0].typed = s.o[0].seen = false;
+    assert(iface_second_kbd(s.o, 6, 1) && !iface_second_kbd(s.o, 6, 2));
+    iface_info_t aux[3] = {{.used = true, .addr = 1, .boot = true, .kbd = true, .real_kbd = true}, {.used = true, .addr = 1, .kbd = true}, {.used = true, .addr = 1, .mouse = true}};
+    const iface_info_t want = {.used = true, .addr = 2, .boot = true, .mouse = true, .first = true};
+    assert(!iface_second_kbd(aux, 3, 1) && iface_victim(&want, 0, aux, 3) == 2 && iface_victim(&want, IFACE_SECOND_KBD, aux, 3) == -1);
+    aux[2].used = false;
+    assert(iface_victim(&want, 0, aux, 3) == 1);
+    aux[1].used = false;
+    assert(iface_victim(&want, 0, aux, 3) == -1);
     // 兩層擴展塢＋有線鍵盤＋無線接收器：通道剛好不夠。在有線鍵盤按過鍵，就把接收器沒用過的鍵盤讓給它的鼠標
     for (int order = 0; order < 2; order++) for (int std = 0; std < 2; std++) {
         s = (sim_t){.used = 4};

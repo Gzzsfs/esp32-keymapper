@@ -266,7 +266,7 @@ static void list_open(iface_info_t o[MAX_IFACES])
     for (int i = 0; i < MAX_IFACES; i++) {
         const iface_t *f = &ifaces[i];
         o[i] = (iface_info_t){.addr = f->addr, .used = f->handle, .boot = f->boot, .kbd = f->kbd, .mouse = f->mouse, .seen = f->seen_kbd || f->seen_mouse,
-                              .real_kbd = f->kbd && (f->sure || f->seen_kbd), .real_mouse = f->mouse && (f->sure || f->seen_mouse)};
+                              .real_kbd = f->kbd && (f->sure || f->seen_kbd), .real_mouse = f->mouse && (f->sure || f->seen_mouse), .typed = f->seen_kbd};
     }
     portEXIT_CRITICAL(&lock);
 }
@@ -374,9 +374,16 @@ static void discard_iface(iface_t *f, hid_host_device_handle_t h)
 static bool open_one(const wait_t *w, int rank, bool hub)
 {
     const hid_host_dev_params_t p = {.addr = w->addr, .iface_num = w->iface};
+    iface_info_t o[MAX_IFACES], me = {.addr = w->addr};
+    bool kbd, mouse;
+    list_open(o);                                          // 還沒打開自己，看到的都是其他介面
+    iface_have(&me, o, MAX_IFACES, &kbd, &mouse);
+    // 同一把鍵盤的第二個 Boot 鍵盤介面：只照描述符讀，不盲讀（曾把 Report ID 當成左 Ctrl 常按），也不切協議，免得影響主介面
+    const bool second = w->boot && w->proto == HID_PROTOCOL_KEYBOARD && kbd;
+    if (iface_second_kbd(o, MAX_IFACES, w->addr)) kbd = false;
     iface_t *f = open_iface(w->handle, &p, w->boot, hub, rank < 2);
     if (!f) return false;
-    if (w->boot) {
+    if (w->boot && !second) {
         if (w->proto == HID_PROTOCOL_KEYBOARD) {
             if (!setup_keyboard(w->handle, f)) {
                 if (f->handle != w->handle) return true;
@@ -386,11 +393,6 @@ static bool open_one(const wait_t *w, int rank, bool hub)
             }
         } else setup_mouse(w->handle, f);
     } else {
-        iface_info_t o[MAX_IFACES], me = {.addr = w->addr};
-        bool kbd, mouse;
-        list_open(o);
-        o[f - ifaces].used = false;                        // 自己不算
-        iface_have(&me, o, MAX_IFACES, &kbd, &mouse);
         size_t len = 0;
         const uint8_t *desc = read_descriptor(f, w->handle, &len);   // 驅動規定要先打開才能讀
         if (f->handle != w->handle) return true;
@@ -719,7 +721,7 @@ void kminput_snapshot(kmlink_state_t *s)
         if (f->mouse && (f->sure || f->seen_mouse || !hide_doubtful)) s->flags |= KMLINK_F_MOUSE;
         s->mods |= f->mods;
         s->buttons |= f->buttons;
-        for (int k = 0; k < 6 && n < 6; k++) if (f->keys[k]) s->keys[n++] = f->keys[k];
+        for (int k = 0; k < 6 && n < 6; k++) if (f->keys[k] && !memchr(s->keys, f->keys[k], n)) s->keys[n++] = f->keys[k];
     }
     s->flags |= transfer_errors << KMLINK_F_ERR_SHIFT;
     s->diag = usb_diag;

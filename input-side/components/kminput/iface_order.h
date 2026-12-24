@@ -14,12 +14,19 @@ typedef struct {
     bool seen;          // 真的送過資料
     bool kbd, mouse;    // 哪一種（等著開的非標準介面還不知道，都是 false）
     bool real_kbd, real_mouse;   // 確定是真的：設備的主介面，或者送過資料
+    bool typed;         // 真的送過按鍵（seen 也包括鼠標移動）
 } iface_info_t;
 
 // 等著開的 w[i] 排第幾，越小越先；-1 = 不用開了。o 是已經開著的
 //   0 設備的主介面（標準鍵盤、鼠標）  1 整個設備都沒有標準介面，要看報告描述符
 //   2 同一個設備的第二個標準介面（接收器的鼠標，或鍵盤自帶的假鼠標）  3 有標準介面的設備的其他介面，還缺才看
+//   4 同一把鍵盤的第二個鍵盤介面，見 iface_second_kbd
+#define IFACE_SECOND_KBD 4
 int iface_rank(const iface_info_t *w, int n, int i, const iface_info_t *o, int m);
+
+// 帶驅動的鍵盤常有兩個鍵盤介面：標準 6 鍵和全鍵無衝。有的只從第二個送按鍵，只開主介面就會「認到了但按什麼都沒反應」（2026-12-24）。
+// 主介面還沒送過按鍵、也還沒開第二個時，回傳 true。兩個都送也沒關係，合併時相同的鍵只算一個，和電腦的做法一樣
+bool iface_second_kbd(const iface_info_t *o, int m, uint8_t addr);
 
 // 看 w 這個設備的報告描述符時，哪一種已經有了、不用再找
 void iface_have(const iface_info_t *w, const iface_info_t *o, int m, bool *kbd, bool *mouse);

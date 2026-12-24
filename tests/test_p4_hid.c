@@ -410,12 +410,67 @@ static void test_limits(void)
     m->fail_close = false;
     assert(hid_host_device_close(m) == ESP_OK && m->closed);
 }
+// 帶驅動的鍵盤只從第二個鍵盤介面送按鍵（全鍵無衝）
+static void test_second_kbd(void)
+{
+    static const char *nkro = "05010906a1018501050719e029e7150025017501950881021900296f9570810" "2c0";
+    kmlink_state_t s = {0};
+    unsigned cases = 0;
+    for (int hub = 0; hub < 2; hub++) for (int boot = 0; boot < 2; boot++) for (int extra = 0; extra < 3; extra++) for (int order = 0; order < 3; order++) {
+        if (!hub && order) continue;
+        begin(1 + hub + (hub && order < 2));
+        const uint8_t at = 1 + hub;
+        struct device *m = NULL;
+        if (hub && order == 0) m = add(3, 0, 2, mouse);
+        struct device *a = add(at, 0, 1, key);
+        if (extra == 1) add(at, 2, 2, mouse);                // 鍵盤自帶的假鼠標
+        if (extra == 2) add(at, 2, 0, vendor);
+        struct device *b = add(at, 1, boot, nkro);
+        if (hub && order == 1) m = add(3, 0, 2, mouse);
+        step(6000);
+        if (hub && order == 2) { devices++; m = add(3, 0, 2, mouse); step(6000); }
+        assert(a->started && b->started);
+        report(b, "01000000000400000000000000000000");     // 只從第二個介面按 W
+        if (m) report(m, "01000500000000");
+        kminput_snapshot(&s);
+        assert(s.keys[0] == 26 && !s.keys[1] && !s.mods && s.x == (m ? 5 : 0));
+        report(a, "00001a0000000000");                       // 兩個介面都送，只算一個
+        kminput_snapshot(&s);
+        assert(s.keys[0] == 26 && !s.keys[1]);
+        report(b, "01000000000000000000000000000000");
+        report(a, "0000000000000000");
+        kminput_snapshot(&s);
+        assert(!s.keys[0] && !retries);
+        cases++;
+    }
+    // 第二個 Boot 鍵盤介面讀不到描述符，或沒有鍵盤欄位：不盲讀，免得把 Report ID 當成左 Ctrl
+    for (int bad = 0; bad < 2; bad++) {
+        begin(2);
+        struct device *a = add(2, 0, 1, key), *b = add(2, 1, 1, bad ? vendor : nkro);
+        if (!bad) b->miss_desc = 100;
+        step(6000);
+        assert(a->started && !b->started && b->closed);
+        report(a, "00001a0000000000");
+        kminput_snapshot(&s);
+        assert(s.keys[0] == 26);
+    }
+    // 主介面先送過按鍵：不再多開
+    begin(2);
+    struct device *a = add(2, 0, 1, key), *b = add(2, 1, 0, nkro);
+    step(1000);
+    report(a, "00001a0000000000");
+    step(5000);
+    assert(!b->started);
+    printf("P4 第二個鍵盤介面通過 %u 組（標準、非標準、先後插、重複鍵、不盲讀）\n", cases);
+}
+
 int main(void)
 {
     test_pair();
     test_composite();
     test_mouse_keyboard();
     test_limits();
+    test_second_kbd();
     puts("P4 HID 複合接收器、重複位移、重試中拔插、逾時、直連、重試上限及關閉失敗通過");
     return 0;
 }
