@@ -258,12 +258,8 @@ final class Flash {
                 reboot(rom, native_);
                 throw new IOException("連到的不是剛才那塊 " + name + "，板子沒有被改動。只接一塊板子再試一次");
             }
-            boolean isB = t0 != P4 && (viaRequest || knownB(mac));
+            boolean isB = t0 == B && (viaRequest || knownB(mac));   // 只用來顯示；選什麼就燒什麼，不擋
             if (viaRequest && t0 == B) rememberB(ctx, mac);
-            if (isB && t0 == A) {
-                reboot(rom, native_);
-                throw new IOException("接著的是 S3-B（" + pretty(mac) + "），不能燒 S3-A 的韌體。板子沒有被改動");
-            }
             if (native_) rom.disableWatchdogs();
             if (t0 == P4) {
                 int rev = rom.p4Revision();
