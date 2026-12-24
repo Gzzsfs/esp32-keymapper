@@ -607,6 +607,76 @@ static void test_four_devices(void)
     printf("S3-A 四件裝置通過 %u 組、輪流拔插 %u 次\n", count, count * PORTS);
 }
 
+// 帶驅動的鍵盤只從第二個鍵盤介面送按鍵（全鍵無衝）。跑真正的開啟流程，鼠標在任何次序都不能受影響。
+static void test_second_kbd(void)
+{
+    static const char *const ks[] = {"KfK", "Kfk", "Kfxk", "KfMfk", "KfMfK", "KfkMf", "Kfzk", "KfzK",
+                                     "KKf", "Kkf", "Kkfx", "KMfkf", "KkfMf"};      // 第二個從不送資料的，鍵鼠也不能受影響
+    static const char *const ms[] = {"M", "m", "MKf", "Mx", "KfM", "Kfm"};
+    unsigned cases = 0;
+    transfer_ep0 = true;
+    for (int hubs = 1; hubs <= 2; hubs++)
+    for (size_t i = 0; i < sizeof ks / sizeof *ks; i++) for (size_t j = 0; j < sizeof ms / sizeof *ms; j++)
+    for (int first = 0; first < DEVICES; first++) for (int later = 0; later < 2; later++) {
+        // 兩層 Hub、鍵盤帶假鼠標、另一件又帶假鍵盤：通道不夠，和以前一樣不保證兩件都能用
+        if (hubs == 2 && strstr(ks[i], "Mf") && strstr(ms[j], "Kf")) continue;
+        const char *types[] = {ks[i], ms[j]};
+        begin(hubs);
+        plug(first, types[first]);
+        if (later) step(5000);
+        plug(!first, types[!first]);
+        step(6000);
+        send_input(MOUSE);
+        send_input(KEYBOARD);
+        assert(s3_channels() <= 7);
+        for (size_t k = 0; k < lengths[KEYBOARD]; k++)
+            if (hid[KEYBOARD][k].type == 'z') assert(!hid[KEYBOARD][k].started);      // 沒有鍵盤欄位的不盲讀
+        step(3000);
+        // 第三件真鼠標仍能插進來，已用過的鍵鼠不斷
+        plug(2, "M");
+        step(6000);
+        send_report(2, true);
+        send_input(MOUSE);
+        send_input(KEYBOARD);
+        unplug(2);
+        finish(hubs);
+        cases++;
+    }
+    // 兩個介面都送同一個鍵只算一個；一個放開、另一個還按著時仍是按住
+    begin(1);
+    plug(KEYBOARD, "KK");
+    plug(MOUSE, "M");
+    step(6000);
+    struct device *k = hid[KEYBOARD];
+    assert(k[0].started && k[1].started);
+    iface_t *a = k[0].cfg.callback_arg, *b = k[1].cfg.callback_arg;
+    kmlink_state_t s;
+    on_input(a, (uint8_t[]){0,0,26,4,0,0,0,0}, 8);
+    on_input(b, (uint8_t[]){0,0,26,7,0,0,0,0}, 8);
+    snapshot(&s);
+    assert(s.keys[0] == 26 && s.keys[1] == 4 && s.keys[2] == 7 && !s.keys[3]);
+    on_input(a, (uint8_t[]){0,0,0,0,0,0,0,0}, 8);
+    snapshot(&s);
+    assert(s.keys[0] == 26 && s.keys[1] == 7 && !s.keys[2]);
+    on_input(b, (uint8_t[]){0,0,0,0,0,0,0,0}, 8);
+    snapshot(&s);
+    assert(!s.keys[0]);
+    finish(1);
+    // 主介面先送過按鍵：維持原樣，不多佔通道
+    begin(1);
+    plug(KEYBOARD, "KK");
+    step(1000);
+    send_input(KEYBOARD);
+    step(5000);
+    assert(!hid[KEYBOARD][1].started);
+    plug(MOUSE, "M");
+    step(5000);
+    send_input(MOUSE);
+    finish(1);
+    transfer_ep0 = false;
+    printf("S3-A 第二個鍵盤介面通過 %u 組（先後插、一兩層 Hub、第三件、重複鍵）\n", cases);
+}
+
 static void test_second_mouse(void)
 {
     transfer_ep0 = true;
@@ -770,6 +840,7 @@ int main(void)
 {
     test_mouse_keyboard();
     test_first_input();
+    test_second_kbd();
     test_second_mouse();
     test_alloc();
     test_ctrl();
