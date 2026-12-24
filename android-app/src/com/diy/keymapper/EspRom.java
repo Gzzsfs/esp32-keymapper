@@ -321,16 +321,6 @@ final class EspRom {
             throw new Fail(String.format("校驗不符：0x%X 開始的 %d KB 寫入後內容不對", r.offset, r.data.length / 1024));
     }
 
-    // ------------------------------------------------------------ 板上是什麼
-
-    /** 板上 app 分區的程式描述裡，專案名稱是不是 project（touch_side = S3-B、input_side = S3-A、p4_single = P4）。 */
-    boolean boardIs(int app, String project) throws IOException {
-        byte[] want = new byte[32];
-        byte[] p = project.getBytes(java.nio.charset.StandardCharsets.US_ASCII);
-        System.arraycopy(p, 0, want, 0, Math.min(31, p.length));
-        return md5(app + 0x50, 32).equals(md5(want, 0, 32));
-    }
-
     /** 映像裡第一個程式分區（type 0）的位置；看不懂分區表回傳 -1。 */
     static int appOffset(byte[] img) {
         for (int at = 0x8000; at + 32 <= 0x8C00 && at + 32 <= img.length; at += 32) {

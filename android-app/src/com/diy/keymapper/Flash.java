@@ -30,7 +30,6 @@ final class Flash {
     /** 要燒哪一塊板，順序同燒錄頁的分段選擇。 */
     static final int B = 0, A = 1, P4 = 2;
     static final String[] BOARDS = {"S3-B", "S3-A", "P4"};
-    private static final String[] PROJECT = {"touch_side", "input_side"};
     static final int S_DOWNLOAD = 0, S_CONNECT = 1, S_ERASE = 2, S_WRITE = 3, S_VERIFY = 4, S_RESET = 5;
     private static final float[] WEIGHT = {.10f, .05f, .12f, .63f, .08f, .02f};
     private static final String PERMISSION = "com.diy.keymapper.FLASH_PERMISSION";
@@ -50,7 +49,6 @@ final class Flash {
     volatile boolean indeterminate;                     // 不知道進度（ROM 擦除時）
     volatile String title = "", detail = "";
     volatile int target = B;
-    private String swap = "";                           // 問過要不要換成另一種韌體的板子（MAC＋目標），再燒一次就照做
     List<Firmware> firmwares;
     String listError;
     private boolean loading;
@@ -276,14 +274,6 @@ final class Flash {
             rom.attachFlash(16 << 20);
             progress(1, (t0 == P4 ? "P4 · " : isB ? "S3-B · " : "") + pretty(mac));
 
-            progress(.85f, "檢查板上的韌體");
-            int app = EspRom.appOffset(img);
-            if (t0 != P4 && !swap.equals(mac + t0) && app > 0 && rom.boardIs(app, PROJECT[t0 == B ? A : B])) {   // 板上是另一塊板的韌體
-                swap = mac + t0;
-                reboot(rom, native_);
-                throw new IOException("接著的板子上是 " + BOARDS[t0 == B ? A : B] + " 的韌體，和選的「" + name
-                        + "」不同，板子沒有被改動。選錯板子的話請改選；確定要把這塊改成 " + name + "，再滑動燒錄一次就會寫入。");
-            }
             progress(1, "從 0x0 完整寫入");
             List<EspRom.Region> regions = rom.regions(img);
             long total = 0, done = 0;
@@ -310,7 +300,6 @@ final class Flash {
             }
             set(S_RESET, 0, "正在重新開機", "");
             reboot(rom, native_);
-            swap = "";
             finish(DONE, "燒錄完成", fw.version + (t0 == A ? "" : " · 板上的鍵位和設定已清空。等板子重新接上，按畫面下方的「寫入」把鍵位送回去"));
         } catch (IOException | RuntimeException e) {
             String m = e.getMessage();

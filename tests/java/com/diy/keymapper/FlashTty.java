@@ -62,8 +62,6 @@ public class FlashTty {
             rom.p4PowerFlash(rev);
         }
         rom.attachFlash(16 << 20);
-        int app = EspRom.appOffset(img);
-        System.out.println("  板上是 touch_side：" + rom.boardIs(app, "touch_side") + "，input_side：" + rom.boardIs(app, "input_side"));
         List<EspRom.Region> regions = rom.regions(img);
         long total = 0, done = 0;
         for (EspRom.Region r : regions) total += r.data.length;
