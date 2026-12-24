@@ -814,8 +814,9 @@ public class MainActivity extends Activity implements UsbLink.Listener {
                 .setNegativeButton("取消", null).setPositiveButton("刪除", (d, w) -> {
                     Profile now = store.current();
                     store.profiles.remove(g);
+                    store.selected = Math.max(0, store.profiles.indexOf(now));   // 要在關面板之前：關面板會重建畫面，舊的序號可能超出範圍而閃退
                     closeSheet(0);
-                    choose(Math.max(0, store.profiles.indexOf(now)));
+                    choose(store.selected);
                 }).show().getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(ui.danger);
     }
 
