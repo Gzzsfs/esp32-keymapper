@@ -27,4 +27,6 @@ $J/java -cp "$O/j:.tools/android/platform/android-34/android.jar" com.diy.keymap
 node tests/web_hand.js "$O/h1" "$O/h2"
 cc $F tests/test_profile.c common/mapper/profile.c common/mapper/hand.c -o "$O/c" && "$O/c" "$O/p1" "$O/p2" "$O/p3" "$O/p4" "$O/p5" "$O/h1" "$O/h2"
 node tests/web_profile.js "$O/p1" "$O/p2" "$O/p3" "$O/p4" "$O/p5"
+cc $F -Itouch-side/main tests/test_ota.c -o "$O/ota" && "$O/ota"
+node tests/web_ota.js touch-side/web/CHY.html S3-B
 python3 tests/flash_size.py

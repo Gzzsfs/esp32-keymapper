@@ -1,5 +1,7 @@
-# 和預設的單一程式分區相同（NVS 位置不變，板上的鍵位保留），只把程式區從 1MB 加大到 3MB 放 Wi-Fi 和網頁
-# Name,   Type, SubType, Offset,  Size
-nvs,      data, nvs,     0x9000,  0x6000,
-phy_init, data, phy,     0xf000,  0x1000,
-factory,  app,  factory, 0x10000, 0x300000,
+# 兩個程式區輪流用，網頁更新固件寫進沒在用的那個（touch-side/main/ota.c）。全部在前 4MB 內，8MB、16MB 的板子也能用。
+# otadata（從哪個程式區開機）要在 0x10000 之前：從 0x0 燒完整固件時一起清掉，否則燒完還會開到另一區的舊固件。
+# 騰出來的位置是原本沒用到的 phy_init 和 nvs 的 4KB（鍵位加軌跡不到 2KB）。
+nvs,      data, nvs,     0x9000,   0x5000,
+otadata,  data, ota,     0xe000,   0x2000,
+ota_0,    app,  ota_0,   0x10000,  0x1F0000,
+ota_1,    app,  ota_1,   0x200000, 0x1F0000,

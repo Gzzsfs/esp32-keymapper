@@ -7,7 +7,7 @@ CONFIG_FREERTOS_HZ=1000
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
 CONFIG_TINYUSB_HID_COUNT=2
 CONFIG_TINYUSB_VENDOR_COUNT=1
-# 網頁鍵位：程式區加大到 3MB；Wi-Fi、lwIP、網頁伺服器都在核心 0，映射迴圈在核心 1 不受影響
+# 網頁鍵位：分區自訂，兩個程式區；Wi-Fi、lwIP、網頁伺服器都在核心 0，映射迴圈在核心 1 不受影響
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
 CONFIG_LWIP_TCPIP_TASK_AFFINITY_CPU0=y
@@ -15,3 +15,5 @@ CONFIG_ESP_WIFI_TASK_PINNED_TO_CORE_0=y
 # DHCP 不給無效 DNS（板子不跑 DNS 伺服器，避免 iOS／Android 拿 192.168.4.1 查網域卡逾時），並加大 Socket 數配合 Safari 多連線
 # CONFIG_LWIP_DHCPS_ADD_DNS is not set
 CONFIG_LWIP_MAX_SOCKETS=16
+# 網頁更新固件：新固件開機後沒有確認自己能用，下次開機就退回原來的（touch-side/main/ota.c）
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
