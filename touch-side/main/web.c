@@ -27,7 +27,9 @@
 #include "nvs.h"
 #include "applink.h"
 #include "hand.h"
+#include "ota.h"
 #include "profile.h"
+#include "version.h"
 #include "usb.h"
 #include "usbid.h"
 #include "usb_pairs.h"
@@ -53,6 +55,8 @@ extern const char js_start[] asm("_binary_profile_js_start");
 extern const char js_end[] asm("_binary_profile_js_end");
 extern const char hand_js_start[] asm("_binary_hand_js_start");
 extern const char hand_js_end[] asm("_binary_hand_js_end");
+extern const char ota_js_start[] asm("_binary_ota_js_start");
+extern const char ota_js_end[] asm("_binary_ota_js_end");
 
 static char ssid[16];             // 網頁上顯示的名稱：Wi-Fi 熱點，或 P4 的編號
 #ifndef KM_SINGLE
@@ -60,16 +64,21 @@ static char pass[64];
 #endif
 static volatile uint32_t last_use_ms;      // 最後一次有人用網頁（或連上熱點）
 static volatile bool want_off;
+#ifdef KM_SINGLE
+static volatile bool want_net;             // 更新寫好了：重開後回到調鍵位模式
+static bool http_up;
+#endif
 #ifndef KM_SINGLE
 static volatile bool want_config, want_restart, want_on;
 // 網頁切換輸出模式要重新開機；開機後熱點預設是關的，用這個記號讓熱點自動打開，網頁重新連上就能繼續
 #define RESUME_MAGIC 0x57494649u
 static RTC_NOINIT_ATTR uint32_t wifi_resume;
-static bool wifi_on;
+static bool wifi_on, wifi_failed;
 #endif
 
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 static void used(void) { last_use_ms = now_ms(); }
+void web_keep_alive(void) { used(); }
 
 // ---------------------------------------------------------------- 編輯中按下的鍵
 
@@ -98,7 +107,7 @@ static esp_err_t send_text(httpd_req_t *r, const char *type, const char *start, 
 static esp_err_t get_html(httpd_req_t *r) { used(); return send_text(r, "text/html; charset=utf-8", html_start, html_end); }
 static esp_err_t get_hand_js(httpd_req_t *r) { return send_text(r, "application/javascript; charset=utf-8", hand_js_start, hand_js_end); }
 static esp_err_t get_js(httpd_req_t *r) { return send_text(r, "application/javascript; charset=utf-8", js_start, js_end); }
-
+static esp_err_t get_ota_js(httpd_req_t *r) { return send_text(r, "application/javascript; charset=utf-8", ota_js_start, ota_js_end); }
 
 static esp_err_t send_json(httpd_req_t *r, const char *s)
 {
@@ -239,7 +248,7 @@ static esp_err_t get_poll(httpd_req_t *r)
 
 static esp_err_t get_info(httpd_req_t *r)
 {
-    char out[896];
+    char out[1024];
     unsigned opts = app_usb_options();
     uint32_t d[6];
     uint16_t gx, gy, jc[8];
@@ -247,13 +256,13 @@ static esp_err_t get_info(httpd_req_t *r)
     app_diag(d);
     app_get_dummy(&gx, &gy);
     app_get_joy_cfg(&js, jc);
-    snprintf(out, sizeof out, "{\"ssid\":\"%s\",\"pair\":%d,\"pairs\":%u,\"ids\":\"%04X:%04X\",\"maker\":%d,\"iface\":%d,\"revision\":%d,\"manufacturer\":\"%s\",\"interface\":\"%s\",\"bcd\":\"0x%04X\",\"rename\":%d,\"product\":\"%s\",\"fresh\":%d,\"sn\":\"%s\",\"ios\":%d,\"dummy\":[%.4f,%.4f],\"retap\":%u,\"joy\":%u,\"joycfg\":[%u,%u,%u,%u,%u,%u,%u,%u],\"format\":%d,\"drops\":%lu,\"aboots\":%lu,\"appgaps\":%lu,\"longest\":%lu,\"crc\":%lu,\"aerr\":%lu,\"up\":%lu}",
+    snprintf(out, sizeof out, "{\"ssid\":\"%s\",\"pair\":%d,\"pairs\":%u,\"ids\":\"%04X:%04X\",\"maker\":%d,\"iface\":%d,\"revision\":%d,\"manufacturer\":\"%s\",\"interface\":\"%s\",\"bcd\":\"0x%04X\",\"rename\":%d,\"product\":\"%s\",\"fresh\":%d,\"sn\":\"%s\",\"ios\":%d,\"dummy\":[%.4f,%.4f],\"retap\":%u,\"joy\":%u,\"joycfg\":[%u,%u,%u,%u,%u,%u,%u,%u],\"format\":%d,\"drops\":%lu,\"aboots\":%lu,\"appgaps\":%lu,\"longest\":%lu,\"crc\":%lu,\"aerr\":%lu,\"up\":%lu,\"fw\":%lu,\"slot\":\"%s\",\"room\":%lu}",
              ssid, !!(opts & ID_BIT(ID_PAIR)), (unsigned)USB_PAIR_COUNT, (unsigned)usb_vid(), (unsigned)usb_pid(), !!(opts & ID_BIT(ID_MAKER)), !!(opts & ID_BIT(ID_INTERFACE)), !!(opts & ID_BIT(ID_REVISION)),
              usb_maker(), usb_interface_name(), (unsigned)usb_device_revision(),
              !!(opts & ID_BIT(ID_PRODUCT)), usb_product(), !!(opts & ID_BIT(ID_SERIAL)), usb_fresh_serial() ? usb_fresh_serial() : "", usb_ios(), gx / 65535.f, gy / 65535.f, (unsigned)app_get_retap(), (unsigned)js,
              (unsigned)jc[0], (unsigned)jc[1], (unsigned)jc[2], (unsigned)jc[3], (unsigned)jc[4], (unsigned)jc[5], (unsigned)jc[6], (unsigned)jc[7],
              PROFILE_VERSION, (unsigned long)d[0], (unsigned long)d[1], (unsigned long)d[2], (unsigned long)d[3], (unsigned long)d[4], (unsigned long)d[5],
-             (unsigned long)(now_ms() / 1000));
+             (unsigned long)(now_ms() / 1000), (unsigned long)FW_BUILD, ota_slot(), (unsigned long)ota_slot_size());
     return send_json(r, out);
 }
 
@@ -399,8 +408,8 @@ static bool http_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.core_id = 0;
-    cfg.stack_size = 6144;
-    cfg.max_uri_handlers = 26;
+    cfg.stack_size = 8192;                  // 更新固件時要核對整份的 SHA-256
+    cfg.max_uri_handlers = 28;
     cfg.max_open_sockets = 8;               // iOS Safari 對同主機最多同時開 6 條連線，留餘裕防 Keep-Alive 被提前踢斷
     cfg.lru_purge_enable = true;
     httpd_handle_t srv;
@@ -419,6 +428,8 @@ static bool http_start(void)
         {.uri = "/api/wifi", .method = HTTP_POST, .handler = post_wifi},
 #endif
         {.uri = "/api/wifi/off", .method = HTTP_POST, .handler = post_off},
+        {.uri = "/ota.js", .method = HTTP_GET, .handler = get_ota_js},
+        {.uri = "/api/ota", .method = HTTP_POST, .handler = ota_post},
         {.uri = "/api/output", .method = HTTP_POST, .handler = post_output},
         {.uri = "/api/dummy", .method = HTTP_POST, .handler = post_dummy},
         {.uri = "/api/retap", .method = HTTP_POST, .handler = post_retap},
@@ -439,11 +450,15 @@ static bool http_start(void)
 // ---------------------------------------------------------------- P4：BOOT 鍵切換遊戲／調鍵位
 
 // BOOT 放開時才重新開機：按著重開，晶片可能以為要進燒錄模式
+void web_reboot(void) { want_net = true; }
+
 static void button_task(void *arg)
 {
     int low = 0;
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(20));
+        ota_confirm(http_up, !http_up);                    // 網頁在這個任務開始前就啟動好了
+        if (want_net) { vTaskDelay(pdMS_TO_TICKS(400)); p4_net_reboot(true); }        // 先讓回覆送出去
         if (gpio_get_level(BOOT_GPIO) == 0) { if (low < 1000) low++; continue; }
         const bool pressed = low >= 2;                     // 按住 40ms 才算，避免彈跳
         low = 0;
@@ -462,7 +477,8 @@ void web_start(void)
     gpio_config(&boot);
     if (p4_net_mode()) {
         used();
-        if (esp_event_loop_create_default() != ESP_OK || !p4_net_start() || !http_start()) ESP_LOGE(TAG, "網頁打不開，按 BOOT 回遊戲模式");
+        http_up = esp_event_loop_create_default() == ESP_OK && p4_net_start() && http_start();
+        if (!http_up) ESP_LOGE(TAG, "網頁打不開，按 BOOT 回遊戲模式");
     }
     xTaskCreatePinnedToCore(button_task, "boot_btn", 4096, NULL, 3, NULL, 0);
 }
@@ -506,9 +522,9 @@ static bool net_init(void);
 static void wifi_set(bool on)
 {
     if (on == wifi_on) return;
-    if (on && !net_init()) return;
+    if (on && !net_init()) { wifi_failed = true; return; }
     esp_err_t err = on ? esp_wifi_start() : esp_wifi_stop();
-    if (err != ESP_OK) { ESP_LOGE(TAG, "Wi-Fi %s失敗：%s", on ? "打開" : "關閉", esp_err_to_name(err)); return; }
+    if (err != ESP_OK) { ESP_LOGE(TAG, "Wi-Fi %s失敗：%s", on ? "打開" : "關閉", esp_err_to_name(err)); wifi_failed |= on; return; }
     if (on) {
         esp_wifi_set_ps(WIFI_PS_NONE);
         esp_wifi_set_bandwidth(WIFI_IF_AP, WIFI_BW_HT20);
@@ -532,10 +548,11 @@ static void wifi_task(void *arg)
         low = gpio_get_level(BOOT_GPIO) == 0 ? low + 1 : 0;
         if (low == 2) wifi_set(!wifi_on);                  // 按住 40ms 才算一次，避免彈跳；放開前不會再觸發
         if (want_on) { want_on = false; wifi_set(true); }
+        ota_confirm(wifi_on, wifi_failed);
         if (want_off) { want_off = false; vTaskDelay(pdMS_TO_TICKS(300)); wifi_set(false); }   // 先讓回覆送出去
         if (want_config) { want_config = false; vTaskDelay(pdMS_TO_TICKS(300)); apply_wifi(); }
         if (want_restart) {
-            ESP_LOGI(TAG, "設定改了，重新開機（熱點會自動打開）");
+            ESP_LOGI(TAG, "重新開機（熱點會自動打開）");
             vTaskDelay(pdMS_TO_TICKS(500));         // 先讓回覆送出去
             wifi_resume = RESUME_MAGIC;
             usb_disconnect();
@@ -568,6 +585,8 @@ static bool net_init(void)
     return true;
 }
 
+void web_reboot(void) { want_restart = true; }
+
 void web_start(void)
 {
     uint8_t mac[6];
@@ -588,7 +607,7 @@ void web_start(void)
     const bool resume = wifi_resume == RESUME_MAGIC && esp_reset_reason() == ESP_RST_SW;
     wifi_resume = 0;
     xTaskCreatePinnedToCore(wifi_task, "wifi_btn", 6144, NULL, 3, NULL, 0);   // Wi-Fi 和網頁伺服器在這裡第一次初始化
-    if (resume) want_on = true;
+    if (resume || ota_pending()) want_on = true;            // 剛更新完：熱點要打開，確認新固件還能再更新
     ESP_LOGI(TAG, "按 BOOT 打開 Wi-Fi 熱點 %s 調整鍵位", ssid);
 }
 #endif

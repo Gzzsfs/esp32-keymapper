@@ -18,7 +18,8 @@ source = """
 #define RTC_NOINIT_ATTR
 #define ESP_RST_SW 3
 static int esp_reset_reason(void) { return ESP_RST_SW; }
-static bool net, mounted, suspended;
+static bool net, mounted, suspended, pending;
+static bool ota_pending(void) { return pending; }
 static bool linked(void) { return mounted; }
 static bool tud_suspended(void) { return suspended; }
 static uint32_t n, q;
@@ -35,7 +36,9 @@ int main(int argc, char **argv)
     int boot = atoi(argv[1]);
     if (boot != 0) assert(fread(&last, sizeof last, 1, stdin) == 1);
     if (boot == 1 || boot == 3) net_boot = NET_MAGIC;
+    pending = boot == 4;
     net = p4_net_mode();
+    assert(net == (boot == 1 || boot == 3 || boot == 4));   // 4：剛更新完，記號讀不到也要進網頁
     if (boot == 0) {
         mounted = true;
         tick();
@@ -71,6 +74,7 @@ with tempfile.TemporaryDirectory() as tmp:
         if run(1,i,saved,expected) != saved:
             raise AssertionError('網頁模式更動上局記錄')
     run(3,1,saved,(-1,0,0))
+    run(4,1000,saved,expected)
     failed = run(2,1,saved,(0,0,0))
     run(1,1000,failed,(0,0,0))
     print('P4 上局記錄通過，跨啟動、調鍵位五分鐘、校驗錯誤、下一局未連線')

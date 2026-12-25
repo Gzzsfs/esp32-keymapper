@@ -2,4 +2,6 @@
 #include "web.h"
 
 void web_start(void) {}
+void web_keep_alive(void) {}
+void web_reboot(void) {}
 void web_key_event(uint8_t code, bool down) { (void)code; (void)down; }

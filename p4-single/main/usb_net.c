@@ -12,6 +12,7 @@
 #include "esp_system.h"
 #include "tinyusb.h"
 #include "tinyusb_net.h"
+#include "ota.h"
 #include "usb.h"
 
 static const char *TAG = "usbnet";
@@ -25,7 +26,8 @@ bool p4_net_mode(void)
 {
     static int8_t mode = -1;
     if (mode < 0) {
-        mode = net_boot == NET_MAGIC && esp_reset_reason() == ESP_RST_SW;
+        // 剛更新完一定進網頁：換了固件 net_boot 的位址可能不同，記號讀不到；也要確認新固件還能再更新
+        mode = ota_pending() || (net_boot == NET_MAGIC && esp_reset_reason() == ESP_RST_SW);
         net_boot = 0;                       // 只用一次：調鍵位模式出問題重開時會回到遊戲模式
     }
     return mode;

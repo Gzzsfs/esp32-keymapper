@@ -5,6 +5,8 @@
 #include "mapper.h"
 
 void web_start(void);
+void web_keep_alive(void);                      // 更新固件時一直呼叫，熱點才不會因為閒置關掉
+void web_reboot(void);                          // 更新寫好了：稍後重開，網頁會自動連回來
 void web_key_event(uint8_t code, bool down);    // 編輯中按下的鍵，給網頁綁定用；可從其他任務呼叫
 
 // 由 main.c 實作

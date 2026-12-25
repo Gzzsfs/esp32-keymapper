@@ -6,7 +6,7 @@ if(KM_NO_PHONE)
     set(WEB "web_none.c")
 else()
     set(WEB "${B}/web.c")
-    set(PAGES "${W}/CHY.html" "${T}/profile.js" "${T}/hand.js")
+    set(PAGES "${W}/CHY.html" "${T}/profile.js" "${T}/hand.js" "${T}/ota.js")
 endif()
 if(NOT CMAKE_BUILD_EARLY_EXPANSION AND NOT KM_NO_PHONE)
     execute_process(COMMAND python3 "${CMAKE_CURRENT_SOURCE_DIR}/../web_p4.py" "${CMAKE_CURRENT_SOURCE_DIR}/${T}/CHY.html" "${W}/CHY.html"
@@ -19,10 +19,10 @@ if(KM_8K)
 else()
     set(INPUT "husb_fullspeed.c" "hosttest.c")
 endif()
-idf_component_register(SRCS "${B}/main.c" "${B}/usb.c" "${B}/applink.c" "${B}/usbid.c" ${WEB} "usb_net.c" ${INPUT} "status_led.c" "fusb_phone.c"
+idf_component_register(SRCS "${B}/main.c" "${B}/usb.c" "${B}/applink.c" "${B}/usbid.c" "${B}/ota.c" ${WEB} "usb_net.c" ${INPUT} "status_led.c" "fusb_phone.c"
                        INCLUDE_DIRS "${B}" "."
                        REQUIRES kminput kmlink mapper esp_driver_uart esp_driver_gpio esp_driver_rmt esp_timer nvs_flash hal usb
-                                esp_netif esp_event esp_http_server bootloader_support mbedtls
+                                esp_netif esp_event esp_http_server app_update esp_app_format bootloader_support mbedtls
                        EMBED_TXTFILES ${PAGES})
 target_compile_definitions(${COMPONENT_LIB} PRIVATE KM_SINGLE=1)
 # 上板測試：idf.py -B build-test -DKM_NO_PHONE=1 build。不開手機 USB，FUSB 留給電腦看鍵鼠日誌（hosttest.c）

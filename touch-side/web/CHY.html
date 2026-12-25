@@ -238,6 +238,8 @@ button.row:active, label.row:active { background: var(--press); transition: none
 #hpan .btn { height: 42px; background: rgba(255,255,255,.12); font-size: 15px; }
 #hpan .btn.main { background: var(--fill); }
 @media (orientation: portrait) { #hpan { left: 14px; right: 14px; width: auto; top: calc(env(safe-area-inset-top) + 12px); transform: none; max-height: 46%; } }
+.otabar { height: 6px; border-radius: 3px; background: rgba(127,127,127,.25); overflow: hidden; margin-top: 10px; }
+.otabar i { display: block; height: 100%; width: 0; border-radius: 3px; background: #3291FF; transition: width .2s; }
 @media (prefers-reduced-motion: reduce) { * { transition-duration: 0s !important; animation: none !important; } }
 </style>
 </head>
@@ -331,6 +333,16 @@ button.row:active, label.row:active { background: var(--press); transition: none
   <!-- /wifi -->
   <p class="foot" id="diag" hidden></p>
 
+  <div id="otaSec" hidden>
+    <div class="hdr">固件更新</div>
+    <section class="group">
+      <div class="row"><span class="tile" style="background:#30D158"><svg class="i" data-i="chip"></svg></span><span class="t">目前版本</span><span class="v" id="otaNow"></span></div>
+      <label class="row act" id="otaPick"><span class="tile" style="background:#0A84FF"><svg class="i" data-i="upload"></svg></span><span class="t">選擇固件檔更新<small>鍵位和設定會保留</small></span><input type="file" id="otaFile" accept=".bin,application/octet-stream"></label>
+      <div class="row col" id="otaRun" hidden><div class="top"><span class="t" id="otaText"></span><span class="v" id="otaPct"></span></div><div class="otabar"><i id="otaBar"></i></div></div>
+    </section>
+    <p class="foot" id="otaNote"></p>
+  </div>
+
   <div class="hdr">備份</div>
   <section class="group">
     <button class="row act" id="dlBtn"><span class="tile" style="background:#5E5CE6"><svg class="i" data-i="download"></svg></span><span class="t">下載備份</span></button>
@@ -371,6 +383,7 @@ button.row:active, label.row:active { background: var(--press); transition: none
 
 <script src="/profile.js"></script>
 <script src="/hand.js"></script>
+<script src="/ota.js"></script>
 <script>
 'use strict';
 const P4 = false;                                     // P4 單板編譯時由 p4-single/web_p4.py 改成 true：沒有 S3-A 和 Wi-Fi，經 USB 網卡打開
@@ -1237,9 +1250,10 @@ async function save() {
   } catch (e) { toast('寫入失敗，請確認已連上 S3-B 的 Wi-Fi'); }
   saving = false;
 }
-let polling = false, pollTimer;
+let polling = false, pollTimer, otaBusy = false;
 async function poll() {
   clearTimeout(pollTimer);
+  if (otaBusy) return;                                   // 更新中：板子忙著收固件，別再送其他請求
   if (polling) { pollTimer = setTimeout(poll, 50); return; }
   polling = true;
   try {
@@ -1660,6 +1674,74 @@ $('#bin').onchange = async e => {
   if (!q) { toast('這不是鍵位備份檔'); return; }
   p = q; sel = null; commit(); panel(); rotation(); layout(); toast('已匯入，按保存寫入 S3-B');
 };
+// ------------------------------------------------------------ 更新固件（認檔案在 ota.js，板子那邊在 ota.c）
+let otaInfo = null;
+const OTA_HOW = P4 ? '在手機瀏覽器打開固件庫 chenhaoyue.top/flasher，下載 P4 的固件，再回到這裡選它。更新時不要拔線。'
+  : '連著板子的熱點時手機不能上網，要先在有網路的時候打開固件庫 chenhaoyue.top/flasher，把固件存到手機，再連回熱點選它。更新時不要斷電。';
+function showOta(i) {
+  if (i.fw === undefined) return;                       // 舊固件沒有這一項
+  otaInfo = i;
+  $('#otaSec').hidden = false;
+  $('#otaNow').textContent = Ota.name(i.fw);
+  $('#otaPick').hidden = !i.room;
+  $('#otaNote').textContent = i.room ? OTA_HOW : Ota.why('table');
+}
+function otaStep(text, done) {
+  $('#otaRun').hidden = false; $('#otaText').textContent = text;
+  if (done !== undefined) { $('#otaBar').style.width = done * 100 + '%'; $('#otaPct').textContent = Math.round(done * 100) + '%'; }
+}
+const otaSend = app => new Promise((ok, bad) => {       // fetch 看不到上傳進度，用 XMLHttpRequest
+  const x = new XMLHttpRequest();
+  x.open('POST', '/api/ota'); x.timeout = 180000;
+  x.setRequestHeader('X-CHY-OTA', '1'); x.setRequestHeader('Content-Type', 'application/octet-stream');
+  x.upload.onprogress = e => { if (e.lengthComputable) otaStep(e.loaded < e.total ? '正在寫入' : '正在核對', e.loaded / e.total); };
+  x.onload = () => { try { ok(JSON.parse(x.responseText)); } catch (e) { bad(e); } };
+  x.onerror = x.ontimeout = bad;
+  x.send(new Blob([app]));
+});
+async function otaWait(before) {                        // 重開後從另一個程式區開機才算換成功；退回舊版時還在原來那區
+  for (const end = Date.now() + 90000; Date.now() < end;) {
+    await new Promise(r => setTimeout(r, 1500));
+    try {
+      const i = await (await fetch('/api/info', { cache: 'no-store', signal: AbortSignal.timeout ? AbortSignal.timeout(3000) : undefined })).json();
+      if (i.slot !== before.slot) return { ok: true, i };
+      if (i.up < before.up) return { ok: false, i };    // 重開過了，還是原來那區
+    } catch (e) {}
+  }
+  return null;
+}
+$('#otaFile').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f || otaBusy || !otaInfo) return;
+  let img;
+  try { img = Ota.parse(new Uint8Array(await f.arrayBuffer()), P4 ? 'P4' : 'S3-B', otaInfo.room); } catch (err) { img = { error: '讀不到這個檔案，請重新下載。' }; }
+  if (img.error) { $('#otaNote').textContent = img.error; toast('這個檔案不能用'); return; }
+  const how = img.fw === otaInfo.fw ? '和現在是同一版，會重新寫入一次。' : img.fw < otaInfo.fw ? '這一版比現在的舊。' : '';
+  if (!await ask('更新到 ' + Ota.name(img.fw) + '？', how + '大約一分鐘，更新時不要拔線或斷電。鍵位和設定會保留。', '更新')) return;
+  otaBusy = true; clearTimeout(pollTimer);
+  $('#otaPick').hidden = true;
+  $('#otaNote').textContent = '不要關掉這個網頁，也不要拔線。';
+  let say;
+  try {
+    const now = await (await fetch('/api/info', { cache: 'no-store' })).json();
+    otaStep('正在寫入', 0);
+    let r;
+    try { r = await otaSend(img.app); } catch (err) { r = { ok: 0, e: 'net' }; }
+    if (!r.ok) say = Ota.why(r.e);
+    else {
+      otaStep('正在重新開機', 1);
+      $('#otaNote').textContent = P4 ? '燈變青色後會自動連回來。' : '熱點會自動打開。手機沒有連回來的話，到 Wi-Fi 設定重新連上板子的熱點。';
+      const back = await otaWait(now);
+      say = !back ? '固件已寫入，但網頁沒有連回來。請重新連上板子再打開這個網頁，看目前版本。'
+        : back.ok ? '已更新到 ' + Ota.name(back.i.fw) + '。請再等 15 秒才拔線或斷電，板子正在確認新固件。' : '新固件沒有成功開機，已退回原來的版本。';
+      if (back) showOta(back.i);
+    }
+  } catch (err) { say = Ota.why('net'); }
+  otaBusy = false;
+  $('#otaRun').hidden = true; $('#otaPick').hidden = !otaInfo.room;
+  $('#otaNote').textContent = say; toast(say.split('。')[0]);
+  poll();
+};
 $('#reloadBtn').onclick = () => load(false);
 $('#readBtn').onclick = () => load(false);
 
@@ -1859,6 +1941,7 @@ function showSn(i) {
 
 fetch('/api/info').then(r => r.json()).then(i => {
   showSn(i);
+  showOta(i);
   if (!P4) $('#ssid').textContent = i.ssid;
   if (i.ios === undefined) $('#osSec').hidden = true;   // 舊韌體不能切換
   else showOs(i.ios);

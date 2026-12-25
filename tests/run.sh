@@ -32,4 +32,6 @@ node tests/p4_usb_web.js "$O/CHY.html"
 node tests/web_hand.js "$O/h1" "$O/h2"
 cc $F tests/test_profile.c common/mapper/profile.c common/mapper/hand.c -o "$O/c" && "$O/c" "$O/p1" "$O/p2" "$O/p3" "$O/p4" "$O/p5" "$O/h1" "$O/h2"
 node tests/web_profile.js "$O/p1" "$O/p2" "$O/p3" "$O/p4" "$O/p5"
+cc $F -Itouch-side/main tests/test_ota.c -o "$O/ota" && "$O/ota"
+node tests/web_ota.js "$O/CHY.html" P4
 python3 tests/flash_size.py
