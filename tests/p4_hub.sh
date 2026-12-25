@@ -53,3 +53,12 @@ sed -n '/^esp_err_t hcd_pipe_alloc(/,/^}/p' "$D/hcd_dwc.c" |
 cc -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
     -I"$D" tests/test_p4_poll.c -o "$D/poll"
 "$D/poll"
+
+# 編入實際的 husb_fullspeed.c，位元位置取同版 SDK 的 PHY 暫存器定義。
+H="$D/husb"
+mkdir -p "$H/hal" "$H/soc"
+cp "$U/../soc/esp32p4/register/hw_ver3/soc/usb_utmi_struct.h" "$H/soc/"
+for h in esp_log.h esp_rom_sys.h hal/usb_dwc_hal.h hal/usb_dwc_ll.h; do touch "$H/$h"; done
+cc -std=c11 -Wall -Wextra -Werror -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I"$H" tests/test_p4_husb.c -o "$H/test"
+"$H/test"
