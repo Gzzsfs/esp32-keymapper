@@ -44,9 +44,15 @@ void ota_confirm(bool web_up, bool failed)
         esp_ota_mark_app_invalid_rollback_and_reboot();     // 成功就不會返回
         esp_restart();                                      // 記錄裡找不到舊版：沒確認就重啟，啟動程式會自己退回另一區
     }
-    if (!web_up) return;                                    // 開過一次就算，中途按 BOOT 關掉不重新計時
+    if (!web_up && !since) return;                          // 開過一次就算，中途按 BOOT 關掉繼續計時
     if (!since) since = esp_timer_get_time();
     if (esp_timer_get_time() - since < CONFIRM_MS * 1000LL) return;
+    ota_accept();
+}
+
+void ota_accept(void)
+{
+    if (confirmed || !ota_pending()) return;
     esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
     confirmed = err == ESP_OK;
     if (confirmed) ESP_LOGI(TAG, "新固件確認可用（" OTA_MARK "），%s", ota_slot());      // 會確認自己的固件才帶這個記號

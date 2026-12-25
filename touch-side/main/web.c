@@ -79,6 +79,7 @@ static bool wifi_on, wifi_failed;
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 static void used(void) { last_use_ms = now_ms(); }
 void web_keep_alive(void) { used(); }
+static volatile bool served;               // 這次開機有人打開過網頁：更新後的新固件確實能用
 
 // ---------------------------------------------------------------- 編輯中按下的鍵
 
@@ -199,6 +200,7 @@ static esp_err_t post_hand(httpd_req_t *r)
 // 網頁約每 150ms 問一次：保持或結束編輯模式、取走新按下的鍵、目前的觸點（測試畫面用）
 static esp_err_t get_poll(httpd_req_t *r)
 {
+    served = true;
     char q[64] = "", v[16];
     uint32_t since = 0;
     bool edit = false;
@@ -248,6 +250,7 @@ static esp_err_t get_poll(httpd_req_t *r)
 
 static esp_err_t get_info(httpd_req_t *r)
 {
+    served = true;
     char out[1024];
     unsigned opts = app_usb_options();
     uint32_t d[6];
@@ -462,6 +465,7 @@ static void button_task(void *arg)
         if (gpio_get_level(BOOT_GPIO) == 0) { if (low < 1000) low++; continue; }
         const bool pressed = low >= 2;                     // 按住 40ms 才算，避免彈跳
         low = 0;
+        if (served && (pressed || want_off)) ota_accept();
         if (pressed) p4_net_reboot(!p4_net_mode());
         if (want_off) { vTaskDelay(pdMS_TO_TICKS(400)); p4_net_reboot(false); }       // 網頁按「完成」：先讓回覆送出去
         if (p4_net_mode() && (int32_t)(now_ms() - last_use_ms) > IDLE_OFF_MS) { ESP_LOGI(TAG, "5 分鐘沒人用網頁"); p4_net_reboot(false); }
@@ -552,6 +556,7 @@ static void wifi_task(void *arg)
         if (want_off) { want_off = false; vTaskDelay(pdMS_TO_TICKS(300)); wifi_set(false); }   // 先讓回覆送出去
         if (want_config) { want_config = false; vTaskDelay(pdMS_TO_TICKS(300)); apply_wifi(); }
         if (want_restart) {
+            if (served) ota_accept();
             ESP_LOGI(TAG, "重新開機（熱點會自動打開）");
             vTaskDelay(pdMS_TO_TICKS(500));         // 先讓回覆送出去
             wifi_resume = RESUME_MAGIC;
