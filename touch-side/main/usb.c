@@ -128,17 +128,19 @@ static usbid_profile_t identity;
 static const char *strings[] = {(const char[]){0x09, 0x04}, identity.labels.maker,
                                 identity.product, identity.serial, identity.labels.interface};
 
+// 向手機申報的耗電，兩種模式都用 100 mA。只是申報，不改變實際用電。iPhone 對外供電有限，申報太大可能被拒（「此配件耗电量太大」）：
+// 剛燒完的板子預設是安卓模式，以前這裡報 250 mA，iPhone 還沒機會進網頁改模式就先被擋（2026-12-26）
+#define PHONE_MA 100
 #define CFG_LEN (TUD_CONFIG_DESC_LEN + TUD_HID_DESC_LEN + TUD_VENDOR_DESC_LEN)
 static const uint8_t config_desc[] = {
-    TUD_CONFIG_DESCRIPTOR(1, ITF_COUNT, 0, CFG_LEN, 0, 250),
+    TUD_CONFIG_DESCRIPTOR(1, ITF_COUNT, 0, CFG_LEN, 0, PHONE_MA),
     TUD_HID_DESCRIPTOR(ITF_TOUCH, 0, HID_ITF_PROTOCOL_NONE, sizeof(touch_desc), 0x81, 64, 1),
     TUD_VENDOR_DESCRIPTOR(ITF_APP, 4, 0x03, 0x83, 64),
 };
 
 // iOS 模式只有一個 HID 介面（滑鼠+觸控板），沒有給 APP 的資料通道（iPhone 上沒有 APP）
 static const uint8_t ios_config_desc[] = {
-    // 耗電宣告和 ios-test 一樣 100 mA：iPhone 對外供電有限，宣告太大可能被拒（「此配件需要太多電量」）
-    TUD_CONFIG_DESCRIPTOR(1, 1, 0, TUD_CONFIG_DESC_LEN + TUD_HID_DESC_LEN, 0, 100),
+    TUD_CONFIG_DESCRIPTOR(1, 1, 0, TUD_CONFIG_DESC_LEN + TUD_HID_DESC_LEN, 0, PHONE_MA),
     TUD_HID_DESCRIPTOR(0, 0, HID_ITF_PROTOCOL_NONE, sizeof(ios_desc), 0x81, 64, 1),
 };
 
@@ -146,12 +148,12 @@ static const uint8_t ios_config_desc[] = {
 // P4 的 USB 2.0 高速口（2026-12 起，P4 單板）：中斷端點的間隔單位變成 125 µs 微幀，2^(4-1) = 8 微幀 = 1 ms，
 // 和 S3 全速口的回報節奏相同；高速口的 bulk 端點必須是 512 byte。手機若只支援全速，TinyUSB 會改用上面那兩份。
 static const uint8_t config_desc_hs[] = {
-    TUD_CONFIG_DESCRIPTOR(1, ITF_COUNT, 0, CFG_LEN, 0, 250),
+    TUD_CONFIG_DESCRIPTOR(1, ITF_COUNT, 0, CFG_LEN, 0, PHONE_MA),
     TUD_HID_DESCRIPTOR(ITF_TOUCH, 0, HID_ITF_PROTOCOL_NONE, sizeof(touch_desc), 0x81, 64, 4),
     TUD_VENDOR_DESCRIPTOR(ITF_APP, 4, 0x03, 0x83, 512),
 };
 static const uint8_t ios_config_desc_hs[] = {
-    TUD_CONFIG_DESCRIPTOR(1, 1, 0, TUD_CONFIG_DESC_LEN + TUD_HID_DESC_LEN, 0, 100),
+    TUD_CONFIG_DESCRIPTOR(1, 1, 0, TUD_CONFIG_DESC_LEN + TUD_HID_DESC_LEN, 0, PHONE_MA),
     TUD_HID_DESCRIPTOR(0, 0, HID_ITF_PROTOCOL_NONE, sizeof(ios_desc), 0x81, 64, 4),
 };
 static const tusb_desc_device_qualifier_t qualifier = {
