@@ -131,17 +131,19 @@ static char serial[USBID_LEN + 1];  // 晶片 MAC（12 位大寫十六進位）�
 static char product[USBID_NAME_LEN + 1];
 static const char *strings[] = {(const char[]){0x09, 0x04}, "CHY Lab", "Input Bridge", serial, "Config"};
 
+// 向手機申報的耗電，兩種模式都用 100 mA。只是申報，不改變實際用電。iPhone 對外供電有限，申報太大可能被拒（「此配件耗电量太大」）：
+// 剛燒完的板子預設是安卓模式，以前這裡報 250 mA，iPhone 可能一接上就先被擋（2026-12-26，和 P4 同步）
+#define PHONE_MA 100
 #define CFG_LEN (TUD_CONFIG_DESC_LEN + TUD_HID_DESC_LEN + TUD_VENDOR_DESC_LEN)
 static const uint8_t config_desc[] = {
-    TUD_CONFIG_DESCRIPTOR(1, ITF_COUNT, 0, CFG_LEN, 0, 250),
+    TUD_CONFIG_DESCRIPTOR(1, ITF_COUNT, 0, CFG_LEN, 0, PHONE_MA),
     TUD_HID_DESCRIPTOR(ITF_TOUCH, 0, HID_ITF_PROTOCOL_NONE, sizeof(touch_desc), 0x81, 64, 1),
     TUD_VENDOR_DESCRIPTOR(ITF_APP, 4, 0x03, 0x83, 64),
 };
 
 // iOS 模式只有一個 HID 介面（滑鼠+觸控板），沒有給 APP 的資料通道（iPhone 上沒有 APP）
 static const uint8_t ios_config_desc[] = {
-    // 耗電宣告和 ios-test 一樣 100 mA：iPhone 對外供電有限，宣告太大可能被拒（「此配件需要太多電量」）
-    TUD_CONFIG_DESCRIPTOR(1, 1, 0, TUD_CONFIG_DESC_LEN + TUD_HID_DESC_LEN, 0, 100),
+    TUD_CONFIG_DESCRIPTOR(1, 1, 0, TUD_CONFIG_DESC_LEN + TUD_HID_DESC_LEN, 0, PHONE_MA),
     TUD_HID_DESCRIPTOR(0, 0, HID_ITF_PROTOCOL_NONE, sizeof(ios_desc), 0x81, 64, 1),
 };
 
