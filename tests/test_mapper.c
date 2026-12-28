@@ -634,6 +634,7 @@ int main(void)
     for (int i = 2; i < MAPPER_SLOTS; i++) if (M.touch[i].down) ms_slot = i;
     assert(M.touch[1].down && !M.menu_active);                           // 按住前 200 ms 鼠標仍是視角
     step(120); assert(M.menu_active && !M.touch[1].down);
+    step(40);                                                            // 累積的位移在 40 ms 內滑完
     c0 = M.touch[ms_slot];
     S.x += 20; S.y -= 10; step(1);
     assert(!M.touch[1].down && near((M.touch[ms_slot].x - c0.x) * 2400, 40) && near((M.touch[ms_slot].y - c0.y) * 1080, -20));
@@ -643,6 +644,45 @@ int main(void)
     S.keys[0] = 0; step(1); assert(downs() == 0);
     step(2); assert(!M.menu_active);
     S.x += 30; step(10); assert(M.touch[1].down);                        // 放開後視角恢復
+
+    // 選單方向要穩（2026-12-28 用戶回報按約一秒後亂跳）。靈敏度 1、半徑 108 px，位移以每毫秒計
+    P.nodes[5].y2 = 256;
+    #define MX ((M.touch[ms_slot].x - .6f - M.node[5].dx) * 2400)
+    #define MY ((M.touch[ms_slot].y - .5f - M.node[5].dy) * 1080)
+    #define PRESS() do { S.x = S.y = 0; reset(); step(1); S.keys[0] = 0x15; step(1); ms_slot = -1; \
+        for (int i = 2; i < MAPPER_SLOTS; i++) if (M.touch[i].down) ms_slot = i; assert(ms_slot > 0); } while (0)
+    PRESS(); step(250); assert(M.menu_active);
+    for (int i = 0; i < 100; i++) { S.x += 10; step(1); }                 // 往右甩 1000，遠超出圓邊
+    assert(fabsf(MX - 108) < 1);
+    for (int i = 0; i < 500; i++) { if (i % 2) S.x -= 1; step(1); assert(MX > 100 && fabsf(MY) < 2); }   // 手自然回 25%：不離開圓邊
+    S.keys[0] = 0; step(1); assert(downs() == 0);
+    PRESS(); step(250);
+    for (int i = 0; i < 100; i++) { S.x += 10; step(1); }
+    for (int i = 0; i < 60; i++) { S.x -= 10; step(1); }                  // 真的往回甩：60 ms 內到對面
+    assert(fabsf(MX + 108) < 1);
+    PRESS(); step(250);
+    for (int i = 0; i < 100; i++) { S.x += 10; step(1); }
+    step(900);                                                           // 停一會後慢慢往回選，1:1 跟手
+    for (int i = 0; i < 100; i++) { S.x -= 1; step(1); }
+    assert(fabsf(MX - 8) < 1);
+    // 按下就甩：長按成立前手指不動、視角照轉，成立後滑到甩的方向，不瞬移
+    PRESS();
+    for (int i = 0; i < 100; i++) { S.y -= 8; step(1); assert(fabsf(MX) < .1f && fabsf(MY) < .1f); }
+    assert(M.touch[1].down);
+    float my0 = 0, hop = 0;
+    for (int i = 0; i < 160; i++) { step(1); hop = fmaxf(hop, fabsf(MY - my0)); my0 = MY; }
+    assert(M.menu_active && !M.touch[1].down && fabsf(MY + 108) < 1 && fabsf(MX) < 1 && hop < 4);
+    // 正在轉視角時按下：那段位移不當作選擇
+    S.x = S.y = 0; S.keys[0] = 0; reset();
+    for (int i = 0; i < 200; i++) { S.x += 3; step(1); }
+    S.keys[0] = 0x15; step(1);
+    for (int i = 2; i < MAPPER_SLOTS; i++) if (M.touch[i].down) ms_slot = i;
+    for (int i = 0; i < 100; i++) { S.x += 3; step(1); }
+    step(200); assert(M.menu_active && fabsf(MX) < .1f && fabsf(MY) < .1f);
+    #undef PRESS
+    #undef MX
+    #undef MY
+    S.keys[0] = 0;
     P.node_count = 5; S.x = S.y = 0; reset();
 
     // 觸發方式（版本 3）：第 6 個按鍵 R，統計它的手指按下次數、最短按住和最短抬起時間
