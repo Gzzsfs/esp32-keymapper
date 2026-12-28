@@ -42,6 +42,13 @@
 #define BAG_REPRESS_MS 600
 #define SWIPE_MS       120
 #define MENU_HOLD_MS   200      // 多功能鍵按住超過這個時間，鼠標改為拖動它的手指
+#define MENU_EASE_MS   40       // 長按成立前累積的位移，分這麼久滑過去，不瞬移
+#define MENU_TURN_V    .3f      // 按下時視角轉得比這快（像素／ms）：長按成立前的位移當作轉視角，不算選擇
+// 甩出去碰到圓邊後，手會自然回一點。以前超出的位移直接丟掉，回手 20～30% 手指就穿過圓心、選到對面（2026-12-28 模擬重現）。
+// 現在記下超出量的一部分當餘量，慢慢回手只消耗餘量、手指留在圓邊；快速往回甩（真的要換）立刻取消餘量
+#define MENU_SLACK     .5f
+#define MENU_SLACK_MS  800      // 最後一次往外推之後，餘量保留多久
+#define MENU_BACK_V    .4f      // 往回的速度超過剛才最快速度的這個比例，就是真的要換
 #define CURSOR_OFFSET_PX 2.f    // 游標點擊的隨機偏移半徑
 #define FIRST_TAP_SLOT 2
 
@@ -1456,14 +1463,46 @@ static int held_menu(const mapper_t *m, const profile_t *p, uint32_t now)
 }
 
 // 鼠標拖動多功能鍵的手指，不超出設定的圓
-static void step_menu(mapper_t *m, const profile_t *p, int i, int32_t dx, int32_t dy)
+static void step_menu(mapper_t *m, const profile_t *p, int i, int32_t dx, int32_t dy, uint32_t now)
 {
     const profile_node_t *n = &p->nodes[i];
     float s = n->y2 / 256.0f, r = frac(n->x2) * p->screen_h;
-    float x = m->node[i].mx + dx * s, y = m->node[i].my + dy * s, len = hypotf(x, y);
-    if (len > r && len > 0) { x *= r / len; y *= r / len; }
+    float ax = dx * s, ay = dy * s, x = m->node[i].mx, y = m->node[i].my, len = hypotf(x, y);
+    m->menu_vx += (ax - m->menu_vx) * .06f;
+    m->menu_vy += (ay - m->menu_vy) * .06f;
+    float speed = hypotf(m->menu_vx, m->menu_vy);
+    m->menu_peak = fmaxf(m->menu_peak * .999f, speed);
+    if (now - m->menu_push_ms >= MENU_SLACK_MS) m->menu_slack = 0;
+    if (m->menu_slack > 0 && len > 0) {
+        float ux = x / len, uy = y / len, back = -(ax * ux + ay * uy);
+        if (m->menu_vx * ux + m->menu_vy * uy < -MENU_BACK_V * m->menu_peak) m->menu_slack = 0;
+        else if (back > 0) {
+            float take = fminf(back, m->menu_slack);
+            m->menu_slack -= take;
+            ax += ux * take;
+            ay += uy * take;
+        }
+    }
+    x += ax; y += ay;
+    len = hypotf(x, y);
+    if (len > r && len > 0) {
+        if (len - r > .01f) {
+            m->menu_slack += (len - r) * MENU_SLACK;
+            m->menu_push_ms = now;
+        }
+        x *= r / len; y *= r / len;
+    }
     m->node[i].mx = x;
     m->node[i].my = y;
+}
+
+static void menu_reset(mapper_t *m) { m->menu_slack = m->menu_vx = m->menu_vy = m->menu_peak = 0; }
+
+// 長按還沒成立的多功能鍵：手指先不動，鼠標照樣轉視角，同時記下位移，成立後直接滑到選的方向
+static void aim_menu(mapper_t *m, const profile_t *p, int32_t dx, int32_t dy, uint32_t now)
+{
+    for (int i = 0; i < p->node_count; i++)
+        if (p->nodes[i].type == NODE_MENU && m->node[i].slot >= 0 && m->node[i].aim) { step_menu(m, p, i, dx, dy, now); return; }
 }
 
 // 記下哪些手指剛放開。放開的地方很多，統一在這裡比對
@@ -1505,6 +1544,10 @@ static bool press_node(mapper_t *m, const profile_t *p, int i, uint32_t now)
     m->node[i].start_ms = now;
     m->node[i].latched = true;
     m->node[i].mx = m->node[i].my = 0;
+    if (n->type == NODE_MENU) {
+        m->node[i].aim = hypotf(m->look_vx, m->look_vy) < MENU_TURN_V;
+        if (!m->menu_active) menu_reset(m);
+    }
     // 遊戲會因為這個鍵停止奔跑（蹲、趴、開鏡）：跟著回到走路，下一次按 Shift 就是重新奔跑。
     // 放在真的按下手指的地方：長按才生效的鍵提早放開、手指用完沒按到，都不會誤取消
     if (n->flags & NF_STOP_RUN) m->sprint_latched = false;
@@ -1652,8 +1695,9 @@ static void step_nodes(mapper_t *m, const profile_t *p, const kmlink_state_t *in
                     }
                     release = age > SWIPE_MS + 10;
                 } else if (n->type == NODE_MENU) {
-                    t->x = clampf(frac(n->x) + m->node[i].dx + m->node[i].mx / p->screen_w, 0, 1);
-                    t->y = clampf(frac(n->y) + m->node[i].dy + m->node[i].my / p->screen_h, 0, 1);
+                    float k = age < MENU_HOLD_MS ? 0 : clampf((age - MENU_HOLD_MS) / (float)MENU_EASE_MS, 0, 1);
+                    t->x = clampf(frac(n->x) + m->node[i].dx + m->node[i].mx * k / p->screen_w, 0, 1);
+                    t->y = clampf(frac(n->y) + m->node[i].dy + m->node[i].my * k / p->screen_h, 0, 1);
                     release = !down && age >= MIN_TAP_MS;
                 } else if (n->type == NODE_BAG) {
                     release = age >= MIN_TAP_MS;                      // 點一下就放，按住按鍵也不會一直按著
@@ -1755,6 +1799,7 @@ void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint
 
     if (m->look_lifting) lift_look(m, p);                  // 上一步已送出邊界位置
     int menu = m->cursor_active ? -1 : held_menu(m, p, now);
+    if (!m->cursor_active && menu < 0) aim_menu(m, p, dx, dy, now);
     joy_input_t key = joy_input(m, p, in);
     if ((menu >= 0) != m->menu_active) {                 // 多功能鍵長按：視角手指先抬起，鼠標改拖選單
         m->menu_active = menu >= 0;
@@ -1788,7 +1833,7 @@ void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint
             t->down = false;
         }
     } else if (menu >= 0) {
-        step_menu(m, p, menu, dx, dy);
+        step_menu(m, p, menu, dx, dy, now);
     } else if (m->bag_look == 1 && now - m->bag_close_ms < BAG_LOOK_MS) {
         lift_look(m, p);                                  // 背包畫面還在：這段位移丟掉，免得之後突然轉一下
         reset_look(m);
