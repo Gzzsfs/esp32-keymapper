@@ -78,6 +78,7 @@ button.row:active, label.row:active { background: var(--press); transition: none
 .pv { padding: 14px; }
 #pv { position: relative; margin: 0 auto; border-radius: 16px; overflow: hidden; background: #111; cursor: zoom-in; transition: transform .5s var(--spring); }
 #pv:active { transform: scale(.98); }
+#pv.wait canvas { opacity: .25; }
 #pvc { display: block; width: 100%; height: 100%; }
 #pvEmpty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; color: #fff; text-align: center; padding: 0 20px 40px; font-size: 14px; }
 #pvEmpty b { font-size: 17px; }
@@ -388,6 +389,7 @@ const JOY = 'joy', LOOK = 'look', CURSOR = 'cursor', DUMMY = 'dummy';
 let iosMode = false, dummy = null;                    // iPhone 模式的墊底手指位置（S3-B 另外存，不在鍵位裡）
 
 const P4 = false;                                     // P4 那棵樹編譯時會改成 true；這裡固定是 S3-B
+let ready = false, loading = null, seen = '';            // ready：讀到板子上的鍵位了，之前不能改也不能保存；seen：板子上那份的原始內容
 let rev = -1, saving = false, appChanged = false;     // S3-B 的鍵位版本；APP 在這裡有未保存修改時寫入了新鍵位
 let p = P.defaults(), board = '', sel = null, shot = null, flags = -1, since = 0, test = false, capture = null;
 const hist = [];
@@ -484,13 +486,22 @@ function ask(title, msg, ok) {                        // 霧白對話框，取�
 function snapshot() { return JSON.stringify(p); }
 function commit() {                                   // 每次改動後記一筆，可以連續復原
   const s = snapshot();
+  if (!ready && hist.length) {                        // 還沒讀到板子上的鍵位：任何修改都退回
+    if (s !== hist[0]) { p = JSON.parse(hist[0]); $('#cur').dataset.s = ''; waiting(); dirty(); rotation(); draw(); }
+    return;
+  }
   if (hist[hist.length - 1] !== s) hist.push(s);
   if (hist.length > 100) hist.shift();
   $('#undoBtn').disabled = hist.length < 2;
   dirty();
   draw();
 }
-const unsaved = () => hex(P.toBytes(p)) !== board;
+const unsaved = () => ready && hex(P.toFull(p)) !== board;
+/** 還沒讀到板子上的鍵位：畫面上是預設按鍵，改了再保存會把板子裡的整份蓋掉，所以先擋住 */
+function waiting() {
+  if (!ready) toast(flags < 0 ? '連不到 S3-B，連上後會自動讀取鍵位' : '正在讀取 S3-B 上的鍵位，請稍候');
+  return !ready;
+}
 function dirty() {
   $('#sync').classList.toggle('show', (appChanged || unsaved()) && flags >= 0 && !(edOpen && sel));
   $('#syncText').textContent = appChanged ? 'APP 改過 S3-B 的鍵位' : '鍵位還沒寫入 S3-B';
@@ -1123,7 +1134,7 @@ function undo() {
   hist.pop();
   const keep = sel === JOY || sel === LOOK || sel === CURSOR ? sel : null;
   Object.assign(p, JSON.parse(hist[hist.length - 1]));
-  sel = keep; panel(); dirty(); layout();
+  sel = keep; panel(); dirty(); rotation(); layout();
   $('#undoBtn').disabled = hist.length < 2;
 }
 $('#undoBtn').onclick = undo;
@@ -1149,7 +1160,7 @@ const openSp = new Spring(.5, .86, t => {
 }, .001);
 const isIOS = /iP(hone|od|ad)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 function openEditor() {
-  if (edOpen) return;
+  if (edOpen || waiting()) return;
   const de = document.documentElement;                // 要在點擊當下呼叫，瀏覽器才肯全螢幕
   if (de.requestFullscreen) de.requestFullscreen({ navigationUI: 'hide' }).then(() => {
     if (screen.orientation && screen.orientation.lock) screen.orientation.lock(p.screenW >= p.screenH ? 'landscape' : 'portrait').catch(() => {});
@@ -1202,37 +1213,56 @@ function loadShot(url, fromFile) {
   };
   img.src = url;
 }
-for (const id of ['#file', '#file2']) $(id).onchange = e => { const f = e.target.files[0]; if (f) loadShot(URL.createObjectURL(f), true); e.target.value = ''; };
-const rotTabs = tabs(['頂部朝左', '頂部朝右', '直屏'], 0, k => { p.rotation = [1, 3, 0][k]; rotation(); commit(); });
+for (const id of ['#file', '#file2']) $(id).onchange = e => { const f = e.target.files[0]; if (f && !waiting()) loadShot(URL.createObjectURL(f), true); e.target.value = ''; };
+const rotTabs = tabs(['頂部朝左', '頂部朝右', '直屏'], 0, k => { if (!waiting()) p.rotation = [1, 3, 0][k]; rotation(); commit(); });
 $('#rot').append(rotTabs);
 function rotation() {
   rotTabs.select(Math.max(0, [1, 3, 0].indexOf(p.rotation)));
-  $('#sizeNote').textContent = `遊戲畫面 ${p.screenW}×${p.screenH}。換手機或解析度時重新上傳截圖。`;
+  $('#pv').classList.toggle('wait', !ready);
+  $('#sizeNote').textContent = !ready ? '正在讀取 S3-B 上的鍵位，讀到之前不能修改。' : `遊戲畫面 ${p.screenW}×${p.screenH}。換手機或解析度時重新上傳截圖。`;
 }
 
 // ------------------------------------------------------------ S3-B
-async function load(quiet, initial = false) {
-  try {
-    const r = await fetch('/api/profile', { cache: 'no-store' });
-    const b = new Uint8Array(await r.arrayBuffer());
-    if (r.headers.has('X-Rev')) rev = +r.headers.get('X-Rev');
-    const q = P.adopt(p, b);
-    board = q ? hex(b) : '';
-    appChanged = false;
-    if (q) p = q;
-    else if (initial && !b.length) p.lookMode = P.defaultLook(r.headers.get('X-Look-Mode') === '1');
-    else if (!quiet) toast('S3-B 上還沒有鍵位，已放入預設按鍵');
-    hist.length = 0; sel = null; commit(); panel(); rotation(); layout();
-    if (q && !quiet) toast('已讀取 S3-B 上的鍵位');
-  } catch (e) { toast('連不到 S3-B，請確認已連上它的 Wi-Fi'); }
+async function fetchProfile() {                         // 讀不完整、看不懂都當失敗，不能當成「板子上沒有鍵位」
+  const r = await fetch('/api/profile', { cache: 'no-store', signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined });
+  if (!r.ok) throw Error();
+  const b = new Uint8Array(await r.arrayBuffer());
+  if (b.length && !P.fromBytes(b)) throw Error();
+  return { b, rev: r.headers.has('X-Rev') ? +r.headers.get('X-Rev') : -1, ios: r.headers.get('X-Look-Mode') === '1' };
+}
+function take(r) {                                      // 畫面換成板子上的那份
+  const q = P.adopt(p, r.b), first = !ready;
+  rev = r.rev; seen = hex(r.b); appChanged = false; ready = true;
+  if (q) p = q;
+  else if (first) p.lookMode = P.defaultLook(r.ios);
+  board = q ? hex(P.toFull(p)) : '';
+  hist.length = 0; sel = null; commit(); panel(); rotation(); layout();
+  return !!q;
+}
+/** 第一次讀取。失敗不要緊，poll 會一直重試到讀到為止 */
+function loadFirst() {
+  return loading || (loading = fetchProfile().then(take, () => {}).then(() => { loading = null; }));
+}
+async function load() {                                 // 使用者按「讀回」
+  try { toast(take(await fetchProfile()) ? '已讀取 S3-B 上的鍵位' : 'S3-B 上還沒有鍵位，已放入預設按鍵'); }
+  catch (e) { toast('連不到 S3-B，請確認已連上它的 Wi-Fi'); }
+}
+/** 版本變了：可能是 APP 寫入，也可能只是板子重新開機（版本是隨機的），內容真的不同才算 */
+async function boardChanged() {
+  const r = await fetchProfile(), h = hex(r.b);
+  if (h === seen) rev = r.rev;
+  else if (ready && h === hex(P.toFull(p))) { rev = r.rev; seen = board = h; appChanged = false; dirty(); }   // 就是剛才保存的這份，只是沒收到回覆
+  else if (!unsaved()) { take(r); toast('APP 寫入了新的鍵位，已更新'); }
+  else { rev = r.rev; appChanged = true; dirty(); }     // 這裡有沒保存的修改：讓使用者選
 }
 async function save() {
+  if (waiting()) return;
   try {
-    const b = P.toBytes(p);
+    const b = P.toFull(p);
     saving = true;
     const r = await (await fetch('/api/profile', { method: 'POST', body: b, headers: { 'Content-Type': 'application/octet-stream' } })).json();
     if (r.r !== undefined) rev = r.r;
-    if (r.result === 1 || r.result === 2) { board = hex(b); appChanged = false; dirty(); toast(r.result === 1 ? '已寫入 S3-B' : '已套用，但 S3-B 存檔失敗，斷電後會丟失'); }
+    if (r.result === 1 || r.result === 2) { board = seen = hex(b); appChanged = false; dirty(); toast(r.result === 1 ? '已寫入 S3-B' : '已套用，但 S3-B 存檔失敗，斷電後會丟失'); }
     else toast('S3-B 拒絕了這份鍵位');
   } catch (e) { toast('寫入失敗，請確認已連上 S3-B 的 Wi-Fi'); }
   saving = false;
@@ -1245,18 +1275,16 @@ async function poll() {
   polling = true;
   try {
     const r = await (await fetch(`/api/poll?since=${since}&edit=${capture && !document.hidden ? 1 : 0}`, { cache: 'no-store' })).json();
-    if (flags < 0) dirty();
+    const back = flags < 0;
     since = r.s;
-    if (r.r !== undefined && rev >= 0 && r.r !== rev && !saving) {      // 別人（APP）寫入了新的鍵位
-      rev = r.r;
-      if (hex(P.toBytes(p)) === board) { await load(true); toast('APP 寫入了新的鍵位，已更新'); }
-      else { appChanged = true; dirty(); }                               // 這裡有沒保存的修改：讓使用者選
-    }
+    if (!ready) await loadFirst();
+    else if (r.r !== undefined && r.r !== rev && !saving) await boardChanged();
     for (const [code, down] of r.k) if (down && capture) { capture.done(code); break; }
     if (r.h !== undefined && r.h !== handSeen && !handBusy && !hrOn) loadHand();
     if (r.i !== undefined && !!r.i !== iosMode) { iosMode = !!r.i; showOs(iosMode); cursorUI(); draw(true); }
     count = r.n; cuts = r.q || 0;
     status(r.f, r.a || 0, r.p === undefined ? 1 : r.p);
+    if (back) dirty();                                 // 連上後才知道要不要提示「還沒寫入」
     if (test && edOpen) { live = { t: r.t, c: r.c }; paint(); }
   } catch (e) { status(-1); }
   polling = false;
@@ -1620,13 +1648,14 @@ $('#offBtn').onclick = async () => {
   toast('Wi-Fi 已關閉，要再調整時按一下 S3-B 的 BOOT 鍵');
 };
 $('#dlBtn').onclick = () => {
-  const a = el('a', { href: URL.createObjectURL(new Blob([P.toBytes(p)], { type: 'application/octet-stream' })), download: 'keymap.bin' });
+  if (waiting()) return;
+  const a = el('a', { href: URL.createObjectURL(new Blob([P.toFull(p)], { type: 'application/octet-stream' })), download: 'keymap.bin' });
   a.click();
 };
 $('#bin').onchange = async e => {
   const f = e.target.files[0]; e.target.value = '';
-  if (!f) return;
-  const q = P.fromBytes(new Uint8Array(await f.arrayBuffer()));
+  if (!f || waiting()) return;
+  const q = P.adopt(p, new Uint8Array(await f.arrayBuffer()));
   if (!q) { toast('這不是鍵位備份檔'); return; }
   p = q; sel = null; commit(); panel(); rotation(); layout(); toast('已匯入，按保存寫入 S3-B');
 };
@@ -1698,8 +1727,7 @@ $('#otaFile').onchange = async e => {
   $('#otaNote').textContent = say; toast(say.split('。')[0]);
   poll();
 };
-$('#reloadBtn').onclick = () => load(false);
-$('#readBtn').onclick = () => load(false);
+$('#reloadBtn').onclick = $('#readBtn').onclick = load;
 
 accordion($('#help'), [
   ['使用方法', '<p>1. 在遊戲裡截一張圖，按「上傳截圖」。</p><p>2. 按「全螢幕編輯」，用上面的工具列新增按鍵、輪盤和視角，拖到截圖上對應的按鈕。點一下按鍵可以改綁定的鍵和其他設定。</p><p>3. 按「保存」寫入 S3-B，馬上生效，斷電也會保留。</p>'],
@@ -1917,7 +1945,7 @@ fetch('/api/info').then(r => r.json()).then(i => {
 const saved = localStorage.getItem('shot');
 if (saved) loadShot(saved, false);
 commit(); rotation(); layout(); handUI();
-load(true, true);
+loadFirst();
 loadHand();
 poll();
 </script>

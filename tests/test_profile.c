@@ -50,7 +50,7 @@ int main(int c, char **v)
     b[2] = 4; assert(!profile_parse(b, n, &p)); b[2] = 3;
     b[48] = b[49] = 0; assert(profile_parse(b, n, &p) && !p.joy_range_w);           // 框寬 0 = 不隨機
     n = rd(v[4], b, sizeof b);
-    assert(n == PROFILE_MAX_LEN && profile_parse(b, n, &p) && p.node_count == PROFILE_MAX_NODES && p.nodes[39].radius == 6);
+    assert(n == PROFILE_CORE_MAX && profile_parse(b, n, &p) && p.node_count == PROFILE_MAX_NODES && p.nodes[39].radius == 6);
     // 背包鍵與游標按住才顯示
     n = rd(v[5], b, sizeof b);
     assert(profile_parse(b, n, &p) && p.cursor_hold && p.sprint_toggle && p.cursor_sens == 512 && p.node_count == 8);
@@ -84,6 +84,19 @@ int main(int c, char **v)
         assert(hand_parse(hb, hn, &h) && h.id >> 16 == 0x5745 && h.n_push == 15 && h.n_turn == 15);
         assert(h.push_scale > .5f && h.push_scale < 1.3f && h.turn_scale > .4f && h.turn_scale < 1.1f);
         for (int i = 0; i < h.n; i++) assert(h.s[i].along[HAND_POINTS - 1] == 1 && h.s[i].dist > (i < 15 ? 1.05f : .6f));
+    }
+    // 後面接編輯資料（按鍵大小等）：映射讀到的內容和不接時完全相同，舊 APP 拿到的是前面那段
+    {
+        static profile_t core, full;
+        n = rd(v[8], b, sizeof b);
+        size_t c = profile_core_len(b, n);
+        assert(b[2] == 3 && c == PROFILE_HEADER_LEN + 8 * PROFILE_NODE_LEN && n == c + PROFILE_VIEW_HEAD + 8 * PROFILE_VIEW_NODE);
+        assert(profile_core_len(b, c) == c && profile_parse(b, c, &core) && profile_parse(b, n, &full) && !memcmp(&core, &full, sizeof core));
+        assert(!core.joy_up && !core.look_w && !core.sprint_percent && !core.joy_range_w);
+        for (size_t i = 0; i < n; i++) if (i != c) assert(!profile_core_len(b, i) && !profile_parse(b, i, &p));   // 截斷的一律不收
+        assert(!profile_core_len(b, n + 1));
+        for (int i = 0; i < 4; i++) { b[c + i] ^= 1; assert(!profile_parse(b, n, &p)); b[c + i] ^= 1; }
+        assert(PROFILE_MAX_LEN == PROFILE_CORE_MAX + 26 + 40 * 16 && !profile_core_len(b, 0));
     }
     puts("APP、網頁與 S3-B 格式一致（含輪盤軌跡）");
 }

@@ -14,6 +14,18 @@ public class Dump {
         return r;
     }
 
+    /** 和 tests/web_profile.js 的 fullSample 相同：該關的都關掉，數值全部不是預設 */
+    static Profile fullSample(Profile p3) {
+        Profile r = new Profile(); r.copyFrom(p3);
+        r.joyOn = r.lookOn = r.sprintOn = false; r.joyCodes = new int[]{0x52, 0x50, 0x51, 0x4F};
+        r.sprintSize = .09f; r.sprintReach = 4.2f; r.lookW = .21f; r.lookH = .33f;
+        Profile.Node b = new Profile.Node(Profile.BAG, 0x2B, .3f, .25f); b.x2 = .75f; b.y2 = .1f; b.bagHold = true; b.stopRun = true;
+        b.menuR = .31f; b.menuSens = 2.25f; b.holdMs = 700; b.repeatMs = 90; b.mode = Profile.MODE_REPEAT;
+        r.nodes.add(b);
+        for (int i = 0; i < r.nodes.size(); i++) r.nodes.get(i).size = .03f + i * .02f;
+        return r;
+    }
+
     public static void main(String[] a) throws Exception {
         Profile p = Profile.defaults("t");
         check(p.lookMode == 0);
@@ -72,6 +84,18 @@ public class Dump {
             byte[] raw = r.toBytes();
             check(java.util.Arrays.equals(Profile.fromBytes(raw).toBytes(), raw));
         }
+        // 編輯資料：全部原樣還原；沒有接的照舊讀；adopt 有接就整份照板子的，沒有才保留手機的大小
+        Profile f6 = fullSample(p3), g6 = Profile.fromBytes(f6.toFull());
+        java.nio.file.Files.write(java.nio.file.Paths.get(a[6]), f6.toFull());
+        check(Profile.hasView(f6.toFull()) && !Profile.hasView(f6.toBytes()) && java.util.Arrays.equals(g6.toFull(), f6.toFull()));
+        check(!g6.joyOn && !g6.lookOn && g6.joyRangeOn && g6.joyCodes[0] == 0x52 && Math.abs(g6.sprintSize - .09f) < 1e-4 && g6.sprintReach == 4.2f);
+        check(Math.abs(g6.lookW - .21f) < 1e-4 && g6.nodes.get(1).holdMs == 300 && g6.nodes.get(7).menuSens == 2.25f && Math.abs(g6.nodes.get(7).size - .17f) < 1e-4);
+        for (Profile r : new Profile[]{p, q, Profile.defaults("d"), p3, q3})
+            check(java.util.Arrays.equals(Profile.fromBytes(r.toFull()).toFull(), r.toFull()));
+        Profile old6 = Profile.defaults("留著"); old6.toggleCode = 0x29; old6.nodes.get(0).size = .2f;
+        check(old6.adopt(Profile.defaults("x").toBytes()) && old6.nodes.get(0).size == .2f);
+        check(old6.adopt(f6.toFull()) && old6.name.equals("留著") && old6.toggleCode == 0x29 && Math.abs(old6.nodes.get(0).size - .03f) < 1e-4 && old6.joyCodes[0] == 0x52);
+        check(Profile.fromBytes(java.util.Arrays.copyOf(f6.toFull(), f6.toFull().length - 1)) == null);
         byte[] bad = p.toBytes().clone(); bad[3] = 4; check(Profile.fromBytes(bad) == null);
         bad = p.toBytes().clone(); bad[6] = bad[7] = 0; check(Profile.fromBytes(bad) == null);
         check(Profile.fromBytes(java.util.Arrays.copyOf(p.toBytes(), p.toBytes().length - 1)) == null);

@@ -82,6 +82,39 @@ static bool apply(const uint8_t *d, uint16_t len)
     return true;
 }
 
+// 鍵位在 NVS 分兩筆：profile 是舊固件也讀得懂的那段，view 是後面的編輯資料。這樣更新失敗退回舊固件時鍵位還在。
+// view 前 4 byte 是 profile 的校驗：舊固件改過鍵位後再升上來，對不上就不用
+static uint32_t core_sum(const uint8_t *d, size_t n)
+{
+    uint32_t s = 2166136261u;
+    while (n--) s = (s ^ *d++) * 16777619u;
+    return s;
+}
+
+static esp_err_t save_view(nvs_handle_t h, const uint8_t *d, size_t core, size_t len)
+{
+    static uint8_t v[4 + PROFILE_MAX_LEN - PROFILE_CORE_MAX];
+    if (len == core) {
+        esp_err_t err = nvs_erase_key(h, "view");
+        return err == ESP_ERR_NVS_NOT_FOUND ? ESP_OK : err;
+    }
+    uint32_t s = core_sum(d, core);
+    memcpy(v, &s, 4);
+    memcpy(v + 4, d + core, len - core);
+    return nvs_set_blob(h, "view", v, 4 + len - core);
+}
+
+// buf 裡已經有 profile（長 core），把對得上的編輯資料接在後面，回傳總長
+static size_t load_view(nvs_handle_t h, uint8_t *buf, size_t core)
+{
+    static uint8_t v[4 + PROFILE_MAX_LEN - PROFILE_CORE_MAX];
+    size_t n = sizeof v;
+    uint32_t s = core_sum(buf, core);
+    if (nvs_get_blob(h, "view", v, &n) != ESP_OK || n < 4 || core + n - 4 > PROFILE_MAX_LEN || memcmp(v, &s, 4)) return core;
+    memcpy(buf + core, v + 4, n - 4);
+    return profile_core_len(buf, core + n - 4) ? core + n - 4 : core;
+}
+
 uint8_t app_on_set_profile(uint8_t source, const uint8_t *d, uint16_t len)
 {
     if (!apply(d, len)) return 0;
@@ -90,7 +123,9 @@ uint8_t app_on_set_profile(uint8_t source, const uint8_t *d, uint16_t len)
     nvs_handle_t h;
     esp_err_t err = nvs_open("keymap", NVS_READWRITE, &h);
     if (err == ESP_OK) {
-        err = nvs_set_blob(h, "profile", d, len);
+        size_t core = profile_core_len(d, len);
+        err = nvs_set_blob(h, "profile", d, core);
+        if (err == ESP_OK) err = save_view(h, d, core, len);
         if (err == ESP_OK) err = nvs_set_u8(h, "writer", source);
         if (err == ESP_OK) err = nvs_commit(h);
         nvs_close(h);
@@ -252,7 +287,7 @@ static void load_profile(bool ios)
     nvs_handle_t h;
     bool ok = false;
     if (nvs_open("keymap", NVS_READONLY, &h) == ESP_OK) {
-        ok = nvs_get_blob(h, "profile", buf, &len) == ESP_OK && apply(buf, len);
+        ok = nvs_get_blob(h, "profile", buf, &len) == ESP_OK && apply(buf, load_view(h, buf, len));
         uint8_t w = 0;
         if (ok && nvs_get_u8(h, "writer", &w) == ESP_OK) writer = w;
         nvs_close(h);

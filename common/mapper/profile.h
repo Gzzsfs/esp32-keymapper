@@ -13,7 +13,10 @@
 #define SPRINT_ANGLE_DEFAULT 45      // 版本 1 沒有這一項
 #define PROFILE_NODE_V2    10        // 版本 1、2 的節點長度
 #define PROFILE_NODE_LEN   18
-#define PROFILE_MAX_LEN    (PROFILE_HEADER_LEN + PROFILE_MAX_NODES * PROFILE_NODE_LEN)
+#define PROFILE_CORE_MAX   (PROFILE_HEADER_LEN + PROFILE_MAX_NODES * PROFILE_NODE_LEN)
+#define PROFILE_VIEW_HEAD  26        // 編輯資料（接在鍵位後面，2026-12-28 起）：頭和每個節點的長度，格式見 profile.c
+#define PROFILE_VIEW_NODE  16
+#define PROFILE_MAX_LEN    (PROFILE_CORE_MAX + PROFILE_VIEW_HEAD + PROFILE_MAX_NODES * PROFILE_VIEW_NODE)
 #define PROFILE_RADIUS_DEFAULT 5     // 按鍵落點隨機半徑（設定畫面像素），節點寫 0 時用這個
 
 // 按鍵代碼：0x04..0xE7 = HID 鍵盤 usage（0xE0..0xE7 為左右 Ctrl/Shift/Alt/Win）
@@ -83,3 +86,5 @@ typedef struct {
 
 // 格式不合法時回傳 false，*out 不會被修改
 bool profile_parse(const uint8_t *data, size_t len, profile_t *out);
+// 不含編輯資料的長度，也就是舊 APP、舊固件認得的那一段。長度對不上時回傳 0
+size_t profile_core_len(const uint8_t *data, size_t len);
