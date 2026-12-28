@@ -3,7 +3,7 @@
 'use strict';
 const fs = require('fs'), assert = require('assert');
 const P = require('../touch-side/web/profile.js');
-const [p1, p2, p3, p4, p5] = process.argv.slice(2).map(f => new Uint8Array(fs.readFileSync(f)));
+const [p1, p2, p3, p4, p5, p6] = process.argv.slice(2).map(f => new Uint8Array(fs.readFileSync(f)));
 
 // 和 Dump.java 的 p 相同的內容
 const p = P.defaults();
@@ -88,24 +88,47 @@ assert(r3.joyRangeOn && r3.nodes[0].mode === P.MODE_REPEAT && r3.nodes[0].repeat
   assert(Math.abs(P.sprintY(q) - sy) < 1e-6 && Math.abs(P.sprintR(q) - sr) < 1e-9 && q.joyR === .2, '改輪盤大小不動奔跑鈕');
   q.sprintSize = .05; const got = P.adopt(q, P.toBytes(q)); assert(got.sprintSize === .05, 'adopt 保留奔跑鈕大小');
 }
+// 編輯資料：和 APP 逐位元組相同（內容同 Dump.java 的 fullSample），每一項都原樣還原
+{
+  const r = P.fromBytes(p3);
+  r.joyOn = r.lookOn = r.sprintOn = false; r.joyCodes = [0x52, 0x50, 0x51, 0x4F];
+  r.sprintSize = .09; r.sprintReach = 4.2; r.lookW = .21; r.lookH = .33;
+  const b = P.node(P.BAG, 0x2B, .3, .25);
+  Object.assign(b, { x2: .75, y2: .1, bagHold: true, stopRun: true, menuR: .31, menuSens: 2.25, holdMs: 700, repeatMs: 90, mode: P.MODE_REPEAT });
+  r.nodes[1].holdMs = 300;                             // 「放開才點」不用等待時間，只有編輯資料留著
+  r.nodes.push(b);
+  r.nodes.forEach((k, i) => k.size = .03 + i * .02);
+  assert.deepStrictEqual(Array.from(P.toFull(r)), Array.from(p6), '網頁和 APP 寫出的編輯資料不同');
+  const g = P.fromBytes(p6);
+  assert.deepStrictEqual(P.fromBytes(P.toFull(g)), g);
+  for (const k of ['joyOn', 'lookOn', 'sprintOn', 'joyRangeOn', 'joyCodes', 'sprintReach', 'rotation', 'screenW']) assert.deepStrictEqual(g[k], r[k], k);
+  for (const k of ['sprintSize', 'lookW', 'lookH', 'joyRangeX', 'joyRangeW', 'joyRangeH']) assert(Math.abs(g[k] - r[k]) < 1e-4, k);
+  g.nodes.forEach((n, i) => { for (const k in n) assert(Math.abs(n[k] - r.nodes[i][k]) < 1e-4, i + k); });
+  // 按鍵大小照板子的，不留這裡的；沒有編輯資料才留這裡的
+  const mine = P.fromBytes(p6); mine.nodes.forEach(n => n.size = .2);
+  assert(Math.abs(P.adopt(mine, p6).nodes[0].size - .03) < 1e-4 && P.adopt(mine, P.toBytes(g)).nodes[0].size === .2);
+  for (let i = 0; i < p6.length; i++) if (i !== P.toBytes(g).length) assert.strictEqual(P.fromBytes(p6.subarray(0, i)), null, '截斷 ' + i);
+  assert.strictEqual(P.fromBytes(new Uint8Array(0)), null);
+  for (const b of [p1, p2, p3, p4, p5]) assert.deepStrictEqual(Array.from(P.toFull(P.fromBytes(P.toFull(P.fromBytes(b))))), Array.from(P.toFull(P.fromBytes(b))));
+}
 console.log('網頁鍵位格式與 APP 一致');
 
 // 直接試首次讀板子的流程，空板依系統決定，已存的 0/1/2 不受預設值影響。
 async function checkInitialLook() {
   const html = fs.readFileSync('touch-side/web/CHY.html', 'utf8');
-  const body = html.slice(html.indexOf('async function load(quiet'), html.indexOf('async function save()'));
-  assert(html.includes('load(true, true);'));
+  const body = html.slice(html.indexOf('async function fetchProfile()'), html.indexOf('async function load()'));
+  assert(html.includes('\nloadFirst();\n') && body.includes('function loadFirst()'));
   const read = new Function('P', 'fetch', 'initial', `
     "use strict";
-    let p = P.defaults(), rev, board, appChanged, sel;
+    let p = P.defaults(), rev, board, seen, appChanged, sel, loading = null, ready = !initial;
     const hist = [], hex = String, commit = () => {}, panel = commit, rotation = commit, layout = commit;
     function toast(message) { throw new Error(message); }
     ${body}
-    return load(true, initial).then(() => p.lookMode);
+    return loadFirst().then(() => { if (!ready) throw new Error('沒讀到'); return p.lookMode; });
   `);
   for (const mode of [0, 1]) {
     const headers = new Map([['X-Look-Mode', String(mode)]]);
-    const get = b => async () => ({ headers, arrayBuffer: async () => b });
+    const get = b => async () => ({ ok: true, headers, arrayBuffer: async () => new Uint8Array(b).buffer });
     assert.strictEqual(await read(P, get([]), true), mode);
     assert.strictEqual(await read(P, get([]), false), 0);
     for (const lookMode of [0, 1, 2]) {

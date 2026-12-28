@@ -15,7 +15,7 @@ final class Profile {
     static final class Node {
         int type = HOLD, code;
         float x = .5f, y = .5f, x2 = .6f, y2 = .5f;
-        float size = SIZE;                                        // 圓圈半徑，只用來對準遊戲的按鈕，不寫入板子
+        float size = SIZE;                                        // 圓圈半徑，只用來對準遊戲的按鈕；存在鍵位後面的編輯資料裡
         float menuR = .2f, menuSens = 1f;                         // 多功能：長按後手指可移動的半徑（相對螢幕高度）、鼠標靈敏度
         int mode = MODE_HOLD;                                     // 只對「按住」類型有效
         int holdMs = 0;                                           // 按住多久才生效，0 = 立刻；「放開才點」不用
@@ -74,7 +74,7 @@ final class Profile {
     final List<Node> nodes = new ArrayList<>();
 
     float sprintY() { return Math.max(0, joyY - joyR * sprintReach); }
-    /** 奔跑鈕的半徑（占畫面高）：0 = 跟著輪盤（輪盤半徑的 0.49 倍）。只用來對準遊戲的奔跑圖示，不在二進位裡，存在手機上。 */
+    /** 奔跑鈕的半徑（占畫面高）：0 = 跟著輪盤（輪盤半徑的 0.49 倍）。只用來對準遊戲的奔跑圖示，存在編輯資料裡。 */
     float sprintSize = 0;
     float sprintR() { return sprintSize > 0 ? sprintSize : joyR * .49f; }
     /** 改輪盤大小：奔跑鈕的位置和大小都不跟著變（兩個分開調）。 */
@@ -167,7 +167,7 @@ final class Profile {
         return false;
     }
 
-    /** 格式見 common/mapper/profile.c */
+    /** 映射用的那段，舊固件也讀得懂。格式見 common/mapper/profile.c */
     byte[] toBytes() {
         ByteArrayOutputStream o = new ByteArrayOutputStream();
         int n = Math.min(nodes.size(), MAX_NODES);
@@ -203,9 +203,60 @@ final class Profile {
         return o.toByteArray();
     }
 
+    private static final int VIEW_HEAD = 26, VIEW_NODE = 16;
+
+    /** 完整的一份：後面接編輯資料（按鍵大小、關閉的功能原本的設定）。板子要 2026122803 以後才收，見 UsbLink.sendProfile */
+    byte[] toFull() {
+        byte[] core = toBytes();
+        int n = core[5];
+        ByteArrayOutputStream o = new ByteArrayOutputStream();
+        o.write(core, 0, core.length);
+        o.write('K'); o.write('X'); o.write(1); o.write(n);
+        o.write((joyOn ? 1 : 0) | (lookOn ? 2 : 0) | (joyRangeOn ? 4 : 0)); o.write(0);
+        for (int c : joyCodes) o.write(c);
+        frac(o, sprintSize); u16(o, Math.round(sprintReach * 100)); frac(o, lookW); frac(o, lookH);
+        frac(o, joyRangeX); frac(o, joyRangeY); frac(o, joyRangeW); frac(o, joyRangeH);
+        for (Node k : nodes.subList(0, n)) {
+            frac(o, k.size); frac(o, k.x2); frac(o, k.y2); frac(o, k.menuR); u16(o, Math.round(k.menuSens * 256));
+            u16(o, k.holdMs); u16(o, k.repeatMs); o.write(k.mode); o.write(k.bagHold ? 1 : 0);
+        }
+        return o.toByteArray();
+    }
+
+    /** 編輯資料從第幾個 byte 開始；沒有或格式不對回傳 -1 */
+    private static int viewAt(byte[] b) {
+        if (b == null || b.length < 36) return -1;
+        int n = b[5] & 255, at = b[2] == 3 ? 52 + n * 18 : (b[2] == 2 ? 44 : 36) + n * 10;
+        return b.length == at + VIEW_HEAD + n * VIEW_NODE && b[at] == 'K' && b[at + 1] == 'X' && b[at + 2] == 1 && (b[at + 3] & 255) == n ? at : -1;
+    }
+    static boolean hasView(byte[] b) { return viewAt(b) >= 0; }
+
     /** 板子上的鍵位 -> 模型，和 touch-side/web/profile.js 的 fromBytes 相同。不合法時回傳 null。
-     *  按鍵大小、名稱、關閉的輪盤和視角原本的位置不在二進位裡，用預設值；要保留手機上的請用 adopt。 */
+     *  名稱不在二進位裡。沒有編輯資料時，按鍵大小、關閉的輪盤和視角原本的位置用預設值；要保留手機上的請用 adopt。 */
     static Profile fromBytes(byte[] b) {
+        int v = viewAt(b);
+        if (v < 0) return fromCore(b);
+        Profile p = fromCore(java.util.Arrays.copyOf(b, v));
+        if (p == null) return null;
+        p.joyOn = (b[v + 4] & 1) != 0; p.lookOn = (b[v + 4] & 2) != 0; p.joyRangeOn = (b[v + 4] & 4) != 0;
+        for (int i = 0; i < 4; i++) p.joyCodes[i] = b[v + 6 + i] & 255;
+        p.sprintSize = Math.min(.3f, f(b, v + 10)); p.sprintReach = Math.max(1.1f, Math.min(8f, u16(b, v + 12) / 100f));
+        p.lookW = f(b, v + 14); p.lookH = f(b, v + 16);
+        p.joyRangeX = f(b, v + 18); p.joyRangeY = f(b, v + 20); p.joyRangeW = f(b, v + 22); p.joyRangeH = f(b, v + 24);
+        for (int i = 0; i < p.nodes.size(); i++) {
+            int o = v + VIEW_HEAD + i * VIEW_NODE;
+            Node k = p.nodes.get(i);
+            k.size = u16(b, o) > 0 ? f(b, o) : SIZE;
+            if (k.type == MENU) { k.x2 = f(b, o + 2); k.y2 = f(b, o + 4); }
+            else { k.menuR = f(b, o + 6); k.menuSens = u16(b, o + 8) / 256f; }
+            k.holdMs = Math.min(5000, u16(b, o + 10)); k.repeatMs = Math.max(REPEAT_MIN, Math.min(5000, u16(b, o + 12)));
+            int m = b[o + 14] & 255;
+            k.mode = m <= 3 ? m : MODE_HOLD; k.bagHold = b[o + 15] != 0;
+        }
+        return p;
+    }
+
+    private static Profile fromCore(byte[] b) {
         if (b == null || b.length < 36 || b[0] != 'K' || b[1] != 'M' || b[2] < 1 || b[2] > 3) return null;
         boolean v2 = b[2] >= 2, v3 = b[2] == 3;
         int head = v3 ? 52 : v2 ? 44 : 36, size = v3 ? 18 : 10, count = b[5] & 255;
@@ -255,7 +306,7 @@ final class Profile {
     private static int u16(byte[] b, int i) { return (b[i] & 255) | (b[i + 1] & 255) << 8; }
     private static float f(byte[] b, int i) { return u16(b, i) / 65535f; }
 
-    /** 換成板子上的鍵位（例如網頁改過的），保留只存在手機上的東西：名稱、呼出游標的按鍵、按鍵大小（類型和按鍵相同、位置最近的那個）、
+    /** 換成板子上的鍵位（例如網頁改過的）。名稱、呼出游標的按鍵留著手機的；有編輯資料時其他都照板子的，沒有才再保留：按鍵大小（類型和按鍵相同、位置最近的那個）、
      *  關閉的視角範圍和輪盤按鍵、關閉時的奔跑距離和輪盤隨機框。格式不對時不改動並回傳 false。 */
     boolean adopt(byte[] b) {
         Profile q = fromBytes(b);
@@ -263,6 +314,7 @@ final class Profile {
         q.name = name;
         q.toggleCode = toggleCode;                                // 所有遊戲共用，只在 APP 的設定裡改
         q.cursorHold = cursorHold;
+        if (hasView(b)) { copyFrom(q); return true; }
         if (!q.lookOn) { q.lookW = lookW; q.lookH = lookH; }
         if (!q.joyOn) q.joyCodes = joyCodes.clone();
         if (!q.sprintOn) q.sprintReach = sprintReach;

@@ -1905,7 +1905,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         h.postDelayed(() -> { if (waiting) { waiting = false; toast(usb.name() + " 沒有回應，請再試一次"); } }, 2000);
     }
 
-    /** 網頁改過 S3-B 的鍵位時，把板子上的那份拿回目前的遊戲。名稱和按鍵大小留著手機的。 */
+    /** 網頁改過 S3-B 的鍵位時，把板子上的那份拿回目前的遊戲。名稱留著手機的。 */
     private void readBack() {
         byte[] b = usb.board();
         if (b == null || !store.current().adopt(b)) { toast("讀不懂 " + usb.name() + " 上的鍵位"); return; }

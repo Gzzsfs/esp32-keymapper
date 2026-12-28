@@ -75,8 +75,12 @@ static void handle(uint8_t cmd, const uint8_t *d, uint16_t len)
         break;
     }
     case APP_GET_PROFILE:
-        send_frame(0x82, buf, app_on_get_profile(buf, sizeof buf));
+    {
+        uint16_t n = app_on_get_profile(buf, sizeof buf);
+        if (len != 1 || !d[0]) n = profile_core_len(buf, n);
+        send_frame(0x82, buf, n);
         break;
+    }
     case APP_SET_HAND: {
         uint8_t ok = app_on_set_hand(EDIT_APP, d, len);
         send_frame(0x88, &ok, 1);
@@ -95,11 +99,12 @@ static void handle(uint8_t cmd, const uint8_t *d, uint16_t len)
         edit_heard = xTaskGetTickCount();
         break;
     case APP_PING: {
-        uint8_t r[11] = {APP_PROTOCOL_VERSION, app_on_flags()};
+        uint8_t r[12] = {APP_PROTOCOL_VERSION, app_on_flags()};
         app_profile_rev(r + 2);
         for (int i = 0; i < 4; i++) r[4 + i] = (uint32_t)FW_BUILD >> 8 * i;
         r[8] = app_on_diag();
         app_joy_rev(r + 9);
+        r[11] = 1;                              // 鍵位後面可以接編輯資料
         send_frame(0x84, r, sizeof r);
         break;
     }

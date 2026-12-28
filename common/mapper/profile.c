@@ -16,14 +16,31 @@ static uint16_t u16(const uint8_t *p) { return p[0] | (p[1] << 8); }
 //   版本 3 為 18 byte，再加 [10]觸發旗標 NF_* [11]落點半徑（0 = 預設） [12]hold_ms [14]repeat_ms
 //   [16]步驟起點 [17]步驟數（預留，目前必須為 0）
 // APP 和網頁只有用到版本 3 的功能時才寫版本 3，否則照舊寫版本 2
+//
+// 後面可以再接一段編輯資料（2026-12-28 起，沒有也可以）。映射用不到，板子只核對長度、原樣存回；
+// 網頁和 APP 靠它還原按鍵大小、關閉的功能原本的設定。前面那段的內容不變，舊 APP 來讀時只給前面那段：
+//   [0]'K' [1]'X' [2]1 [3]節點數（和前面相同） [4]bit0 輪盤開 bit1 視角開 bit2 輪盤隨機開 [5]保留 [6..9]輪盤按鍵上左下右
+//   [10]奔跑鈕大小（0 = 跟著輪盤） [12]奔跑距離百分比 [14]視角 w [16]h [18]隨機框 x [20]y [22]w [24]h
+//   每個節點 16 byte：[0]圓圈半徑（相對螢幕短邊） [2]x2 [4]y2 [6]多功能半徑 [8]多功能靈敏度 [10]hold_ms [12]repeat_ms [14]觸發方式 [15]背包按住
+size_t profile_core_len(const uint8_t *d, size_t len)
+{
+    if (len < PROFILE_HEADER_V1 || d[0] != 'K' || d[1] != 'M' || d[2] < 1 || d[2] > PROFILE_VERSION || d[5] > PROFILE_MAX_NODES) return 0;
+    size_t n = d[5], core = d[2] == 1 ? PROFILE_HEADER_V1 + n * PROFILE_NODE_V2 : d[2] == 2 ? PROFILE_HEADER_V2 + n * PROFILE_NODE_V2
+                                      : PROFILE_HEADER_LEN + n * PROFILE_NODE_LEN;
+    if (len == core) return core;
+    const uint8_t *x = d + core;
+    return len == core + PROFILE_VIEW_HEAD + n * PROFILE_VIEW_NODE && x[0] == 'K' && x[1] == 'X' && x[2] == 1 && x[3] == n ? core : 0;
+}
+
 bool profile_parse(const uint8_t *d, size_t len, profile_t *out)
 {
-    if (len < PROFILE_HEADER_V1 || d[0] != 'K' || d[1] != 'M' || d[2] < 1 || d[2] > PROFILE_VERSION) return false;
+    len = profile_core_len(d, len);
+    if (!len) return false;
     uint8_t ver = d[2];
     size_t head = ver == 1 ? PROFILE_HEADER_V1 : ver == 2 ? PROFILE_HEADER_V2 : PROFILE_HEADER_LEN;
     size_t node_len = ver >= 3 ? PROFILE_NODE_LEN : PROFILE_NODE_V2;
     uint8_t n = d[5];
-    if (len < head || d[3] > 3 || n > PROFILE_MAX_NODES || len != head + (size_t)n * node_len) return false;
+    if (d[3] > 3) return false;
     if (u16(&d[6]) == 0 || u16(&d[8]) == 0) return false;
     if (ver >= 3 && d[43] != 0) return false;                    // 這一版還不會執行步驟序列
     for (int i = 0; i < n; i++) {

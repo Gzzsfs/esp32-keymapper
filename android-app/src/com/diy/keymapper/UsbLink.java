@@ -49,6 +49,7 @@ final class UsbLink {
     private boolean handSynced;                          // 這次連線已經自動補送過手勢
     private byte[] handPending;
     private int rev = -1, lastWriter;                    // S3-B 的鍵位版本（每寫入一次加一）、最後是誰寫的：1 APP、2 網頁
+    private boolean fullProfile;                         // 板子收得下鍵位後面的編輯資料
     private byte[] board, pending;                       // S3-B 上的鍵位（null = 還不知道）、正在寫入的鍵位
     private int joyRev = -1;                             // 板上的輪盤曲線參數版本
     private byte[] boardJoy, joyPending;                 // 板上的 10-byte 輪盤曲線參數與正在寫入的參數
@@ -263,6 +264,7 @@ final class UsbLink {
         proto = -1; fw = -1; handId = -1; handSynced = false; handPending = null;
         joyRev = -1; boardJoy = joyPending = null; joySynced = false;
         board = pending = null;
+        fullProfile = false;
         if (s != null) s.closed = true;             // 讀取執行緒負責釋放
         status();
     }
@@ -277,11 +279,14 @@ final class UsbLink {
         }
         connect(false);
         send(PING);
-        if (session != null && board == null) send(GET_PROFILE);
+        if (session != null && board == null) sendGetProfile();
     }
 
+    /** 2026122803 以後的固件，鍵位後面接著編輯資料（按鍵大小等），要說明才會給；舊固件和 RP2350 不帶內容 */
+    private void sendGetProfile() { if (fullProfile) send(GET_PROFILE, (byte) 1); else send(GET_PROFILE); }
+
     void sendProfile(Profile p) {
-        pending = p.toBytes();
+        pending = fullProfile ? p.toFull() : p.toBytes();
         send(SET_PROFILE, pending);
     }
 
@@ -310,7 +315,7 @@ final class UsbLink {
     boolean handOnBoard(Hand h) { return h != null ? handId == (h.id & 0xFFFFFFFFL) : handId == 0; }
 
     boolean boardKnown() { return session != null && board != null; }
-    boolean onBoard(Profile p) { return boardKnown() && java.util.Arrays.equals(board, p.toBytes()); }
+    boolean onBoard(Profile p) { return boardKnown() && java.util.Arrays.equals(board, Profile.hasView(board) ? p.toFull() : p.toBytes()); }
     /** S3-B 上的鍵位是網頁寫的，而且和這份不同：可以讀回，也可以用手機的蓋過去。 */
     boolean webChanged(Profile p) { return lastWriter == 2 && boardKnown() && !onBoard(p); }
     byte[] board() { return board; }
@@ -376,12 +381,14 @@ final class UsbLink {
             flags = d[1] & 0xFF;
             proto = d[0] & 0xFF;
             diag = d.length >= 9 ? d[8] & 0xFF : 0;
+            boolean full = d.length >= 12 && (d[11] & 1) != 0;
+            if (full && !fullProfile) { fullProfile = true; if (pending == null) sendGetProfile(); }   // 連線時先問到的那份沒有編輯資料，重問一次
             fw = d.length >= 8 ? (d[4] & 255) | (d[5] & 255) << 8 | (d[6] & 255) << 16 | (d[7] & 255) << 24 : 0;
             if (proto >= 2 && handId < 0) send(GET_HAND);
             if (d.length >= 4) {                        // 舊韌體只回兩個 byte
                 lastWriter = d[3] & 0xFF;
                 int r = d[2] & 0xFF;
-                if (r != rev) { rev = r; if (pending == null) send(GET_PROFILE); }   // 別人（網頁）寫過，重新讀取
+                if (r != rev) { rev = r; if (pending == null) sendGetProfile(); }   // 別人（網頁）寫過，重新讀取
             }
             if (joySupported()) {
                 int jr = d.length >= 10 ? (d[9] & 0xFF) : 0;

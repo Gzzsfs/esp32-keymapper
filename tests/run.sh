@@ -26,14 +26,17 @@ $J/java -cp "$O/j" com.diy.keymapper.P4UsbCheck < "$O/p4usb.tsv"
 $J/javac -encoding UTF-8 -d "$O/j" android-app/src/com/diy/keymapper/EspRom.java tests/java/com/diy/keymapper/EspRomCheck.java tests/java/com/diy/keymapper/FlashTty.java
 $J/java -cp "$O/j" com.diy.keymapper.EspRomCheck
 $J/java -cp "$O/j" com.diy.keymapper.PanelCheck
-$J/java -cp "$O/j" com.diy.keymapper.Dump "$O/p1" "$O/p2" "$O/p3" "$O/p4" "$O/p5" "$O/h1"
+$J/java -cp "$O/j" com.diy.keymapper.Dump "$O/p1" "$O/p2" "$O/p3" "$O/p4" "$O/p5" "$O/h1" "$O/p6"
 $J/javac -encoding UTF-8 -cp .tools/android/platform/android-34/android.jar -d "$O/j" android-app/src/com/diy/keymapper/Spring.java tests/java/com/diy/keymapper/SpringCheck.java
 $J/java -cp "$O/j:.tools/android/platform/android-34/android.jar" com.diy.keymapper.SpringCheck
 python3 p4-single/web_p4.py touch-side/web/CHY.html "$O/CHY.html"
 node tests/p4_usb_web.js "$O/CHY.html"
 node tests/web_hand.js "$O/h1" "$O/h2"
-cc $F tests/test_profile.c common/mapper/profile.c common/mapper/hand.c -o "$O/c" && "$O/c" "$O/p1" "$O/p2" "$O/p3" "$O/p4" "$O/p5" "$O/h1" "$O/h2"
-node tests/web_profile.js "$O/p1" "$O/p2" "$O/p3" "$O/p4" "$O/p5"
+cc $F tests/test_profile.c common/mapper/profile.c common/mapper/hand.c -o "$O/c" && "$O/c" "$O/p1" "$O/p2" "$O/p3" "$O/p4" "$O/p5" "$O/h1" "$O/h2" "$O/p6"
+sed -n '/^static uint32_t core_sum/,/^uint8_t app_on_set_profile/p' touch-side/main/main.c | sed '$d' > "$O/store.inc"
+cc $F -I"$O" tests/test_profile_store.c common/mapper/profile.c -lm -o "$O/store" && "$O/store" "$O/p6"
+node tests/web_profile.js "$O/p1" "$O/p2" "$O/p3" "$O/p4" "$O/p5" "$O/p6"
 cc $F -Itouch-side/main tests/test_ota.c -o "$O/ota" && "$O/ota"
 node tests/web_ota.js "$O/CHY.html" P4
+node tests/web_load.js "$O/CHY.html"
 python3 tests/flash_size.py
