@@ -15,7 +15,7 @@
   只換了板子固件：不帶參數執行一次
   --out 換輸出資料夾（試跑用）
 
-每次都要先請用戶把新檔案放進夸克資料夾。之後到 /Users/chy/MeWeb/flasher 執行 ./deploy.sh 才會上線（會先傳安裝檔、後傳清單，再自動核對）。
+每次都要先請用戶把新檔案放進夸克資料夾。之後到 ~/MeWeb/flasher 執行 ./deploy.sh 才會上線（會先傳安裝檔、後傳清單，再自動核對）。
 
 寫兩份清單：
   update.signed  APP 2.9.7、Windows 1.3.1 以後用的，簽名見 tools/update_sign.py
@@ -27,9 +27,9 @@ import update_sign
 
 ROOT = Path(__file__).resolve().parent.parent
 P4 = ROOT.parent / "ESP32-p4"
-LIB = Path("/Users/chy/MeWeb/flasher/firmware")
-OUT = Path("/Users/chy/MeWeb/flasher/app")
-SAVED = Path("/Users/chy/MeWeb/backup/app-update")
+LIB = Path.home() / "MeWeb/flasher/firmware"
+OUT = Path.home() / "MeWeb/flasher/app"
+SAVED = Path.home() / "MeWeb/backup/app-update"
 BT = ROOT / ".tools/android/bt"
 ENV = {**os.environ, "JAVA_HOME": str(ROOT / ".tools/android/jdk/Contents/Home")}
 JAVA, APPH = ROOT / "android-app/src/com/diy/keymapper/Update.java", ROOT / "windows-app/src/app.h"
