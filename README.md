@@ -1,6 +1,6 @@
 # ESP32-S3 鍵鼠映射
 
-[簡體中文](README.zh-CN.md) | 繁體中文
+[简体中文](README.zh-CN.md) | 繁體中文
 
 用兩塊 ESP32-S3 開發板，讓鍵盤滑鼠操作 Android 手機上的遊戲：S3-A 讀取鍵鼠，經 UART 傳給 S3-B，由 S3-B 以 USB 觸控螢幕的身分向手機輸出觸控。手機不需要 root，APP 負責在遊戲畫面上編輯鍵位。
 
