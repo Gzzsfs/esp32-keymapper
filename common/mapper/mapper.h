@@ -56,6 +56,9 @@ typedef struct {
     bool cursor_enabled;           // 懸浮窗在線，才能顯示游標
     bool cursor_on;                // 切換鍵按出來的游標（懸浮窗短暫失聯時保留，恢復後再顯示）
     bool cursor_fresh;             // 下次出現時回到設定的位置（只有按切換鍵叫出來時）
+    // 多功能鍵選單：menu_slack 是手自然回一點也不離開圓邊的餘量；speed／peak 用來分辨回手和真的往回選（見 step_menu）
+    float menu_slack, menu_vx, menu_vy, menu_peak;
+    uint32_t menu_push_ms;
     bool cursor_active, suppress_left, cursor_gap, left_prev, menu_active;
     float cursor_x, cursor_y, cursor_dx, cursor_dy;
     uint32_t cursor_change_ms, cursor_press_ms, cursor_seq;
@@ -147,8 +150,8 @@ typedef struct {
     bool look_lifting, look_rejoin, relay;
     uint8_t catchup_steps;                 // 剩餘幾步補完換手期間累積的位移
     uint8_t look_slot;                     // 目前負責視角的手指
-    // mx/my：多功能鍵被鼠標拖動的距離（像素）。phase/key_ms/gap_ms：有觸發旗標的按鍵（見 step_flagged）
-    struct { bool pressed, latched; int8_t slot; uint8_t phase, taps; uint32_t start_ms, key_ms, gap_ms, rseed; float dx, dy, mx, my; } node[PROFILE_MAX_NODES];
+    // mx/my：多功能鍵被鼠標拖動的距離（像素）。aim：長按成立前的位移也算進選擇（按下時沒有在轉視角）。phase/key_ms/gap_ms：有觸發旗標的按鍵（見 step_flagged）
+    struct { bool pressed, latched, aim; int8_t slot; uint8_t phase, taps; uint32_t start_ms, key_ms, gap_ms, rseed; float dx, dy, mx, my; } node[PROFILE_MAX_NODES];
 } mapper_t;
 
 void mapper_init(mapper_t *m);
