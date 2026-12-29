@@ -146,7 +146,7 @@ final class Store {
             n.radius = Math.max(1, Math.min(255, j.optInt("radius", Profile.RADIUS)));
             n.bagHold = j.optBoolean("bagHold", false);           // APP 2.6.5 新增
             n.stopRun = j.optBoolean("stopRun", false);           // APP 2.9.1 新增
-            JSONArray cb = j.optJSONArray("combo");               // APP 3.0.17 新增
+            JSONArray cb = j.optJSONArray("combo");               // APP 3.0.18 新增
             if (cb != null) { n.combo = new int[cb.length()]; for (int c = 0; c < n.combo.length; c++) n.combo[c] = cb.optInt(c); n.combo = n.combo(); }
             p.nodes.add(n);
         }
