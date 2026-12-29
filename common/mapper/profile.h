@@ -5,15 +5,17 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define PROFILE_VERSION    3         // 1 = APP 1.9.4 以前；2 = APP 2.1 以前。舊版本仍可讀
+#define PROFILE_VERSION    4         // 1 = APP 1.9.4 以前；2 = APP 2.1 以前；4 = 有組合鍵（2026-12-29 起）。舊版本仍可讀
 #define PROFILE_MAX_NODES  40
 #define PROFILE_HEADER_V1  36
 #define PROFILE_HEADER_V2  44
 #define PROFILE_HEADER_LEN 52
 #define SPRINT_ANGLE_DEFAULT 45      // 版本 1 沒有這一項
 #define PROFILE_NODE_V2    10        // 版本 1、2 的節點長度
-#define PROFILE_NODE_LEN   18
-#define PROFILE_CORE_MAX   (PROFILE_HEADER_LEN + PROFILE_MAX_NODES * PROFILE_NODE_LEN)
+#define PROFILE_NODE_LEN   18        // 版本 3
+#define PROFILE_NODE_V4    22        // 版本 4：多了組合鍵
+#define PROFILE_COMBO_MAX  3         // 組合鍵：主鍵以外最多再加幾個要先按住的鍵
+#define PROFILE_CORE_MAX   (PROFILE_HEADER_LEN + PROFILE_MAX_NODES * PROFILE_NODE_V4)
 #define PROFILE_VIEW_HEAD  26        // 編輯資料（接在鍵位後面，2026-12-28 起）：頭和每個節點的長度，格式見 profile.c
 #define PROFILE_VIEW_NODE  16
 #define PROFILE_MAX_LEN    (PROFILE_CORE_MAX + PROFILE_VIEW_HEAD + PROFILE_MAX_NODES * PROFILE_VIEW_NODE)
@@ -61,6 +63,7 @@ typedef struct {
     uint8_t flags;                 // NF_*，版本 2 以前為 0
     uint8_t radius;                // 落點隨機半徑（設定畫面像素）
     uint16_t hold_ms, repeat_ms;
+    uint8_t combo[PROFILE_COMBO_MAX];   // 組合鍵：這些鍵都按住時，按下 code 才觸發。由小到大、沒有重複，0 = 沒有（補在後面）
 } profile_node_t;
 
 typedef struct {

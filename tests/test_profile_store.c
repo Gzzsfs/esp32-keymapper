@@ -37,8 +37,8 @@ int main(int c, char **v)
     memcpy(b, d, core); assert(load_view(0, b, core) == core);
     // 最多 40 個按鍵也放得下
     static uint8_t m[PROFILE_MAX_LEN];
-    memcpy(m, d, PROFILE_HEADER_LEN); m[2] = 3; m[5] = PROFILE_MAX_NODES;
-    for (int i = 0; i < PROFILE_MAX_NODES; i++) m[PROFILE_HEADER_LEN + i * PROFILE_NODE_LEN] = NODE_HOLD;
+    memcpy(m, d, PROFILE_HEADER_LEN); m[2] = 4; m[5] = PROFILE_MAX_NODES;
+    for (int i = 0; i < PROFILE_MAX_NODES; i++) m[PROFILE_HEADER_LEN + i * PROFILE_NODE_V4] = NODE_HOLD;
     memcpy(m + PROFILE_CORE_MAX, "KX\1\50", 4);
     assert(profile_core_len(m, sizeof m) == PROFILE_CORE_MAX && save_view(0, m, PROFILE_CORE_MAX, sizeof m) == ESP_OK);
     memcpy(b, m, PROFILE_CORE_MAX); assert(load_view(0, b, PROFILE_CORE_MAX) == sizeof m && !memcmp(b, m, sizeof m));

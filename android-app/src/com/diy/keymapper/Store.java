@@ -105,9 +105,11 @@ final class Store {
         for (Profile.Node n : p.nodes)
             ns.put(new JSONObject().put("type", n.type).put("code", n.code).put("x", n.x).put("y", n.y).put("x2", n.x2).put("y2", n.y2)
                     .put("size", n.size).put("menuR", n.menuR).put("menuSens", n.menuSens)
-                    .put("mode", n.mode).put("holdMs", n.holdMs).put("repeatMs", n.repeatMs).put("radius", n.radius).put("bagHold", n.bagHold).put("stopRun", n.stopRun));
+                    .put("mode", n.mode).put("holdMs", n.holdMs).put("repeatMs", n.repeatMs).put("radius", n.radius).put("bagHold", n.bagHold).put("stopRun", n.stopRun).put("combo", codes(n.combo())));
         return o.put("nodes", ns);
     }
+
+    private static JSONArray codes(int[] v) { JSONArray a = new JSONArray(); for (int c : v) a.put(c); return a; }
 
     static Profile fromJson(JSONObject o) throws JSONException {
         Profile p = new Profile();
@@ -144,6 +146,8 @@ final class Store {
             n.radius = Math.max(1, Math.min(255, j.optInt("radius", Profile.RADIUS)));
             n.bagHold = j.optBoolean("bagHold", false);           // APP 2.6.5 新增
             n.stopRun = j.optBoolean("stopRun", false);           // APP 2.9.1 新增
+            JSONArray cb = j.optJSONArray("combo");               // APP 3.0.18 新增
+            if (cb != null) { n.combo = new int[cb.length()]; for (int c = 0; c < n.combo.length; c++) n.combo[c] = cb.optInt(c); n.combo = n.combo(); }
             p.nodes.add(n);
         }
         return p;

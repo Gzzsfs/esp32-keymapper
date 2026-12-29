@@ -47,10 +47,10 @@ int main(int c, char **v)
     assert(p.nodes[6].type == NODE_MENU && p.nodes[6].radius == 20 && p.nodes[6].x2 == 13107 && p.nodes[6].y2 == 384);
     b[43] = 1; assert(!profile_parse(b, n, &p)); b[43] = 0;                       // 步驟序列這一版還不支援
     b[PROFILE_HEADER_LEN + 17] = 1; assert(!profile_parse(b, n, &p)); b[PROFILE_HEADER_LEN + 17] = 0;
-    b[2] = 4; assert(!profile_parse(b, n, &p)); b[2] = 3;
+    b[2] = 4; assert(!profile_parse(b, n, &p)); b[2] = 5; assert(!profile_parse(b, n, &p)); b[2] = 3;
     b[48] = b[49] = 0; assert(profile_parse(b, n, &p) && !p.joy_range_w);           // 框寬 0 = 不隨機
     n = rd(v[4], b, sizeof b);
-    assert(n == PROFILE_CORE_MAX && profile_parse(b, n, &p) && p.node_count == PROFILE_MAX_NODES && p.nodes[39].radius == 6);
+    assert(n == PROFILE_HEADER_LEN + PROFILE_MAX_NODES * PROFILE_NODE_LEN && profile_parse(b, n, &p) && p.node_count == PROFILE_MAX_NODES && p.nodes[39].radius == 6);
     // 背包鍵與游標按住才顯示
     n = rd(v[5], b, sizeof b);
     assert(profile_parse(b, n, &p) && p.cursor_hold && p.sprint_toggle && p.cursor_sens == 512 && p.node_count == 8);
@@ -98,5 +98,19 @@ int main(int c, char **v)
         for (int i = 0; i < 4; i++) { b[c + i] ^= 1; assert(!profile_parse(b, n, &p)); b[c + i] ^= 1; }
         assert(PROFILE_MAX_LEN == PROFILE_CORE_MAX + 26 + 40 * 16 && !profile_core_len(b, 0));
     }
+    // 版本 4：組合鍵。順序、重複、主鍵自己都整理掉
+    n = rd(v[9], b, sizeof b);
+    size_t c4 = profile_core_len(b, n);
+    assert(b[2] == 4 && c4 == PROFILE_HEADER_LEN + 9 * PROFILE_NODE_V4 && n == c4 + PROFILE_VIEW_HEAD + 9 * PROFILE_VIEW_NODE && profile_parse(b, n, &p));
+    static const uint8_t want[9][PROFILE_COMBO_MAX] = {[1] = {0xE0}, [4] = {0x14, 0xE1, CODE_MOUSE_RIGHT}, [8] = {0xE0}};
+    for (int i = 0; i < 9; i++) assert(!memcmp(p.nodes[i].combo, want[i], PROFILE_COMBO_MAX));
+    assert(p.nodes[7].type == NODE_BAG && p.nodes[7].code == 0x09 && p.nodes[8].code == 0x09 && p.nodes[0].flags == NF_REPEAT);
+    uint8_t *k4 = b + PROFILE_HEADER_LEN + 4 * PROFILE_NODE_V4;
+    k4[18] = CODE_MOUSE_RIGHT; k4[19] = 0x14; k4[20] = 0x14;
+    assert(profile_parse(b, n, &p) && !memcmp(p.nodes[4].combo, (uint8_t[]){0x14, CODE_MOUSE_RIGHT, 0}, 3));
+    k4[19] = k4[1]; k4[20] = 0; assert(profile_parse(b, n, &p) && !memcmp(p.nodes[4].combo, (uint8_t[]){CODE_MOUSE_RIGHT, 0, 0}, 3));
+    k4[19] = CODE_WHEEL_UP; assert(!profile_parse(b, n, &p)); k4[19] = 0;            // 滾輪不能當先按住的鍵
+    k4[21] = 1; assert(!profile_parse(b, n, &p)); k4[21] = 0;
+    b[2] = 3; assert(!profile_parse(b, n, &p)); b[2] = 4;
     puts("APP、網頁與 S3-B 格式一致（含輪盤軌跡）");
 }
