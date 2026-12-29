@@ -73,7 +73,7 @@ typedef struct __attribute__((packed)) {
     0x75, 0x10, 0x95, 0x02, 0x81, 0x06, \
     0x09, 0x38, 0x15, 0x81, 0x25, 0x7F, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06, \
     0xC0, 0xC0
-// 絕對座標滑鼠（Report ID 3）：3 鍵 + X、Y 0..32767；實測 iOS 直屏／橫屏皆自動對齊前景遊戲畫面，用於自訂游標呼出位置與 1:1 線性游標
+// 絕對座標滑鼠（Report ID 3）：3 鍵 + X、Y 0..32767；實測 iOS 直屏／橫屏皆自動對齊前景遊戲畫面。只在呼出游標時用來定位，不送按鍵
 #define IOS_ABS_MOUSE \
     0x05, 0x01, 0x09, 0x02, 0xA1, 0x01, 0x85, RID_IOS_ABS, \
     0x09, 0x01, 0xA1, 0x00, \
@@ -93,7 +93,10 @@ typedef struct __attribute__((packed)) {
     0x09, 0x30, 0x35, 0x00, 0x46, 0x00, 0x00, 0x81, 0x02, \
     0x26, 0x00, 0x10, 0x09, 0x31, 0x81, 0x02, \
     0xC0
+// 絕對滑鼠一定要排在相對滑鼠前面：蘋果的 HID 驅動把同一介面裡所有滑鼠的按鍵都歸給相對滑鼠，同一顆鍵以排在後面的為準
+//（IOHIDFamily 的 IOHIDEventDriver::parseElements、handleRelativeReport）。左鍵只由相對滑鼠送，它要排在後面才不會被蓋成放開
 static const uint8_t ios_desc[] = {
+    IOS_ABS_MOUSE,
     IOS_MOUSE,
     0x05, 0x0D, 0x09, 0x05, 0xA1, 0x01, 0x85, RID_IOS_PAD,
     IOS_FINGER, IOS_FINGER, IOS_FINGER, IOS_FINGER, IOS_FINGER, IOS_FINGER, IOS_FINGER,
@@ -103,7 +106,6 @@ static const uint8_t ios_desc[] = {
     0x55, 0x00, 0x65, 0x00, 0x45, 0x00,
     0x09, 0x54, 0x15, 0x00, 0x25, IOS_FINGERS, 0x75, 0x08, 0x95, 0x01, 0x81, 0x02,
     0xC0,
-    IOS_ABS_MOUSE,
 };
 
 typedef struct __attribute__((packed)) {
@@ -586,23 +588,9 @@ bool usb_send_touch(const touch_t t[MAPPER_SLOTS], uint32_t now, uint8_t min_ms)
 
 static int32_t clamp(int32_t v, int32_t m) { return v < -m ? -m : v > m ? m : v; }
 
-bool usb_send_mouse(uint8_t buttons, int32_t dx, int32_t dy)
-{
-    static uint8_t prev;
-    static int32_t ax, ay;                      // 送不出去的位移留到下次
-    if (!ios) return true;
-    ax += dx; ay += dy;
-    if (buttons == prev && !ax && !ay) return true;
-    const mouse_report_out_t r = {buttons, clamp(ax, 32767), clamp(ay, 32767), 0};
-    if (!tud_hid_n_ready(0) || !tud_hid_n_report(0, RID_IOS_MOUSE, &r, sizeof r)) return false;
-    ax -= r.x; ay -= r.y;
-    prev = buttons;
-    return true;
-}
-
 #define IOS_ABS_MARGIN 64       // 留約 0.2%（3~4 px）安全邊距，防止在 iPad 上貼死底邊誤拉出 Dock 欄或右下角快速備忘錄
 #define IOS_ABS_NUDGE  48       // 呼出時先微偏約 1.5 pt 再落定，破除 iOS「座標未變不喚醒／不移動圓點」
-#define IOS_ABS_MIN_MS 2        // 純移動限最高 500Hz，預留一半以上端點頻寬給觸控板（邊按 WASD 走位邊舔包不斷觸）
+#define IOS_MOVE_MIN_MS 2       // 純移動限最高 500Hz，預留一半以上端點頻寬給觸控板（邊按 WASD 走位邊舔包不斷觸）
 
 static uint16_t abs_coord(float v)
 {
@@ -612,73 +600,68 @@ static uint16_t abs_coord(float v)
     return (uint16_t)c;
 }
 
-bool usb_send_ios_cursor(bool active, uint32_t seq, uint8_t buttons, float x, float y, uint32_t now)
+static bool send_abs(uint16_t x, uint16_t y)
+{
+    const abs_mouse_report_t r = {0, x, y};
+    return tud_hid_n_ready(0) && tud_hid_n_report(0, RID_IOS_ABS, &r, sizeof r);
+}
+
+// 絕對座標只在呼出時定位（兩包：微偏、落定），之後的移動、按下、拖動、放開全部走相對滑鼠。
+// 2026-12-18 起整段都用絕對座標，結果點得到、拖不動：按鍵和位置在 iOS 裡分兩路走，一移動觸點就斷（見 ios_desc 的說明）
+bool usb_send_ios_cursor(bool active, uint32_t seq, uint8_t buttons, float x, float y, float dx, float dy, uint32_t now)
 {
     static uint32_t seen_seq, prev_ms;
-    static uint16_t sent_x = 16384, sent_y = 16384;
+    static uint16_t place_x, place_y, abs_x = 16384, abs_y = 16384;   // 這次要定位的點；手機上次收到的絕對座標
+    static uint8_t place;                       // 還要送幾包定位
     static uint8_t sent_btn;
-    static bool inited, nudge_pending;
-    static bool press_staged;   // 已先把新位置送出，下一包必須帶上按下（拖動時滑鼠每拍都在動，不能一直延後）
+    static float ax, ay;                        // 還沒送出的位移，含不到 1 的小數
 
     if (!ios) return true;
     if (!linked()) {
-        inited = false;
-        nudge_pending = false;
-        press_staged = false;
-        sent_btn = 0;
+        seen_seq = seq - 1;                     // 重新接上後再定位一次
+        place = sent_btn = 0;
+        ax = ay = 0;
         return true;
     }
-
     if (!active) {
-        nudge_pending = false;
-        press_staged = false;
-        if (!sent_btn) return true;
-        const abs_mouse_report_t up = {0, sent_x, sent_y};
-        if (!tud_hid_n_ready(0) || !tud_hid_n_report(0, RID_IOS_ABS, &up, sizeof up)) return false;
-        sent_btn = 0;
-        prev_ms = now;
-        return true;
-    }
-
-    uint16_t tx = abs_coord(x), ty = abs_coord(y);
-    buttons &= 0x07;
-    if (seq != seen_seq) {
+        place = 0;
+        ax = ay = 0;
+        buttons = 0;
+        if (!sent_btn) return true;             // 按著左鍵收起游標：下面補送放開
+    } else if (seq != seen_seq) {
         seen_seq = seq;
-        nudge_pending = true;
+        place = 2;
+        place_x = abs_coord(x);                 // x、y 已含這一拍的位移
+        place_y = abs_coord(y);
+        ax = ay = 0;
+    } else {
+        ax += dx;
+        ay += dy;
     }
 
-    if (nudge_pending) {
-        uint16_t nx = tx >= 16384 ? (uint16_t)(tx - IOS_ABS_NUDGE) : (uint16_t)(tx + IOS_ABS_NUDGE);
-        if (inited && nx == sent_x && ty == sent_y)
-            nx = tx >= 16384 ? (uint16_t)(tx - IOS_ABS_NUDGE * 2) : (uint16_t)(tx + IOS_ABS_NUDGE * 2);
-        const abs_mouse_report_t r = {0, nx, ty};
-        if (!tud_hid_n_ready(0) || !tud_hid_n_report(0, RID_IOS_ABS, &r, sizeof r)) return false;
-        sent_btn = 0;
-        sent_x = nx;
-        sent_y = ty;
-        inited = true;
-        nudge_pending = false;
+    if (place) {
+        uint16_t px = place_x;
+        if (place == 2) {
+            int d = place_x >= 16384 ? -IOS_ABS_NUDGE : IOS_ABS_NUDGE;
+            px = (uint16_t)(place_x + d);
+            if (px == abs_x && place_y == abs_y) px = (uint16_t)(px + d);
+        }
+        if (!send_abs(px, place_y)) return false;
+        abs_x = px;
+        abs_y = place_y;
         prev_ms = now;
+        place--;
         return true;
     }
 
-    if (!(buttons & ~sent_btn)) press_staged = false;   // 按下還沒送出就放開了
-    bool moved = !inited || tx != sent_x || ty != sent_y;
-    bool btn_changed = buttons != sent_btn;
-    if (!moved && !btn_changed) return true;
-
-    // 照 iOS 實測規則「先送新位置再按」：若座標與新按鍵同拍變化，先移到位、下一拍再按下。
-    // 只延一包：拖動時滑鼠每 1 ms 都有位移，若每拍都延後，按下要等滑鼠停住才落下，造成拖不動、拖到一半才按下
-    uint8_t out_btn = (moved && (buttons & ~sent_btn) && !press_staged) ? sent_btn : buttons;
-    if (out_btn == sent_btn && inited && (uint32_t)(now - prev_ms) < IOS_ABS_MIN_MS) return true;
-
-    const abs_mouse_report_t r = {out_btn, tx, ty};
-    if (!tud_hid_n_ready(0) || !tud_hid_n_report(0, RID_IOS_ABS, &r, sizeof r)) return false;
-    press_staged = out_btn != buttons;
-    sent_btn = out_btn;
-    sent_x = tx;
-    sent_y = ty;
-    inited = true;
+    buttons &= 0x07;
+    int32_t ix = clamp((int32_t)ax, 32767), iy = clamp((int32_t)ay, 32767);
+    if (buttons == sent_btn && ((!ix && !iy) || (uint32_t)(now - prev_ms) < IOS_MOVE_MIN_MS)) return true;
+    const mouse_report_out_t r = {buttons, ix, iy, 0};
+    if (!tud_hid_n_ready(0) || !tud_hid_n_report(0, RID_IOS_MOUSE, &r, sizeof r)) return false;
+    ax -= ix;
+    ay -= iy;
+    sent_btn = buttons;
     prev_ms = now;
     return true;
 }

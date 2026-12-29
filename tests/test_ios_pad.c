@@ -18,6 +18,7 @@
 #include "../touch-side/main/ios_look.h"
 
 #define IOS_FINGERS 7
+#define RID_IOS_MOUSE 1
 #define RID_IOS_PAD 2
 #define RID_IOS_ABS 3
 #define KEEPALIVE_MS 20
@@ -56,6 +57,9 @@ static uint16_t prev_look_x[3], prev_look_y[3];
 #define ABS_LOG_MAX 256
 static abs_mouse_report_t abs_log[ABS_LOG_MAX];
 static int abs_log_n;
+// 相對滑鼠：累計送出的位移、按鍵變化次數，last_id = 最後一份滑鼠報告是哪一種
+static struct { long x, y; int n, downs, ups; uint8_t btn; uint32_t down_ms, up_ms; } rel;
+static int last_mouse_id;
 
 static bool is_dummy_pos(uint16_t x, uint16_t y)
 {
@@ -68,7 +72,21 @@ static bool tud_hid_n_report(int i, int id, const void *v, int size)
     (void)i;
     if (id == RID_IOS_ABS) {
         assert(size == sizeof(abs_mouse_report_t));
-        if (abs_log_n < ABS_LOG_MAX) abs_log[abs_log_n++] = *(const abs_mouse_report_t *)v;
+        const abs_mouse_report_t *a = (const abs_mouse_report_t *)v;
+        assert(a->buttons == 0 && rel.btn == 0);          // 只用來定位：不帶按鍵，也絕不能在按住時插進來
+        if (abs_log_n < ABS_LOG_MAX) abs_log[abs_log_n++] = *a;
+        last_mouse_id = id;
+        return true;
+    }
+    if (id == RID_IOS_MOUSE) {
+        assert(size == sizeof(mouse_report_out_t));
+        const mouse_report_out_t *q = (const mouse_report_out_t *)v;
+        assert(q->wheel == 0);
+        if (q->buttons & ~rel.btn) { rel.downs++; rel.down_ms = T; }
+        if (rel.btn & ~q->buttons) { rel.ups++; rel.up_ms = T; }
+        rel.btn = q->buttons;
+        rel.x += q->x; rel.y += q->y; rel.n++;
+        last_mouse_id = id;
         return true;
     }
     assert(id == RID_IOS_PAD && size == sizeof(pad_report_t));
@@ -200,7 +218,9 @@ static void step_ios_1ms(ios_look_t *il, mapper_t *m, const profile_t *p, const 
     }
     send_pad(panel, T, 8);
     bool pointer = m->game_mode && m->cursor_active;
-    usb_send_ios_cursor(pointer, m->cursor_seq, pointer ? m->mouse_buttons : 0, m->cursor_x, m->cursor_y, T);
+    float cs = p->cursor_sens ? p->cursor_sens / 256.f : 1;
+    usb_send_ios_cursor(pointer, m->cursor_seq, pointer ? m->mouse_buttons : 0, m->cursor_x, m->cursor_y,
+                        m->mouse_dx * cs, m->mouse_dy * cs, T);
 }
 
 static void flush_all_up(int look_mode)
@@ -394,13 +414,32 @@ static void verify_random_mash(void)
     }
 }
 
-// 驗證方案 B iOS 絕對座標游標：
-//   1. 呼出游標（及同位置重複呼出）必先送無按鍵微偏喚醒包，再送自訂十字座標；
-//   2. 邊按住 W 走位（觸控板持續輸出）邊移動游標與左鍵點擊不互搶、不斷觸；
-//   3. 移動與按下左鍵同幀發生時，必「先送新位置（btn=0）、下一拍再按（btn=1）」；
-//   4. 貼邊座標自動限制在安全邊距內，按住左鍵時收起游標必補送 btn=0 釋放（含 USB 忙碌重試）。
+// 照 iOS 驅動的規則（IOHIDEventDriver）：同一介面裡所有滑鼠的按鍵依描述符順序合併，後面的蓋掉前面的。
+// 左鍵由相對滑鼠送，所以它必須是最後一個有按鍵的滑鼠，否則會被絕對滑鼠停在 0 的按鍵蓋掉。
+static void verify_ios_mouse_order(void)
+{
+    int page = 0, id = 0, last = 0, seen = 0;
+    for (size_t i = 0; i < sizeof ios_desc;) {
+        int size = ios_desc[i] & 3, tag = ios_desc[i] & 0xFC;
+        if (size == 3) size = 4;
+        int v = size ? ios_desc[i + 1] : 0;
+        if (tag == 0x04) page = v;
+        else if (tag == 0x84) id = v;
+        else if (tag == 0x80 && page == 9 && !(v & 1)) { last = id; seen |= 1 << id; }
+        i += 1 + size;
+    }
+    assert(seen == (1 << RID_IOS_MOUSE | 1 << RID_IOS_ABS));
+    assert(last == RID_IOS_MOUSE);
+}
+
+// 驗證 iOS 游標：
+//   1. 呼出（及同位置重複呼出）先送微偏喚醒包，再落定自訂十字座標，之後不再送絕對座標；
+//   2. 移動、按下、拖動、放開都走相對滑鼠，總位移 = 滑鼠位移 × 靈敏度，一點不丟；
+//   3. 拖動全程左鍵只按下一次、放開一次（USB 忙、邊按 W 走位邊拖也一樣）；
+//   4. 按住左鍵時收起游標必補送放開（含 USB 忙碌重試）。
 static void verify_ios_custom_cursor(void)
 {
+    verify_ios_mouse_order();
     flush_all_up(LOOK_RELAY);
     profile_t p = make_pubg_ipad_profile(LOOK_RELAY);
     p.toggle_code = 0x35; // `~` 鍵
@@ -416,85 +455,72 @@ static void verify_ios_custom_cursor(void)
 
     usb_busy_pct = 25;
     abs_log_n = 0;
-
-    // 先按住 W 邊走位邊開游標舔包
-    in.keys[0] = 0x1A; // W
+    in.keys[0] = 0x1A; // 先按住 W 邊走位邊開游標舔包
     for (int i = 0; i < 30; i++) step_ios_1ms(&il, &m, &p, &in);
     assert(m.touch[0].down);
 
-    // 第一次按 `~` 呼出游標到 (0.75, 0.35)
-    in.keys[1] = 0x35;
-    step_ios_1ms(&il, &m, &p, &in);
-    in.keys[1] = 0;
-    for (int i = 0; i < 20; i++) step_ios_1ms(&il, &m, &p, &in);
-    assert(m.cursor_active && m.touch[0].down);
-    assert(abs_log_n >= 2);
-    uint16_t want_x = abs_coord(p.cursor_x / 65535.0f), want_y = abs_coord(p.cursor_y / 65535.0f);
-    assert(abs_log[0].buttons == 0 && abs_log[0].x != want_x && abs_log[0].y == want_y); // 微偏喚醒包
-    assert(abs_log[1].buttons == 0 && abs_log[1].x == want_x && abs_log[1].y == want_y); // 精準落定十字
-
-    // 收起游標、完全不動滑鼠，再次呼出到同一個 (0.75, 0.35)：依然必送微偏喚醒包 + 精準落定！
-    in.keys[1] = 0x35; step_ios_1ms(&il, &m, &p, &in);
-    in.keys[1] = 0; for (int i = 0; i < 15; i++) step_ios_1ms(&il, &m, &p, &in);
-    assert(!m.cursor_active);
-    abs_log_n = 0;
-    in.keys[1] = 0x35; step_ios_1ms(&il, &m, &p, &in);
-    in.keys[1] = 0; for (int i = 0; i < 20; i++) step_ios_1ms(&il, &m, &p, &in);
-    assert(abs_log_n >= 2);
-    assert(abs_log[0].buttons == 0 && abs_log[0].x != want_x);
-    assert(abs_log[1].buttons == 0 && abs_log[1].x == want_x && abs_log[1].y == want_y);
-
-    // 同幀大幅移動到右下邊角 + 按下左鍵：必先送 btn=0 到新位置（且限制在安全邊距內），下一包才送 btn=1！
-    usb_busy_pct = 0;
-    abs_log_n = 0;
-    in.x += 2000;
-    in.y += 2000;
-    in.buttons = 1;
-    for (int i = 0; i < 10; i++) step_ios_1ms(&il, &m, &p, &in);
-    assert(abs_log_n >= 2);
-    uint16_t edge_max = 32767 - IOS_ABS_MARGIN;
-    assert(abs_log[0].buttons == 0 && abs_log[0].x == edge_max && abs_log[0].y == edge_max);
-    assert(abs_log[1].buttons == 1 && abs_log[1].x == edge_max && abs_log[1].y == edge_max);
-
-    // 左鍵拖動：滑鼠每 1 ms 都在動的同時按下左鍵，按下只能晚一包，之後一路帶著 btn=1 移動，不能等滑鼠停下才按、中途也不能放開
-    for (int busy = 0; busy <= 30; busy += 30) {
-        usb_busy_pct = 0;
-        in.buttons = 0;
-        in.x -= 3000; in.y -= 3000;                       // 離開邊角，留出拖動空間
-        for (int i = 0; i < 10; i++) step_ios_1ms(&il, &m, &p, &in);
-        assert(abs_log_n >= 1 && abs_log[abs_log_n - 1].buttons == 0);
-        usb_busy_pct = busy;
+    const uint16_t want_x = abs_coord(p.cursor_x / 65535.0f), want_y = abs_coord(p.cursor_y / 65535.0f);
+    for (int round = 0; round < 3; round++) {             // 不動滑鼠重複呼出，每次都要重新定位
         abs_log_n = 0;
-        int press_at = -1;
-        for (int i = 0; i < 60; i++) {
-            in.x += 4; in.y += 2;
-            if (i == 0) in.buttons = 1;
-            step_ios_1ms(&il, &m, &p, &in);
-            if (press_at < 0 && abs_log_n && abs_log[abs_log_n - 1].buttons == 1) press_at = i;
-        }
-        assert(press_at >= 0 && press_at <= (busy ? 12 : 2));
-        int first = -1;
-        for (int i = 0; i < abs_log_n; i++) {
-            if (first < 0 && abs_log[i].buttons == 1) first = i;
-            if (first >= 0) assert(abs_log[i].buttons == 1);
-        }
-        assert(first >= 0 && first <= 1 && abs_log_n - first >= 10);
-        assert(abs_log[abs_log_n - 1].x > abs_log[first].x);   // 按住期間游標確實帶著走
-        usb_busy_pct = 0;
-        in.buttons = 0;
-        for (int i = 0; i < 5; i++) { in.x += 4; step_ios_1ms(&il, &m, &p, &in); }
-        assert(abs_log[abs_log_n - 1].buttons == 0);           // 放開也要即時送出
+        rel.n = 0;
+        in.keys[1] = 0x35; step_ios_1ms(&il, &m, &p, &in);
+        in.keys[1] = 0; for (int i = 0; i < 25; i++) step_ios_1ms(&il, &m, &p, &in);
+        assert(m.cursor_active && m.touch[0].down && abs_log_n == 2 && rel.n == 0);
+        assert(abs_log[0].x != want_x && abs_log[0].y == want_y);          // 微偏喚醒包
+        assert(abs_log[1].x == want_x && abs_log[1].y == want_y);          // 精準落定十字
+        if (round == 2) break;
+        in.keys[1] = 0x35; step_ios_1ms(&il, &m, &p, &in);
+        in.keys[1] = 0; for (int i = 0; i < 25; i++) step_ios_1ms(&il, &m, &p, &in);
+        assert(!m.cursor_active && abs_log_n == 2 && rel.n == 0);
     }
+
+    // 拖動：滑鼠每 1 ms 都在動的同時按下，短拖、長拖（5 秒，來回甩到邊界外）、不同靈敏度與 USB 忙碌
+    const uint16_t sens[3] = {512, 77, 0};                // 2 倍、0.3 倍（小數要累積）、0 = 1 倍
+    for (int k = 0; k < 3; k++) for (int busy = 0; busy <= 60; busy += 30) for (int len = 60; len <= 5000; len += 4940) {
+        p.cursor_sens = sens[k];
+        const float cs = sens[k] ? sens[k] / 256.f : 1;
+        usb_busy_pct = 0;
+        for (int i = 0; i < 10; i++) step_ios_1ms(&il, &m, &p, &in);
+        abs_log_n = 0;
+        memset(&rel, 0, sizeof rel);
+        usb_busy_pct = busy;
+        long mx = 0, my = 0;
+        const uint32_t t0 = T + 1;
+        in.buttons = 1;
+        for (int i = 0; i < len; i++) {
+            int vx = (i / 400 & 1) ? -7 : 5, vy = i % 3 - (i / 900 & 1);
+            in.x += vx; in.y += vy; mx += vx; my += vy;
+            step_ios_1ms(&il, &m, &p, &in);
+        }
+        assert(rel.downs == 1 && rel.ups == 0 && rel.btn == 1);            // 全程沒有放開過
+        assert(rel.down_ms - t0 <= (busy ? 20u : 1u));                      // 按下不等滑鼠停
+        in.buttons = 0;
+        const uint32_t t1 = T + 1;
+        for (int i = 0; i < 25; i++) { in.x += 3; mx += 3; step_ios_1ms(&il, &m, &p, &in); }
+        usb_busy_pct = 0;
+        for (int i = 0; i < 10; i++) step_ios_1ms(&il, &m, &p, &in);
+        assert(rel.downs == 1 && rel.ups == 1 && rel.btn == 0 && rel.up_ms - t1 <= (busy ? 20u : 1u));
+        assert(abs_log_n == 0 && last_mouse_id == RID_IOS_MOUSE);
+        // 上一輪留下的小數最多影響 1，長拖的浮點誤差再留 1
+        assert(fabsf(rel.x - mx * cs) <= 2.5f && fabsf(rel.y - my * cs) <= 2.5f);
+        assert(m.touch[0].down);                                           // W 走位全程不斷觸
+    }
+
+    // 很短的點擊也要有按有放
+    memset(&rel, 0, sizeof rel);
+    in.buttons = 1; for (int i = 0; i < 5; i++) step_ios_1ms(&il, &m, &p, &in);
+    in.buttons = 0; for (int i = 0; i < 5; i++) step_ios_1ms(&il, &m, &p, &in);
+    assert(rel.downs == 1 && rel.ups == 1 && rel.x == 0 && rel.y == 0);
+
+    // 按著左鍵不放直接收起游標（同時模擬 USB 忙碌）：必在 USB 空出後補送放開
     in.buttons = 1;
     for (int i = 0; i < 5; i++) step_ios_1ms(&il, &m, &p, &in);
-
-    // 按著左鍵不放直接收起游標（同時模擬 USB 忙碌）：必在 USB 空出後補送 btn=0 釋放！
+    assert(rel.btn == 1);
     usb_busy_pct = 40;
-    abs_log_n = 0;
     in.keys[1] = 0x35; step_ios_1ms(&il, &m, &p, &in);
     in.keys[1] = 0;
     for (int i = 0; i < 30; i++) step_ios_1ms(&il, &m, &p, &in);
-    assert(!m.cursor_active && abs_log_n >= 1 && abs_log[abs_log_n - 1].buttons == 0);
+    assert(!m.cursor_active && rel.btn == 0 && rel.downs == 2 && rel.ups == 2);
     assert(m.touch[0].down); // W 走位全程不斷觸！
 }
 

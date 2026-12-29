@@ -822,10 +822,12 @@ static void map_task(void *arg)
             else mapper_to_panel(profile.rotation, mapper.touch[i].x, mapper.touch[i].y, &panel[i].x, &panel[i].y);
         }
         // Android 不再當普通鼠標和鍵盤（多數遊戲不認），累積的位移直接丟掉；
-        // iOS 游標期間由板端計算絕對座標並經絕對滑鼠送出（支援自訂呼出位置與線性游標靈敏度）
+        // iOS 游標：呼出時定位到自訂位置，之後送相對位移（乘游標靈敏度）和左鍵
         bool pointer = usb_ios() && mapper.game_mode && mapper.cursor_active && !test_step && !probe.n;
         uint32_t cseq = mapper.cursor_seq;
         float cx = mapper.cursor_x, cy = mapper.cursor_y;
+        float cs = profile.cursor_sens ? profile.cursor_sens / 256.f : 1;
+        float cdx = mapper.mouse_dx * cs, cdy = mapper.mouse_dy * cs;
         uint8_t mb = pointer ? mapper.mouse_buttons : 0;
         mapper.mouse_dx = mapper.mouse_dy = mapper.mouse_wheel = 0;
         uint8_t min_ms = usb_ios() ? IOS_TOUCH_MS : profile.touch_ms ? profile.touch_ms : TOUCH_MS_DEFAULT;
@@ -838,7 +840,7 @@ static void map_task(void *arg)
         if (probe.n) { probe_step(now, panel); min_ms = 0; }
         xSemaphoreGive(lock);
         bool sent = usb_send_touch(panel, now, min_ms);
-        if (usb_ios()) sent &= usb_send_ios_cursor(pointer, cseq, mb, cx, cy, now);
+        if (usb_ios()) sent &= usb_send_ios_cursor(pointer, cseq, mb, cx, cy, cdx, cdy, now);
         usb_phone_watch(now, !sent);
     }
 }
