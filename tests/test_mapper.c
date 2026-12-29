@@ -1405,12 +1405,88 @@ int main(void)
         P = keep; reset();
     }
 
+    // 組合鍵：F＝背包（叫出游標）、Ctrl+F＝開門
+    {
+        profile_t keep = P;
+        P.node_count = 0; P.joy_up = P.joy_left = P.joy_down = P.joy_right = 0; M.cursor_enabled = true;
+        #define ADD(...) (P.nodes[P.node_count++] = (profile_node_t)__VA_ARGS__)
+        #define AT(X, Y) (fabsf(KEY.x - (X)) < .01f && fabsf(KEY.y - (Y)) < .01f)
+        #define NEW() (reset(), M.cursor_enabled = true, M.bag_open = 0)
+        ADD({.type = NODE_BAG, .code = 0x09, .x = F(.3), .y = F(.3), .x2 = F(.7), .y2 = F(.2)});
+        ADD({.type = NODE_HOLD, .code = 0x09, .x = F(.6), .y = F(.6), .combo = {0xE0}});
+        for (int order = 0; order < 2; order++) {                     // 節點順序不影響結果
+            NEW(); S.keys[0] = 0x09; step(1); assert(downs() == 1 && AT(.3f, .3f)); step(5); assert(M.cursor_active);   // 只按 F：開箱子
+            S.keys[0] = 0; step(50); S.keys[0] = 0x09; step(1); assert(AT(.7f, .2f)); S.keys[0] = 0; step(50); assert(!M.cursor_active && !downs());
+            S.mods = 1; step(50); assert(!downs());                              // 只按 Ctrl：不動
+            S.keys[0] = 0x09; step(1); assert(downs() == 1 && AT(.6f, .6f)); step(300); assert(downs() == 1 && !M.cursor_active && !M.bag_open);
+            S.mods = 0; step(100); assert(downs() == 1 && AT(.6f, .6f) && !M.bag_open);   // 先放開 Ctrl：不會變成 F
+            S.keys[0] = 0; step(2); assert(!downs()); step(50); assert(!downs() && !M.cursor_active);
+            S.keys[0] = 0x09; step(1); assert(AT(.3f, .3f)); step(50);        // 先按 F 再按 Ctrl：不會開門
+            S.mods = 1; step(200); assert(!downs() && M.cursor_active); S.keys[0] = 0; S.mods = 0; step(50);
+            NEW(); S.mods = 1; S.keys[0] = 0x09; step(1); assert(downs() == 1 && AT(.6f, .6f) && !M.bag_open);   // 同一份回報
+            S.keys[0] = 0; step(50); S.keys[0] = 0x09; step(1); assert(AT(.6f, .6f)); S.keys[0] = 0; S.mods = 0; step(50);   // Ctrl 不放再按一次
+            S.mods = 2; S.keys[0] = 0x09; step(1); assert(AT(.3f, .3f));       // 沒設定的 Shift+F：照樣當 F
+            NEW(); S.mods = 3; S.keys[0] = 0x09; step(1); assert(AT(.6f, .6f)); // Ctrl+Shift+F：Ctrl+F 成立
+            profile_node_t t = P.nodes[0]; P.nodes[0] = P.nodes[1]; P.nodes[1] = t;
+        }
+        // 鍵最多的那組優先；加鍵可以是鍵盤鍵、鼠標鍵
+        P.node_count = 0;
+        ADD({.type = NODE_HOLD, .code = 0x09, .x = F(.1), .y = F(.1)});
+        ADD({.type = NODE_HOLD, .code = 0x09, .x = F(.2), .y = F(.2), .combo = {CODE_MOUSE_RIGHT}});
+        ADD({.type = NODE_HOLD, .code = 0x09, .x = F(.3), .y = F(.3), .combo = {0x14, CODE_MOUSE_RIGHT}});
+        ADD({.type = NODE_HOLD, .code = 0x09, .x = F(.4), .y = F(.4), .combo = {0x14, 0xE0, CODE_MOUSE_RIGHT}});
+        ADD({.type = NODE_HOLD, .code = 0x09, .x = F(.5), .y = F(.5), .combo = {0x14, CODE_MOUSE_RIGHT}});   // 相同的組合兩個都按
+        #define TRY(q, b, md) (NEW(), S.keys[1] = (q), S.buttons = (b), S.mods = (md), step(3), S.keys[0] = 0x09, step(1))
+        TRY(0, 0, 0); assert(downs() == 1 && AT(.1f, .1f));
+        TRY(0x14, 0, 0); assert(downs() == 1 && AT(.1f, .1f));                     // 缺一個就不成立
+        TRY(0, 2, 0); assert(downs() == 1 && AT(.2f, .2f));
+        TRY(0x14, 2, 0); assert(downs() == 2);
+        TRY(0x14, 2, 1); assert(downs() == 1 && AT(.4f, .4f));
+        // 沒有單獨的 F 時，只按 F 不動；滾輪當主鍵；主鍵是鼠標左鍵
+        P.node_count = 0;
+        ADD({.type = NODE_HOLD, .code = 0x09, .x = F(.2), .y = F(.2), .combo = {0xE0}});
+        ADD({.type = NODE_HOLD, .code = CODE_WHEEL_UP, .x = F(.4), .y = F(.4), .combo = {0xE2}});
+        ADD({.type = NODE_HOLD, .code = CODE_WHEEL_UP, .x = F(.5), .y = F(.5)});
+        ADD({.type = NODE_HOLD, .code = CODE_MOUSE_LEFT, .x = F(.6), .y = F(.6), .combo = {0xE0}});
+        TRY(0, 0, 0); step(100); assert(!downs());
+        NEW(); S.wheel++; step(1); assert(downs() == 1 && AT(.5f, .5f));
+        NEW(); S.mods = 4; S.wheel++; step(1); assert(downs() == 1 && AT(.4f, .4f)); step(100); assert(!downs());
+        NEW(); S.buttons = 1; step(5); assert(!downs()); S.mods = 1; step(5); assert(!downs());
+        S.buttons = 0; step(1); S.buttons = 1; step(1); assert(downs() == 1 && AT(.6f, .6f));
+        // 觸發方式、切換鎖定、多功能鍵一樣能用組合鍵
+        P.node_count = 0;
+        ADD({.type = NODE_TOGGLE, .code = 0x09, .x = F(.2), .y = F(.2), .combo = {0xE0}});
+        ADD({.type = NODE_MENU, .code = 0x0A, .x = F(.5), .y = F(.5), .x2 = 13107, .y2 = 256, .combo = {0xE0}});
+        TRY(0, 0, 1); S.keys[0] = 0; S.mods = 0; step(100); assert(downs() == 1 && AT(.2f, .2f));
+        S.keys[0] = 0x09; step(5); S.keys[0] = 0; step(5); assert(downs() == 1);     // 單獨 F 不會解除
+        S.mods = 1; S.keys[0] = 0x09; step(5); S.keys[0] = 0; step(5); assert(!downs());
+        NEW(); S.keys[0] = 0x0A; step(300); assert(!downs() && !M.menu_active); S.keys[0] = 0; step(5);
+        S.mods = 1; S.keys[0] = 0x0A; step(400); assert(downs() == 1 && M.menu_active); S.mods = 0; step(5); assert(M.menu_active);
+        S.keys[0] = 0; step(50); assert(!downs() && !M.menu_active);
+        // 呼出游標的鍵用在組合鍵裡：這次不切換游標，先放開 Ctrl 也不會
+        P.node_count = 0;
+        ADD({.type = NODE_HOLD, .code = 0x35, .x = F(.2), .y = F(.2), .combo = {0xE0}});
+        for (int hold = 0; hold < 2; hold++) {
+            P.cursor_hold = hold;
+            NEW(); S.mods = 1; S.keys[0] = 0x35; step(5); assert(!M.cursor_active && downs() == 1);
+            S.mods = 0; step(5); assert(!M.cursor_active); S.keys[0] = 0; step(50); assert(!M.cursor_active && !downs());
+            S.keys[0] = 0x35; step(5); assert(M.cursor_active); S.keys[0] = 0; step(50); assert(M.cursor_active == !hold);
+        }
+        // 斷線放開後不留狀態
+        NEW(); S.mods = 1; S.keys[0] = 0x35; step(5); mapper_release(&M); memset(&S, 0, sizeof S); step(5); assert(!downs());
+        #undef ADD
+        #undef AT
+        #undef NEW
+        #undef TRY
+        P = keep; reset();
+    }
+
     // profile 解析：隨機資料不越界、錯誤長度被拒
     static uint8_t b[PROFILE_MAX_LEN]; profile_t q;
     for (int i = 0; i < 300000; i++) {
         size_t l = rand() % (PROFILE_MAX_LEN + 1); uint8_t *d = malloc(l + 1);
         for (size_t k = 0; k < l; k++) d[k] = rand();
-        if (l > 5) { d[0] = 'K'; d[1] = 'M'; d[2] = 1 + i % 3; }
+        if (l > 5) { d[0] = 'K'; d[1] = 'M'; d[2] = 1 + i % 4; }
         profile_parse(d, l, &q); free(d);
     }
     (void)b;

@@ -3,7 +3,7 @@
 'use strict';
 const fs = require('fs'), assert = require('assert');
 const P = require('../touch-side/web/profile.js');
-const [p1, p2, p3, p4, p5, p6] = process.argv.slice(2).map(f => new Uint8Array(fs.readFileSync(f)));
+const [p1, p2, p3, p4, p5, p6, p7] = process.argv.slice(2).map(f => new Uint8Array(fs.readFileSync(f)));
 
 // 和 Dump.java 的 p 相同的內容
 const p = P.defaults();
@@ -110,6 +110,34 @@ assert(r3.joyRangeOn && r3.nodes[0].mode === P.MODE_REPEAT && r3.nodes[0].repeat
   for (let i = 0; i < p6.length; i++) if (i !== P.toBytes(g).length) assert.strictEqual(P.fromBytes(p6.subarray(0, i)), null, '截斷 ' + i);
   assert.strictEqual(P.fromBytes(new Uint8Array(0)), null);
   for (const b of [p1, p2, p3, p4, p5]) assert.deepStrictEqual(Array.from(P.toFull(P.fromBytes(P.toFull(P.fromBytes(b))))), Array.from(P.toFull(P.fromBytes(b))));
+}
+// 組合鍵（版本 4）：和 Dump.java 的 comboSample 相同
+{
+  const r = P.fromBytes(p3);
+  r.nodes[1].combo = [0xE0]; r.nodes[4].combo = [0xF1, 0x14, 0xE1, 0x14, 0xF5, r.nodes[4].code];   // 重複、滾輪、主鍵自己都不算
+  const bag = P.node(P.BAG, 0x09, .3, .3), door = P.node(P.HOLD, 0x09, .6, .6);
+  bag.x2 = .7; bag.y2 = .2; r.nodes.push(bag, door);
+  assert(P.uses(r, 0x09).length === 2 && !P.hasCombo(P.fromBytes(p3)));
+  door.combo = [0xE0];
+  assert(P.hasCombo(r) && P.nodeName(door) === '左Ctrl+F' && P.nodeName(bag) === 'F');
+  assert.deepStrictEqual(P.uses(r, 0x09), ['按鍵（背包）']); assert.strictEqual(P.uses(r, 0x09, [0xE0]).length, 1);
+  assert.strictEqual(P.comboWarn(r, door), '');
+  r.nodes[5].code = 0xE0; assert(P.comboWarn(r, door).startsWith('「左Ctrl」自己也用於：')); r.nodes[5].code = 0xE1;
+  assert(P.comboNote(door).includes('先按住「左Ctrl」，再按「F」') && P.comboNote(bag).includes('左Ctrl'));
+  const b = P.toFull(r);
+  assert.deepStrictEqual(Array.from(b), Array.from(p7), '組合鍵：網頁和 APP 寫出的鍵位不同');
+  const g = P.fromBytes(p7);
+  assert(b[2] === 4 && String(g.nodes[4].combo) === String([0x14, 0xE1, 0xF1]) && String(g.nodes[8].combo) === '224' && !g.nodes[7].combo.length);
+  assert.deepStrictEqual(Array.from(P.toFull(g)), Array.from(p7));
+  for (let i = 0; i < p7.length; i++) if (i !== P.toBytes(g).length) assert.strictEqual(P.fromBytes(p7.subarray(0, i)), null, '截斷 ' + i);
+  for (const [at, v] of [[21, 1], [18, 0xF5]]) { const x = p7.slice(); x[52 + at] = v; assert.strictEqual(P.fromBytes(x), null); }
+  // 同一個主鍵兩個按鍵：沿用大小時認得出哪個是哪個
+  const mine = P.fromBytes(p7); mine.nodes[7].size = .11; mine.nodes[8].size = .12;
+  const web = P.fromBytes(p7); web.nodes[8].x = .3; web.nodes[8].y = .3; web.nodes[7].type = P.HOLD; mine.nodes[7].type = P.HOLD;
+  const got = P.adopt(mine, P.toBytes(web)); assert(got.nodes[7].size === .11 && got.nodes[8].size === .12);
+  // 舊存檔沒有 combo 這一項
+  const o = JSON.parse(JSON.stringify(r)); o.nodes.forEach(n => delete n.combo);
+  assert(P.toBytes(o)[2] === 3 && P.comboOf(o.nodes[0]).length === 0);
 }
 console.log('網頁鍵位格式與 APP 一致');
 

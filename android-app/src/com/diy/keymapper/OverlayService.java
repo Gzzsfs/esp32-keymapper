@@ -784,6 +784,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
         if (!waitingResult) return;
         waitingResult = false;
         toast(r == 1 ? "已寫入 S3-B" : r == 2 ? "已套用，但 S3-B 存檔失敗，斷電後會丟失"
+                : store.current().hasCombo() ? "S3-B" + " 固件太舊，不認得組合鍵：請到 APP「燒錄」更新固件，或先拿掉組合鍵"
                 : store.current().hasBag() ? "S3-B 固件太舊，不認得背包鍵：請到 APP「燒錄」更新 B 的固件" : "S3-B 拒絕了這份鍵位");
     }
 
@@ -854,7 +855,9 @@ public class OverlayService extends Service implements UsbLink.Listener {
 
         if (item instanceof Profile.Node) {
             Profile.Node n = (Profile.Node) item;
-            Button key = keyField("按鍵", n.code, c -> n.code = c);
+            Runnable redo = () -> h.post(() -> { if (canvas != null && canvas.selected == n) showPanel(n); });
+            Button key = keyField("按鍵", n.code, c -> { n.code = c; n.combo = n.combo(); redo.run(); }, () -> p.uses(n), null, null);
+            if (n.code != 0) comboFields(p, n, redo);
             ui.segments(panel, "觸發方式", new String[]{"按住", "切換", "滑動", "多功能", "背包"}, n.type - 1,
                     k -> { n.type = k + 1; canvas.invalidate(); commit(); h.post(() -> { if (canvas != null && canvas.selected == n) showPanel(n); }); });
             ui.note(panel, n.type == Profile.MENU ? "短按：點一下這個位置。長按：手指按住不放，用鼠標拖向要選的東西（像武器輪盤），放開按鍵就選取。"
@@ -947,7 +950,32 @@ public class OverlayService extends Service implements UsbLink.Listener {
     }
 
     /** 點一下開始等待，按鍵盤或從下方選，綁定一次就結束，之後誤按不會改掉。 */
-    private Button keyField(String name, int code, IntConsumer set) {
+    private Button keyField(String name, int code, IntConsumer set) { return keyField(name, code, set, null, null, null); }
+
+    /** 組合鍵：要先按住的鍵，一個一欄，最多 COMBO_MAX 個。和網頁的 comboFields 相同 */
+    private void comboFields(Profile p, Profile.Node n, Runnable redo) {
+        int[] c = n.combo();
+        for (int i = 0; i < Math.min(c.length + 1, Profile.COMBO_MAX); i++) {
+            int at = i;
+            boolean has = i < c.length;
+            IntConsumer put = k -> {                         // k = 0：拿掉這一個
+                int[] v = has ? c.clone() : java.util.Arrays.copyOf(c, c.length + 1);
+                v[at] = k;
+                n.combo = v;
+                n.combo = n.combo();
+                redo.run();
+            };
+            keyField(has ? "先按住" : c.length > 0 ? "再加一個鍵" : "組合鍵", has ? c[i] : 0, put, java.util.Collections::emptyList,
+                    k -> k > 0 && k < 0xF5 && k != n.code, has ? () -> put.accept(0) : null);
+        }
+        ui.note(panel, Profile.comboNote(n), ui.sub);
+        String w = p.comboWarn(n);
+        if (!w.isEmpty()) ui.note(panel, "⚠ " + w, ui.warn);
+    }
+
+    /** uses：這個鍵用在哪些地方，null = 照按鍵代碼查。ok：只收這些鍵，null = 都收。off：給了就多一個「拿掉」 */
+    private Button keyField(String name, int code, IntConsumer set, java.util.function.Supplier<java.util.List<String>> uses,
+                            java.util.function.IntPredicate ok, Runnable off) {
         LinearLayout box = ui.column();
         Button b = ui.button(name + "　" + Keys.name(code), false, null);
         b.setTextColor(ui.text);
@@ -959,7 +987,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
         panel.addView(box);
         int[] now = {code};
         Runnable show = () -> {
-            java.util.List<String> u = store.current().uses(now[0]);
+            java.util.List<String> u = uses != null ? uses.get() : store.current().uses(now[0]);
             b.setText(name + "　" + Keys.name(now[0]));
             b.setTextColor(ui.text);
             note.setText("⚠ 同時用於：" + String.join("、", u));
@@ -974,8 +1002,10 @@ public class OverlayService extends Service implements UsbLink.Listener {
             captureButton = b;
             b.setText(name + "　請按鍵盤或點選");
             b.setTextColor(ui.accent);
-            capture = c -> { set.accept(c); now[0] = c; endCapture(); canvas.invalidate(); commit(); };
-            picker = keyPicker();
+            capture = c -> {
+                if (ok != null && !ok.test(c)) { toast("「" + Keys.name(c) + "」不能用在這裡，換一個鍵"); return; }
+                set.accept(c); now[0] = c; endCapture(); canvas.invalidate(); commit(); };
+            picker = keyPicker(ok, off == null ? null : () -> { off.run(); endCapture(); canvas.invalidate(); commit(); }, "拿掉「" + Keys.name(code) + "」");
             box.addView(picker);
         });
         return b;
@@ -989,8 +1019,9 @@ public class OverlayService extends Service implements UsbLink.Listener {
         for (Runnable r : fields.values()) r.run();       // 重複提示可能影響其他欄位
     }
 
-    private View keyPicker() {
+    private View keyPicker(java.util.function.IntPredicate ok, Runnable off, String offName) {
         LinearLayout all = ui.column();
+        if (off != null) all.addView(ui.button(offName, false, off), Ui.lp(-1, -2, 0));
         ui.note(all, "鼠標左鍵要用來操作畫面，只能在這裡點選。", ui.sub);
         for (Map.Entry<String, int[]> g : Keys.GROUPS.entrySet()) {
             TextView t = ui.text(g.getKey(), 14, ui.sub, true);
@@ -999,6 +1030,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
             GridLayout grid = new GridLayout(ui.c);
             grid.setColumnCount(4);
             for (int code : g.getValue()) {
+                if (ok != null && !ok.test(code)) continue;
                 Button b = ui.button(Keys.name(code), false, () -> { if (capture != null) capture.accept(code); });
                 b.setTextColor(ui.text);
                 b.setTextSize(14);

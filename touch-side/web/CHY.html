@@ -752,9 +752,13 @@ function scene() {
     }
     lens(x, y, r, color);
     if (n === sel) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x, y, r + 4, 0, 7); ctx.stroke(); }
-    const name = n.code ? P.keyName(n.code) : '?';
-    label(name, x, y, Math.min(fs, r * 2 * .9 / Math.max(1, name.length * .62)));
-    if (P.uses(p, n.code).length > 1) {               // 同一個鍵還用在別處
+    const name = n.code ? P.keyName(n.code) : '?', combo = P.comboOf(n);
+    const fit = s => Math.min(fs, r * 2 * .9 / Math.max(1, s.length * .62));
+    if (combo.length) {                               // 組合鍵：上面是先按住的鍵，下面是主鍵
+      const top = combo.map(P.keyName).join('+') + '+';
+      label(top, x, y - r * .3, Math.min(fit(top), r * .62)); label(name, x, y + r * .34, Math.min(fit(name), r * .72));
+    } else label(name, x, y, fit(name));
+    if (P.uses(p, n.code, combo).length > 1) {               // 同一個鍵還用在別處
       const k = r * .76;
       ctx.fillStyle = '#ffb867'; ctx.beginPath(); ctx.arc(x + k, y - k, 7, 0, 7); ctx.fill();
       ctx.fillStyle = '#14181d'; ctx.font = '700 11px sans-serif'; ctx.fillText('!', x + k, y - k + .5);
@@ -945,7 +949,8 @@ function toggle(to, name, on, set) {
   const s = switcher(on, set);
   to.append(el('div', { className: 'swrow', on: { click: () => s.toggle() } }, el('span', {}, name), s));
 }
-function keyField(to, name, code, set, ok) {               // ok：只收這些鍵（不給就全部都收）
+// ok：只收這些鍵（不給就全部都收）。u：這個鍵用在哪些地方，超過一項就提醒。off：給了就多一個「拿掉」
+function keyField(to, name, code, set, ok, u = P.uses(p, code), off) {
   const b = el('button', { className: 'key' }, el('span', {}, name), el('b', {}, P.keyName(code)));
   const grid = el('div', { className: 'grid', style: 'display:none' });
   const done = c => {
@@ -958,7 +963,8 @@ function keyField(to, name, code, set, ok) {               // ok：只收這些�
     capture = { button: b, grid, done };
     b.classList.add('wait'); b.lastChild.textContent = '請按要綁定的鍵…';
     grid.style.display = '';
-    if (!grid.childElementCount) for (const [gname, codes] of P.GROUPS) {
+    if (off && !grid.childElementCount) grid.append(el('button', { style: 'grid-column:1/-1', textContent: `拿掉「${P.keyName(code)}」`, on: { click: () => { off(); stopCapture(); commit(); panel(); } } }));
+    if (grid.childElementCount < 2) for (const [gname, codes] of P.GROUPS) {
       const use = ok ? codes.filter(ok) : codes;
       if (use.length) grid.append(el('h4', {}, gname));
       for (const c of use) grid.append(el('button', { textContent: P.keyName(c), on: { click: () => done(c) } }));
@@ -966,9 +972,20 @@ function keyField(to, name, code, set, ok) {               // ok：只收這些�
     poll();                                           // 馬上進入編輯模式，S3-A 上按的鍵才收得到
   };
   to.append(b, grid);
-  const u = P.uses(p, code);
   if (u.length > 1) to.append(el('div', { className: 'warn' }, '⚠ 同一個鍵同時用於：' + u.join('、')));
   return b;
+}
+/** 組合鍵：要先按住的鍵，一個一欄，最多 COMBO_MAX 個 */
+function comboFields(box, n) {
+  const c = P.comboOf(n), rows = c.length < P.COMBO_MAX ? [...c, 0] : c;
+  const ok = v => v > 0 && v < 0xF5 && v !== n.code;   // 滾輪沒有按住狀態
+  rows.forEach((v, i) => {
+    const put = k => { n.combo = [...c.filter((_, j) => j !== i), ...(k ? [k] : [])]; };
+    keyField(box, v ? '先按住' : c.length ? '再加一個鍵' : '組合鍵', v, put, ok, [], v ? () => put(0) : undefined);
+  });
+  note(box, P.comboNote(n));
+  const w = P.comboWarn(p, n);
+  if (w) box.append(el('div', { className: 'warn' }, '⚠ ' + w));
 }
 function stopCapture() {
   if (!capture) return;
@@ -1071,7 +1088,8 @@ function panel() {
     box.append(el('button', { className: 'btn wide', textContent: '放回畫面中心', on: { click: () => { p.cursorX = p.cursorY = .5; commit(); } } }));
   } else {
     const n = sel, sh = Math.min(p.screenW, p.screenH);
-    const key = keyField(box, '按鍵', n.code, c => n.code = c);
+    const key = keyField(box, '按鍵', n.code, c => { n.code = c; n.combo = P.comboOf(n); }, undefined, P.uses(p, n.code, P.comboOf(n)));
+    if (n.code) comboFields(box, n);
     segments(box, '觸發方式', ['按住', '切換', '滑動', '多功能', '背包'], n.type - 1, k => { n.type = k + 1; commit(); panel(); });
     note(box, n.type === P.MENU ? '短按：點一下這個位置。長按：手指按住不放，用鼠標拖向要選的東西（像武器輪盤），放開按鍵就選取。'
       : n.type === P.BAG ? (n.bagHold ? '按住按鍵：點「開」打開背包，同時叫出遊戲游標。放開按鍵：點「關」關閉背包，游標一起收起。' : '按一下：點「開」打開背包，同時叫出遊戲游標。再按一下：點「關」關閉背包，游標一起收起。')

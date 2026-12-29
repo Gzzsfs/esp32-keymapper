@@ -1919,6 +1919,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
 
     /** S3-B 拒絕鍵位：有背包鍵時多半是固件太舊 */
     private String rejected() {
+        if (store.current().hasCombo()) return "S3-B" + " 固件太舊，不認得組合鍵：請到「燒錄」更新固件，或先拿掉組合鍵";
         return store.current().hasBag() ? "S3-B 固件太舊，不認得背包鍵：請到「燒錄」更新 B 的固件" : "S3-B 拒絕了這份鍵位";
     }
 

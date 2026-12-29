@@ -64,7 +64,7 @@ typedef struct {
     uint32_t cursor_change_ms, cursor_press_ms, cursor_seq;
 
     // 以下為內部狀態
-    bool has_base, toggle_prev;
+    bool has_base, toggle_prev, toggle_eaten;   // toggle_eaten：這次按下的呼出游標鍵屬於組合鍵，不切換游標
     // 背包鍵目前是不是打開的（每個節點一位）。mapper_release 不清：鍵鼠短暫斷線後下一下仍是關閉；換鍵位時呼叫端清零
     uint64_t bag_open;
     // 關閉背包後的視角手指：0 平常，1 等背包畫面收掉（先不按下），2 已按下、等著重按一次，3 正在重按
@@ -151,7 +151,8 @@ typedef struct {
     uint8_t catchup_steps;                 // 剩餘幾步補完換手期間累積的位移
     uint8_t look_slot;                     // 目前負責視角的手指
     // mx/my：多功能鍵被鼠標拖動的距離（像素）。aim：長按成立前的位移也算進選擇（按下時沒有在轉視角）。phase/key_ms/gap_ms：有觸發旗標的按鍵（見 step_flagged）
-    struct { bool pressed, latched, aim; int8_t slot; uint8_t phase, taps; uint32_t start_ms, key_ms, gap_ms, rseed; float dx, dy, mx, my; } node[PROFILE_MAX_NODES];
+    // key/fire：按鍵的實際狀態、組合鍵判斷後要不要觸發（見 step_combo）
+    struct { bool pressed, latched, aim, key, fire; int8_t slot; uint8_t phase, taps; uint32_t start_ms, key_ms, gap_ms, rseed; float dx, dy, mx, my; } node[PROFILE_MAX_NODES];
 } mapper_t;
 
 void mapper_init(mapper_t *m);
