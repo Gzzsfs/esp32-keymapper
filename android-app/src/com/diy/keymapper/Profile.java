@@ -10,6 +10,7 @@ final class Profile {
     static final float SIZE = .054f;                              // 按鍵圓圈預設半徑，相對螢幕短邊（約 21dp）
     /** 按住類按鍵按下後的動作；和韌體的 NF_* 旗標對應，見 common/mapper/profile.h */
     static final int MODE_HOLD = 0, MODE_TAP_PRESS = 1, MODE_REPEAT = 2, MODE_TAP_RELEASE = 3;
+    static final int COMBO_MAX = 3;                               // 組合鍵：主鍵以外最多再加幾個先按住的鍵
     static final int RADIUS = 5, REPEAT_MIN = 45;                 // 預設落點隨機半徑（遊戲畫面像素）；連點最短間隔（韌體也是）
 
     static final class Node {
@@ -22,10 +23,25 @@ final class Profile {
         int repeatMs = 100;                                       // 連點間隔
         int radius = RADIUS;                                      // 落點隨機半徑（遊戲畫面像素）
         boolean bagHold;                                          // 只對背包：true = 按住打開、放開關閉；false = 按一下切換
+        int[] combo = {};                                         // 組合鍵：要先按住的鍵，最多 COMBO_MAX 個；讀取用 combo()
         boolean stopRun;                                          // 按下時取消「按一下 Shift 切換」的奔跑（蹲、趴、開鏡）；任何類型都能用
 
         Node() {}
         Node(int type, int code, float x, float y) { this.type = type; this.code = code; this.x = x; this.y = y; x2 = Math.min(1, x + .1f); y2 = y; }
+
+        /** 組合鍵要先按住的鍵：去掉重複、主鍵自己和滾輪，由小到大排好（和 profile.js 的 comboOf 相同） */
+        int[] combo() {
+            return java.util.Arrays.stream(combo).filter(c -> c > 0 && c < 0xF5 && c != code).distinct().sorted().limit(COMBO_MAX).toArray();
+        }
+        boolean sameCombo(Node o) { return java.util.Arrays.equals(combo(), o.combo()); }
+        /** 完整名稱，例如「左Ctrl+F」 */
+        String keyName() { return comboName() + Keys.name(code); }
+        /** 先按住的部分，例如「左Ctrl+」；沒有就是空的 */
+        String comboName() {
+            StringBuilder s = new StringBuilder();
+            for (int c : combo()) s.append(Keys.name(c)).append('+');
+            return s.toString();
+        }
 
         /** 寫入板子的觸發旗標，只有按住類型和背包才有 */
         int flags() { return trigger() | (stopRun ? 16 : 0); }    // NF_STOP_RUN
@@ -39,7 +55,7 @@ final class Profile {
         Node copy() {
             Node k = new Node(type, code, x, y);
             k.x2 = x2; k.y2 = y2; k.size = size; k.menuR = menuR; k.menuSens = menuSens;
-            k.mode = mode; k.holdMs = holdMs; k.repeatMs = repeatMs; k.radius = radius; k.bagHold = bagHold; k.stopRun = stopRun;
+            k.mode = mode; k.holdMs = holdMs; k.repeatMs = repeatMs; k.radius = radius; k.bagHold = bagHold; k.stopRun = stopRun; k.combo = combo.clone();
             return k;
         }
     }
@@ -121,21 +137,39 @@ final class Profile {
     }
 
     /** 這個按鍵目前用在哪裡。超過一項代表按一下會同時觸發多件事，可能是故意的，所以只提醒。 */
-    List<String> uses(int code) {
+    List<String> uses(int code) { return uses(new Node(HOLD, code, 0, 0)); }
+
+    /** 組合鍵：同一個主鍵、不同組合只會觸發一個，不算重複（和 profile.js 的 uses 相同） */
+    List<String> uses(Node of) {
+        int code = of.code;
         List<String> u = new ArrayList<>();
         if (code == 0) return u;
         String[] dir = {"移動・上", "移動・左", "移動・下", "移動・右"}, type = {"", "按住", "切換", "滑動", "多功能", "背包"};
         if (joyOn) for (int i = 0; i < 4; i++) if (joyCodes[i] == code) u.add(dir[i]);
         if (joyOn && sprintOn && (code == 0xE1 || code == 0xE5)) u.add("Shift 奔跑");
-        if (toggleCode == code) u.add(cursorHold ? "按住顯示游標" : "顯示／隱藏游標");
-        for (Node n : nodes) if (n.code == code) u.add("按鍵（" + type[n.type] + "）");
+        if (toggleCode == code && of.combo().length == 0) u.add(cursorHold ? "按住顯示游標" : "顯示／隱藏游標");
+        for (Node n : nodes) if (n.code == code && n.sameCombo(of)) u.add("按鍵（" + type[n.type] + "）");
         return u;
+    }
+
+    /** 組合鍵下面的說明，和 profile.js 的 comboNote 相同 */
+    static String comboNote(Node k) {
+        String c = k.comboName(), key = Keys.name(k.code);
+        return c.isEmpty() ? "要和別的鍵一起按才觸發時，點上面再按那個鍵。例如加左Ctrl，就變成先按住左Ctrl、再按這個鍵才觸發。"
+                : "先按住「" + c.substring(0, c.length() - 1) + "」，再按「" + key + "」才觸發，順序不能反過來。按組合鍵時，只綁「" + key + "」的按鈕不會一起觸發。";
+    }
+
+    /** 先按住的鍵自己也有功能時的提醒，沒有就是空字串。和 profile.js 的 comboWarn 相同 */
+    String comboWarn(Node k) {
+        List<String> w = new ArrayList<>();
+        for (int c : k.combo()) if (!uses(c).isEmpty()) w.add("「" + Keys.name(c) + "」自己也用於：" + String.join("、", uses(c)));
+        return w.isEmpty() ? "" : String.join("；", w) + "。按組合鍵時會先觸發，不想要就換一個沒用到的鍵。";
     }
 
     /** 奔跑方式「按一下切換」下面的說明：哪些鍵會取消奔跑（和 profile.js 的 stopRunNote 相同） */
     String stopRunNote() {
         java.util.LinkedHashSet<String> keys = new java.util.LinkedHashSet<>();
-        for (Node n : nodes) if (n.stopRun && n.code != 0) keys.add(Keys.name(n.code));
+        for (Node n : nodes) if (n.stopRun && n.code != 0) keys.add(n.keyName());
         return !keys.isEmpty() ? "會取消奔跑的按鍵：" + String.join("、", keys) + "。按了之後再按一下 Shift 就重新奔跑。"
                 : "遊戲會因為蹲下、趴下、開鏡停止奔跑時：點那個按鍵，打開「按下時取消奔跑」，之後再按一下 Shift 就會重新奔跑，不用按兩下。";
     }
@@ -160,19 +194,25 @@ final class Profile {
         return false;
     }
 
+    static final int COMBO_FW = 2026122902;                       // 這版以前的 S3-B／P4 固件不認得組合鍵，整份鍵位會被拒絕
+    boolean hasCombo() {
+        for (int i = 0; i < Math.min(nodes.size(), MAX_NODES); i++) if (nodes.get(i).combo().length > 0) return true;
+        return false;
+    }
+
     /** 有沒有用到版本 3 的功能。沒用到就照舊寫版本 2，舊韌體也讀得懂，現有鍵位的內容不變。 */
     boolean needsV3() {
-        if (rangeUsed()) return true;
+        if (rangeUsed() || hasCombo()) return true;
         for (int i = 0; i < Math.min(nodes.size(), MAX_NODES); i++) { Node k = nodes.get(i); if (k.flags() != 0 || k.radius != RADIUS) return true; }
         return false;
     }
 
-    /** 映射用的那段，舊固件也讀得懂。格式見 common/mapper/profile.c */
+    /** 映射用的那段，舊固件也讀得懂（有組合鍵時除外，那時是版本 4）。格式見 common/mapper/profile.c */
     byte[] toBytes() {
         ByteArrayOutputStream o = new ByteArrayOutputStream();
         int n = Math.min(nodes.size(), MAX_NODES);
-        boolean v3 = needsV3();
-        o.write('K'); o.write('M'); o.write(v3 ? 3 : 2);
+        boolean v4 = hasCombo(), v3 = needsV3();
+        o.write('K'); o.write('M'); o.write(v4 ? 4 : v3 ? 3 : 2);
         o.write(rotation); o.write(toggleCode); o.write(n);
         u16(o, screenW); u16(o, screenH);
         for (int c : joyCodes) o.write(joyOn ? c : 0);
@@ -198,6 +238,11 @@ final class Profile {
                 o.write(f); o.write(k.radius == RADIUS ? 0 : Math.max(1, Math.min(255, k.radius)));
                 u16(o, (f & 8) != 0 ? k.holdMs : 0); u16(o, (f & 4) != 0 ? k.repeatMs : 0);
                 o.write(0); o.write(0);                           // 預留給步驟序列
+            }
+            if (v4) {
+                int[] c = k.combo();
+                for (int j = 0; j < COMBO_MAX; j++) o.write(j < c.length ? c[j] : 0);
+                o.write(0);
             }
         }
         return o.toByteArray();
@@ -226,7 +271,7 @@ final class Profile {
     /** 編輯資料從第幾個 byte 開始；沒有或格式不對回傳 -1 */
     private static int viewAt(byte[] b) {
         if (b == null || b.length < 36) return -1;
-        int n = b[5] & 255, at = b[2] == 3 ? 52 + n * 18 : (b[2] == 2 ? 44 : 36) + n * 10;
+        int n = b[5] & 255, at = b[2] == 4 ? 52 + n * 22 : b[2] == 3 ? 52 + n * 18 : (b[2] == 2 ? 44 : 36) + n * 10;
         return b.length == at + VIEW_HEAD + n * VIEW_NODE && b[at] == 'K' && b[at + 1] == 'X' && b[at + 2] == 1 && (b[at + 3] & 255) == n ? at : -1;
     }
     static boolean hasView(byte[] b) { return viewAt(b) >= 0; }
@@ -257,9 +302,9 @@ final class Profile {
     }
 
     private static Profile fromCore(byte[] b) {
-        if (b == null || b.length < 36 || b[0] != 'K' || b[1] != 'M' || b[2] < 1 || b[2] > 3) return null;
-        boolean v2 = b[2] >= 2, v3 = b[2] == 3;
-        int head = v3 ? 52 : v2 ? 44 : 36, size = v3 ? 18 : 10, count = b[5] & 255;
+        if (b == null || b.length < 36 || b[0] != 'K' || b[1] != 'M' || b[2] < 1 || b[2] > 4) return null;
+        boolean v2 = b[2] >= 2, v3 = b[2] >= 3, v4 = b[2] == 4;
+        int head = v3 ? 52 : v2 ? 44 : 36, size = v4 ? 22 : v3 ? 18 : 10, count = b[5] & 255;
         if (b.length < head || (b[3] & 255) > 3 || count > MAX_NODES || b.length != head + count * size || u16(b, 6) == 0 || u16(b, 8) == 0) return null;
         if (v3 && b[43] != 0) return null;
         Profile p = new Profile();
@@ -298,6 +343,11 @@ final class Profile {
                 if ((fl & 4) != 0) k.repeatMs = u16(b, o + 14);
                 if (b[o + 11] != 0) k.radius = b[o + 11] & 255;
             }
+            if (v4) {
+                k.combo = new int[]{b[o + 18] & 255, b[o + 19] & 255, b[o + 20] & 255};
+                if (b[o + 21] != 0 || java.util.Arrays.stream(k.combo).anyMatch(c -> c > 0xF4)) return null;
+                k.combo = k.combo();
+            }
             p.nodes.add(k);
         }
         return p;
@@ -327,7 +377,7 @@ final class Profile {
             for (int i = 0; i < nodes.size(); i++) {
                 Node n = nodes.get(i);
                 float d = (n.x - k.x) * (n.x - k.x) + (n.y - k.y) * (n.y - k.y);
-                if (!used[i] && n.type == k.type && n.code == k.code && d < bestD) { best = i; bestD = d; }
+                if (!used[i] && n.type == k.type && n.code == k.code && n.sameCombo(k) && d < bestD) { best = i; bestD = d; }
             }
             if (best >= 0) { used[best] = true; k.size = nodes.get(best).size; }
         }

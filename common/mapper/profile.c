@@ -1,5 +1,6 @@
 #include "profile.h"
 #include <math.h>
+#include <string.h>
 
 static uint16_t u16(const uint8_t *p) { return p[0] | (p[1] << 8); }
 
@@ -15,7 +16,9 @@ static uint16_t u16(const uint8_t *p) { return p[0] | (p[1] << 8); }
 // 之後每個節點：版本 1、2 為 10 byte：type code x y x2 y2（背包鍵 NODE_BAG：x y = 打開的位置，x2 y2 = 關閉的位置）
 //   版本 3 為 18 byte，再加 [10]觸發旗標 NF_* [11]落點半徑（0 = 預設） [12]hold_ms [14]repeat_ms
 //   [16]步驟起點 [17]步驟數（預留，目前必須為 0）
-// APP 和網頁只有用到版本 3 的功能時才寫版本 3，否則照舊寫版本 2
+// 版本 4（2026-12-29 起）：頭和版本 3 相同，每個節點 22 byte，再加 [18..20]組合鍵（要先按住的鍵，0 = 沒有） [21]保留，目前必須為 0
+//   舊固件不認得版本 4，整份拒絕。不能當成沒有組合鍵：那樣 F 和 Ctrl+F 會一起觸發
+// APP 和網頁只有用到版本 3、4 的功能時才寫那個版本，否則照舊寫版本 2
 //
 // 後面可以再接一段編輯資料（2026-12-28 起，沒有也可以）。映射用不到，板子只核對長度、原樣存回；
 // 網頁和 APP 靠它還原按鍵大小、關閉的功能原本的設定。前面那段的內容不變，舊 APP 來讀時只給前面那段：
@@ -26,10 +29,22 @@ size_t profile_core_len(const uint8_t *d, size_t len)
 {
     if (len < PROFILE_HEADER_V1 || d[0] != 'K' || d[1] != 'M' || d[2] < 1 || d[2] > PROFILE_VERSION || d[5] > PROFILE_MAX_NODES) return 0;
     size_t n = d[5], core = d[2] == 1 ? PROFILE_HEADER_V1 + n * PROFILE_NODE_V2 : d[2] == 2 ? PROFILE_HEADER_V2 + n * PROFILE_NODE_V2
-                                      : PROFILE_HEADER_LEN + n * PROFILE_NODE_LEN;
+                                      : PROFILE_HEADER_LEN + n * (d[2] == 3 ? PROFILE_NODE_LEN : PROFILE_NODE_V4);
     if (len == core) return core;
     const uint8_t *x = d + core;
     return len == core + PROFILE_VIEW_HEAD + n * PROFILE_VIEW_NODE && x[0] == 'K' && x[1] == 'X' && x[2] == 1 && x[3] == n ? core : 0;
+}
+
+// 排好序、去掉重複和主鍵自己，mapper 才能直接比對兩個組合是不是一樣
+static void add_combo(profile_node_t *k, const uint8_t *c)
+{
+    int n = 0;
+    for (int j = 0; j < PROFILE_COMBO_MAX; j++) {
+        if (!c[j] || c[j] == k->code || memchr(k->combo, c[j], n)) continue;
+        int at = n++;
+        for (; at && k->combo[at - 1] > c[j]; at--) k->combo[at] = k->combo[at - 1];
+        k->combo[at] = c[j];
+    }
 }
 
 bool profile_parse(const uint8_t *d, size_t len, profile_t *out)
@@ -38,7 +53,7 @@ bool profile_parse(const uint8_t *d, size_t len, profile_t *out)
     if (!len) return false;
     uint8_t ver = d[2];
     size_t head = ver == 1 ? PROFILE_HEADER_V1 : ver == 2 ? PROFILE_HEADER_V2 : PROFILE_HEADER_LEN;
-    size_t node_len = ver >= 3 ? PROFILE_NODE_LEN : PROFILE_NODE_V2;
+    size_t node_len = ver >= 4 ? PROFILE_NODE_V4 : ver == 3 ? PROFILE_NODE_LEN : PROFILE_NODE_V2;
     uint8_t n = d[5];
     if (d[3] > 3) return false;
     if (u16(&d[6]) == 0 || u16(&d[8]) == 0) return false;
@@ -47,6 +62,10 @@ bool profile_parse(const uint8_t *d, size_t len, profile_t *out)
         const uint8_t *p = &d[head + i * node_len];
         if (p[0] < NODE_HOLD || p[0] > (ver >= 2 ? NODE_BAG : NODE_SWIPE)) return false;
         if (ver >= 3 && p[17] != 0) return false;
+        if (ver >= 4) {
+            if (p[21] != 0) return false;
+            for (int j = 18; j < 18 + PROFILE_COMBO_MAX; j++) if (p[j] > CODE_MOUSE_FORWARD) return false;   // 滾輪沒有按住狀態
+        }
     }
 
     *out = (profile_t){
@@ -77,6 +96,7 @@ bool profile_parse(const uint8_t *d, size_t len, profile_t *out)
             k->hold_ms = u16(p + 12);
             k->repeat_ms = u16(p + 14);
         }
+        if (ver >= 4) add_combo(k, p + 18);
     }
     return true;
 }

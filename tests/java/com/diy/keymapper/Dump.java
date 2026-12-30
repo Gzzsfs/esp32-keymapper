@@ -26,6 +26,28 @@ public class Dump {
         return r;
     }
 
+    /** 組合鍵，和 tests/web_profile.js 相同 */
+    static void combo(Profile p3, String out) throws Exception {
+        Profile r = Profile.fromBytes(p3.toBytes());
+        r.nodes.get(1).combo = new int[]{0xE0}; r.nodes.get(4).combo = new int[]{0xF1, 0x14, 0xE1, 0x14, 0xF5, r.nodes.get(4).code};
+        Profile.Node bag = new Profile.Node(Profile.BAG, 0x09, .3f, .3f), door = new Profile.Node(Profile.HOLD, 0x09, .6f, .6f);
+        bag.x2 = .7f; bag.y2 = .2f; r.nodes.add(bag); r.nodes.add(door);
+        check(r.uses(0x09).size() == 2);
+        door.combo = new int[]{0xE0};
+        check(r.hasCombo() && r.uses(0x09).size() == 1 && r.uses(door).size() == 1 && door.keyName().equals("左Ctrl+F") && bag.keyName().equals("F"));
+        check(r.comboWarn(door).isEmpty() && Profile.comboNote(door).contains("先按住「左Ctrl」，再按「F」"));
+        r.nodes.get(5).code = 0xE0; check(r.comboWarn(door).startsWith("「左Ctrl」自己也用於：")); r.nodes.get(5).code = 0xE1;
+        byte[] b = r.toFull();
+        java.nio.file.Files.write(java.nio.file.Paths.get(out), b);
+        Profile g = Profile.fromBytes(b), c = new Profile(); c.copyFrom(r);
+        check(b[2] == 4 && java.util.Arrays.equals(g.toFull(), b) && java.util.Arrays.equals(c.toFull(), b));
+        check(java.util.Arrays.equals(g.nodes.get(4).combo, new int[]{0x14, 0xE1, 0xF1}) && g.nodes.get(7).combo.length == 0);
+        c.nodes.get(8).combo[0] = 0xE4; check(door.combo[0] == 0xE0);                     // 複製出來的互不影響
+        byte[] x = b.clone(); x[52 + 21] = 1; check(Profile.fromBytes(x) == null);
+        x = b.clone(); x[52 + 18] = (byte) 0xF5; check(Profile.fromBytes(x) == null);
+        Profile phone = new Profile(); check(phone.adopt(b) && phone.hasCombo());
+    }
+
     public static void main(String[] a) throws Exception {
         Profile p = Profile.defaults("t");
         check(p.lookMode == 0);
@@ -130,6 +152,7 @@ public class Dump {
         check(rg.cursorHold && rg.sprintToggle && rg.cursorSens == 2f && rg.nodes.get(7).type == Profile.BAG && rg.nodes.get(7).bagHold && rg.nodes.get(7).stopRun && !rg.nodes.get(0).stopRun && rg.nodes.get(7).mode == Profile.MODE_HOLD && java.util.Arrays.equals(rg.toBytes(), g.toBytes()));
         byte[] b5 = g.toBytes().clone(); b5[52 + 7 * 18] = 6; check(Profile.fromBytes(b5) == null);   // 沒有第 6 種
         check(g.uses(0x2B).contains("按鍵（背包）") && g.uses(0x35).contains("按住顯示游標"));
+        combo(p3, a[7]);
         hand(a[5]);
     }
 
