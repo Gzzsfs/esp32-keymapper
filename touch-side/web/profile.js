@@ -44,7 +44,7 @@
   // ------------------------------------------------------------ 鍵位
   function node(type, code, x, y) {
     return { type, code, x, y, x2: Math.min(1, F(F(x) + F(.1))), y2: y, size: SIZE, menuR: .2, menuSens: 1,
-             mode: MODE_HOLD, holdMs: 0, repeatMs: 100, radius: RADIUS, bagHold: false, stopRun: false };
+             mode: MODE_HOLD, holdMs: 0, repeatMs: 100, radius: RADIUS, bagHold: false, stopRun: false, combo: [] };
   }
 
   const defaultLook = ios => ios ? 1 : 0;
@@ -90,20 +90,40 @@
     p.joyRangeY = Math.max(0, Math.min(1 - p.joyRangeH, p.joyY - p.joyRangeH / 2));
   }
 
-  function uses(p, code) {
+  // 組合鍵：combo 是要先按住的鍵，最多 COMBO_MAX 個。寫入板子前去掉重複、主鍵自己和滾輪，由小到大排好
+  const COMBO_MAX = 3;
+  const comboOf = k => [...new Set(k.combo || [])].filter(c => c > 0 && c < 0xF5 && c !== k.code).sort((a, b) => a - b).slice(0, COMBO_MAX);
+  const sameCombo = (a, b) => String(a) === String(b);
+  // 按鍵的完整名稱，例如「左Ctrl+F」
+  const nodeName = k => [...comboOf(k), k.code].map(keyName).join('+');
+
+  // combo：要查的是組合鍵時，先按住的那些鍵。同一個主鍵、不同組合只會觸發一個，不算重複
+  function uses(p, code, combo = []) {
     const u = [];
     if (!code) return u;
     const dir = ['移動・上', '移動・左', '移動・下', '移動・右'], type = ['', '按住', '切換', '滑動', '多功能', '背包'];
     if (p.joyOn) p.joyCodes.forEach((c, i) => { if (c === code) u.push(dir[i]); });
     if (p.joyOn && p.sprintOn && (code === 0xE1 || code === 0xE5)) u.push('Shift 奔跑');
-    if (p.toggleCode === code) u.push(p.cursorHold ? '按住顯示游標' : '顯示／隱藏游標');
-    for (const n of p.nodes) if (n.code === code) u.push('按鍵（' + type[n.type] + '）');
+    if (p.toggleCode === code && !combo.length) u.push(p.cursorHold ? '按住顯示游標' : '顯示／隱藏游標');
+    for (const n of p.nodes) if (n.code === code && sameCombo(comboOf(n), combo)) u.push('按鍵（' + type[n.type] + '）');
     return u;
+  }
+
+  /** 組合鍵下面的說明（和 Profile.java 的 comboNote、comboWarn 相同） */
+  function comboNote(k) {
+    const c = comboOf(k);
+    return !c.length ? '要和別的鍵一起按才觸發時，點上面再按那個鍵。例如加左Ctrl，就變成先按住左Ctrl、再按這個鍵才觸發。'
+      : `先按住「${c.map(keyName).join('+')}」，再按「${keyName(k.code)}」才觸發，順序不能反過來。按組合鍵時，只綁「${keyName(k.code)}」的按鈕不會一起觸發。`;
+  }
+  // 先按住的鍵自己也有功能（例如左Ctrl 是蹲下），按組合鍵時會一起觸發
+  function comboWarn(p, k) {
+    const c = comboOf(k).filter(c => uses(p, c).length);
+    return c.length ? c.map(c => `「${keyName(c)}」自己也用於：${uses(p, c).join('、')}`).join('；') + '。按組合鍵時會先觸發，不想要就換一個沒用到的鍵。' : '';
   }
 
   /** 奔跑方式「按一下切換」下面的說明：哪些鍵會取消奔跑（和 Profile.java 的 stopRunNote 相同） */
   function stopRunNote(p) {
-    const keys = [...new Set(p.nodes.filter(n => n.stopRun && n.code).map(n => keyName(n.code)))];
+    const keys = [...new Set(p.nodes.filter(n => n.stopRun && n.code).map(nodeName))];
     return keys.length ? '會取消奔跑的按鍵：' + keys.join('、') + '。按了之後再按一下 Shift 就重新奔跑。'
       : '遊戲會因為蹲下、趴下、開鏡停止奔跑時：點那個按鍵，打開「按下時取消奔跑」，之後再按一下 Shift 就會重新奔跑，不用按兩下。';
   }
@@ -125,14 +145,17 @@
   // 沒用到版本 3 的功能就照舊寫版本 2，舊韌體也讀得懂
   const needsV3 = p => rangeUsed(p) || p.nodes.slice(0, MAX_NODES).some(k => flags(k) || k.radius !== RADIUS);
 
-  // 映射用的那段，舊 APP、舊固件也讀得懂。寫入板子和備份用 toFull
+  // 有組合鍵就寫版本 4，2026122902 以前的固件會整份拒絕
+  const hasCombo = p => p.nodes.slice(0, MAX_NODES).some(k => comboOf(k).length);
+
+  // 映射用的那段，舊 APP、舊固件也讀得懂（有組合鍵時除外）。寫入板子和備份用 toFull
   function toBytes(p) {
     const o = [];
     const u8 = v => o.push(v & 0xFF);
     const u16 = v => { v = Math.max(0, Math.min(65535, v)); o.push(v & 0xFF, v >> 8); };
     const frac = v => u16(round(F(F(v) * 65535)));
-    const n = Math.min(p.nodes.length, MAX_NODES), v3 = needsV3(p);
-    u8(0x4B); u8(0x4D); u8(v3 ? 3 : 2);
+    const n = Math.min(p.nodes.length, MAX_NODES), v4 = hasCombo(p), v3 = v4 || needsV3(p);
+    u8(0x4B); u8(0x4D); u8(v4 ? 4 : v3 ? 3 : 2);
     u8(p.rotation); u8(p.toggleCode); u8(n);
     u16(p.screenW); u16(p.screenH);
     for (const c of p.joyCodes) u8(p.joyOn ? c : 0);
@@ -158,6 +181,7 @@
         u16(f & 8 ? k.holdMs : 0); u16(f & 4 ? k.repeatMs : 0);
         u8(0); u8(0);                                  // 預留給步驟序列
       }
+      if (v4) { const c = comboOf(k); for (let j = 0; j < COMBO_MAX; j++) u8(c[j] || 0); u8(0); }
     }
     return new Uint8Array(o);
   }
@@ -182,7 +206,7 @@
   // 後面有沒有接編輯資料；沒有或格式不對回傳 null
   function viewOf(b) {
     if (!b || b.length < 36) return null;
-    const n = b[5], at = b[2] === 3 ? 52 + n * 18 : (b[2] === 2 ? 44 : 36) + n * 10, x = b.subarray(at);
+    const n = b[5], at = b[2] === 4 ? 52 + n * 22 : b[2] === 3 ? 52 + n * 18 : (b[2] === 2 ? 44 : 36) + n * 10, x = b.subarray(at);
     return x.length === VIEW_HEAD + n * VIEW_NODE && x[0] === 0x4B && x[1] === 0x58 && x[2] === 1 && x[3] === n ? x : null;
   }
 
@@ -210,8 +234,8 @@
   }
 
   function fromCore(b) {
-    if (!b || b.length < 36 || b[0] !== 0x4B || b[1] !== 0x4D || b[2] < 1 || b[2] > 3) return null;
-    const v2 = b[2] >= 2, v3 = b[2] === 3, head = v3 ? 52 : v2 ? 44 : 36, size = v3 ? 18 : 10, count = b[5];
+    if (!b || b.length < 36 || b[0] !== 0x4B || b[1] !== 0x4D || b[2] < 1 || b[2] > 4) return null;
+    const v2 = b[2] >= 2, v3 = b[2] >= 3, v4 = b[2] === 4, head = v3 ? 52 : v2 ? 44 : 36, size = v4 ? 22 : v3 ? 18 : 10, count = b[5];
     const u16 = i => b[i] | b[i + 1] << 8, f = i => u16(i) / 65535;
     if (b.length < head || b[3] > 3 || count > MAX_NODES || b.length !== head + count * size || !u16(6) || !u16(8)) return null;
     if (v3 && b[43]) return null;
@@ -249,6 +273,11 @@
         if (fl & 4) k.repeatMs = u16(o + 14);
         if (b[o + 11]) k.radius = b[o + 11];
       }
+      if (v4) {
+        k.combo = Array.from(b.subarray(o + 18, o + 18 + COMBO_MAX));
+        if (b[o + 21] || k.combo.some(c => c > 0xF4)) return null;
+        k.combo = comboOf(k);
+      }
       p.nodes.push(k);
     }
     return p;
@@ -269,13 +298,13 @@
       let best = -1, bestD = Infinity;
       old.nodes.forEach((n, i) => {
         const d = (n.x - k.x) ** 2 + (n.y - k.y) ** 2;
-        if (!used.has(i) && n.type === k.type && n.code === k.code && d < bestD) { best = i; bestD = d; }
+        if (!used.has(i) && n.type === k.type && n.code === k.code && sameCombo(comboOf(n), comboOf(k)) && d < bestD) { best = i; bestD = d; }
       });
       if (best >= 0) { used.add(best); k.size = old.nodes[best].size; }
     }
     return q;
   }
 
-  const api = { adopt, HOLD, TOGGLE, SWIPE, MENU, BAG, MAX_NODES, MODE_HOLD, MODE_TAP_PRESS, MODE_REPEAT, MODE_TAP_RELEASE, RADIUS, REPEAT_MIN, SIZE, KEYS, GROUPS, CODES, keyName, node, blank, defaults, defaultLook, sprintY, sprintR, setJoyR, snapCursorSens, fitRange, uses, stopRunNote, toBytes, toFull, fromBytes };
+  const api = { adopt, HOLD, TOGGLE, SWIPE, MENU, BAG, MAX_NODES, MODE_HOLD, MODE_TAP_PRESS, MODE_REPEAT, MODE_TAP_RELEASE, RADIUS, REPEAT_MIN, SIZE, KEYS, GROUPS, CODES, keyName, node, blank, defaults, defaultLook, sprintY, sprintR, setJoyR, snapCursorSens, fitRange, uses, stopRunNote, COMBO_MAX, comboOf, nodeName, comboNote, comboWarn, hasCombo, toBytes, toFull, fromBytes };
   if (typeof module !== 'undefined') module.exports = api; else root.Profile = api;
 })(this);

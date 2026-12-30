@@ -87,8 +87,10 @@ final class EditorView extends View {
             }
             lens(c, x, y, r, color);
             if (n == selected) { stroke(Color.WHITE); c.drawCircle(x, y, r + 4 * dp, paint); }
-            text(c, n.code == 0 ? "?" : Keys.name(n.code), x, y);
-            if (p.uses(n.code).size() > 1) {                // 同一個鍵還用在別處
+            String combo = n.comboName();
+            if (!combo.isEmpty()) comboText(c, combo, Keys.name(n.code), x, y, r);   // 上面是先按住的鍵，下面是主鍵
+            else text(c, n.code == 0 ? "?" : Keys.name(n.code), x, y);
+            if (p.uses(n).size() > 1) {                // 同一個鍵還用在別處
                 float k = r * .76f;
                 fill(0xFFFFB867); c.drawCircle(x + k, y - k, 8 * dp, paint);
                 fill(0xFF14181D); paint.setTextSize(12 * dp); c.drawText("!", x + k, y - k + 4.2f * dp, paint);
@@ -171,6 +173,21 @@ final class EditorView extends View {
         fill(Color.WHITE); c.drawCircle(x, y, 9 * dp, paint);
         fill(0xFF0071E3); c.drawCircle(x, y, 6 * dp, paint);
     }
+    /** 組合鍵分兩行：上面小字是先按住的鍵，下面是主鍵，都縮到圈裡放得下 */
+    private void comboText(Canvas c, String combo, String key, float x, float y, float r) {
+        fill(Color.WHITE);
+        paint.setShadowLayer(3 * dp, 0, dp / 2, 0xB3000000);
+        float[] size = {r * .55f, r * .7f}, dy = {-r * .12f, r * .55f};
+        String[] s = {combo, key};
+        for (int i = 0; i < 2; i++) {
+            paint.setTextSize(size[i]);
+            float w = paint.measureText(s[i]);
+            if (w > r * 1.7f) paint.setTextSize(size[i] * r * 1.7f / w);
+            c.drawText(s[i], x, y + dy[i], paint);
+        }
+        paint.clearShadowLayer();
+    }
+
     private void text(Canvas c, String s, float x, float y) {
         fill(Color.WHITE);
         paint.setTextSize((s.length() > 3 ? 11 : 14) * dp);

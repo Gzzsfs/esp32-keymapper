@@ -1649,15 +1649,53 @@ static void step_flagged(mapper_t *m, const profile_t *p, int i, bool held, uint
     }
 }
 
+// 組合鍵：要先按住的鍵有幾個；沒有全部按住回傳 -1
+static int combo_held(const profile_node_t *n, const kmlink_state_t *in)
+{
+    int c = 0;
+    for (; c < PROFILE_COMBO_MAX && n->combo[c]; c++) if (!mapper_code_down(in, n->combo[c])) return -1;
+    return c;
+}
+
+// 每個節點這一圈要不要觸發。沒有組合鍵的節點用在別處沒有的主鍵時，等於按鍵本身的狀態。
+// 同一個主鍵有好幾個節點時（F＝背包、Ctrl+F＝開門），在主鍵按下的那一刻決定：加鍵都按住、而且加鍵最多的那一組觸發，其他不動。
+// 之後到主鍵放開都不再改：先放開 Ctrl 不會變成單獨的 F，先按 F 再按 Ctrl 也不會中途換成開門。
+static void step_combo(mapper_t *m, const profile_t *p, const kmlink_state_t *in, int32_t wheel)
+{
+    for (int i = 0; i < p->node_count; i++) {
+        const profile_node_t *n = &p->nodes[i];
+        const bool is_wheel = n->code == CODE_WHEEL_UP || n->code == CODE_WHEEL_DOWN;
+        const bool key = is_wheel ? (n->code == CODE_WHEEL_UP ? wheel > 0 : wheel < 0) : mapper_code_down(in, n->code);
+        if (!key) m->node[i].fire = false;
+        else if (is_wheel || !m->node[i].key) {
+            int best = -1, top = -1;
+            for (int j = 0; j < p->node_count; j++) {
+                int c = p->nodes[j].code == n->code ? combo_held(&p->nodes[j], in) : -1;
+                if (c > top) { top = c; best = j; }
+            }
+            m->node[i].fire = best >= 0 && !memcmp(n->combo, p->nodes[best].combo, sizeof n->combo);
+        }
+        m->node[i].key = key;
+    }
+}
+
+// 這個鍵現在按下去是不是組合鍵
+static bool combo_takes(const profile_t *p, const kmlink_state_t *in, uint8_t code)
+{
+    for (int i = 0; i < p->node_count; i++) if (p->nodes[i].code == code && combo_held(&p->nodes[i], in) > 0) return true;
+    return false;
+}
+
 static void step_nodes(mapper_t *m, const profile_t *p, const kmlink_state_t *in, int32_t wheel, uint32_t now)
 {
+    step_combo(m, p, in, wheel);
     scan_slots(m, now);                                  // 先記下上一圈按著的手指，這一圈放開的才認得出來
     // 先處理抬起，再處理按下
     for (int pass = 0; pass < 2; pass++) {
         for (int i = 0; i < p->node_count; i++) {
             const profile_node_t *n = &p->nodes[i];
             bool is_wheel = n->code == CODE_WHEEL_UP || n->code == CODE_WHEEL_DOWN;
-            bool down = is_wheel ? (n->code == CODE_WHEEL_UP ? wheel > 0 : wheel < 0) : mapper_code_down(in, n->code);
+            bool down = m->node[i].fire;
             int8_t *slot = &m->node[i].slot;
             uint32_t age = now - m->node[i].start_ms;
             bool flagged = n->type == NODE_HOLD && (n->flags & NF_MASK) && !is_wheel;
@@ -1744,6 +1782,9 @@ void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint
     // 切換鍵按一下顯示游標，再按一下隱藏（cursor_hold：按住顯示、放開隱藏）；懸浮窗不在時不顯示。游標期間左鍵只控制游標觸點。
     // 懸浮窗心跳短暫中斷（cursor_enabled 暫時為 false）只先藏起來，恢復後在原位置重新出現；真的關掉由呼叫端清 cursor_on。
     bool toggle = mapper_code_down(in, p->toggle_code);
+    if (!toggle) m->toggle_eaten = false;
+    else if (!m->toggle_prev && !m->toggle_eaten) m->toggle_eaten = combo_takes(p, in, p->toggle_code);
+    toggle = toggle && !m->toggle_eaten;
     if (p->cursor_hold) {
         if (toggle != m->toggle_prev && m->game_mode) {
             if (toggle) m->cursor_fresh = true;               // 每次按下都從設定的位置出現

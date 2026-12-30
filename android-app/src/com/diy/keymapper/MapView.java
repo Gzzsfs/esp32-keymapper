@@ -51,7 +51,7 @@ final class MapView extends View {
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(ui.dark ? 0xFFE9EAF0 : 0xFF2A2C35);
             c.drawCircle(n.x * w, n.y * h, 10 * d, paint);
-            String s = n.code == 0 ? "?" : Keys.name(n.code);
+            String s = n.code == 0 ? "?" : n.keyName();
             paint.setColor(ui.dark ? 0xFF15161C : 0xFFFFFFFF);
             paint.setTextAlign(Paint.Align.CENTER);
             paint.setTextSize(11 * d);
