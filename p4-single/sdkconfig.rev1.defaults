@@ -1,0 +1,8 @@
+# ESP32-P4 v1.x（實測 v1.3）專用覆蓋設定。
+# 預設 sdkconfig.defaults 編出來是給 v3.x 用的；v1.x 與 v3.x 二進位不相容，不能共用同一份固件。
+# 用法（務必用獨立建置目錄 -B，否則會污染預設的 sdkconfig）：
+#   idf.py -B build-p4v1 -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.rev1.defaults" build
+# 這個檔名不是 sdkconfig.defaults*，IDF 不會自動載入，只有上面明確指定時才會生效。
+# 結果：min_chip_rev_full=100 (v1.0)、max_chip_rev_full=199 (v1.99)，v1.3 落在支援區間內。
+CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
+CONFIG_ESP32P4_REV_MIN_100=y

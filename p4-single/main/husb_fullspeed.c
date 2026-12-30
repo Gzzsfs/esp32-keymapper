@@ -14,7 +14,7 @@
 #include "hal/usb_dwc_ll.h"
 #include "soc/usb_utmi_struct.h"
 
-void __real_usb_dwc_hal_init(usb_dwc_hal_context_t *hal, int port_id);
+void __real_usb_dwc_hal_init_with_config(usb_dwc_hal_context_t *hal, int port_id, const usb_dwc_hal_config_t *config);
 void __real_usb_dwc_hal_core_soft_reset(usb_dwc_hal_context_t *hal);
 
 static bool lock_full_speed(usb_dwc_hal_context_t *hal)
@@ -25,9 +25,9 @@ static bool lock_full_speed(usb_dwc_hal_context_t *hal)
     return hal->dev->hcfg_reg.fslssupp;
 }
 
-void __wrap_usb_dwc_hal_init(usb_dwc_hal_context_t *hal, int port_id)
+void __wrap_usb_dwc_hal_init_with_config(usb_dwc_hal_context_t *hal, int port_id, const usb_dwc_hal_config_t *config)
 {
-    __real_usb_dwc_hal_init(hal, port_id);
+    __real_usb_dwc_hal_init_with_config(hal, port_id, config);
     if (lock_full_speed(hal)) ESP_EARLY_LOGI("husb", "USB 主機鎖在全速（擴展塢也用全速連）");
     else ESP_EARLY_LOGE("husb", "鎖定全速失敗");
     ESP_EARLY_LOGI("husb", "低速前導 %s", USB_UTMI.fc_06.pre_hphy_lsie ? "開" : "沒開成");
