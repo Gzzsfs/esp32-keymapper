@@ -373,10 +373,11 @@ bool app_set_ios(bool on)
 
 // Windows 程式（COM 口文字指令）或 APP（USB 廠商請求）要求換模式；-1 = 沒有。主迴圈存檔後重新開機
 static volatile int8_t want_mode = -1;
-static volatile bool want_download;
+static volatile bool want_download, want_reboot;
 
 void app_request_mode(bool ios) { want_mode = ios; }
 void app_request_download(void) { want_download = true; }
+void app_request_restart(void) { want_reboot = true; }
 
 // 進 ROM 下載模式（APP 燒錄）：USB 口從 TinyUSB（USB-OTG）換回內建的 USB-Serial-JTAG，
 // 設「強制下載開機」再軟重啟，ROM 就從同一個 USB 口提供下載（作法同 Arduino 的 usb_persist_restart）
@@ -406,14 +407,14 @@ static void apply_mode_request(void)
 {
     if (want_download) enter_download();
     int8_t m = want_mode;
-    if (m < 0) return;
+    if (m < 0 && !want_reboot) return;
     want_mode = -1;
-    if (m == usb_ios()) { ESP_LOGI(TAG, "要求換成 %s，已經是了", m ? "iOS" : "Android"); return; }
-    if (!app_set_ios(m)) return;
+    if (m == usb_ios() && !want_reboot) { ESP_LOGI(TAG, "要求換成 %s，已經是了", m ? "iOS" : "Android"); return; }
+    if (m >= 0 && m != usb_ios() && !app_set_ios(m)) return;
     xSemaphoreTake(lock, portMAX_DELAY);
     mapper_release(&mapper);
     xSemaphoreGive(lock);
-    ESP_LOGI(TAG, "換輸出模式，重新開機");
+    ESP_LOGI(TAG, "%s，重新開機", want_reboot ? "APP 改了 USB 識別" : "換輸出模式");
     vTaskDelay(pdMS_TO_TICKS(100));
     usb_disconnect();
     vTaskDelay(pdMS_TO_TICKS(300));

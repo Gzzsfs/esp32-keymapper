@@ -294,28 +294,32 @@ static void apply_wifi(void)
     esp_wifi_set_inactive_time(WIFI_IF_AP, 60);
 }
 
-// 改密碼：先回覆網頁，稍後才在 wifi_task 套用（套用時所有連線會斷開）
+// 改密碼（網頁和 APP 共用）：先回覆，稍後才在 wifi_task 套用（套用時所有連線會斷開）
+const char *web_ssid(void) { return ssid; }
+
+bool web_set_pass(const uint8_t *s, uint16_t n)
+{
+    if (n < 8 || n > 63) return false;
+    for (int i = 0; i < n; i++) if (s[i] < 0x20 || s[i] > 0x7E) return false;
+    char text[64];
+    memcpy(text, s, n);
+    text[n] = 0;
+    nvs_handle_t h;
+    if (nvs_open("wifi", NVS_READWRITE, &h) != ESP_OK) return false;
+    bool ok = nvs_set_str(h, "pass", text) == ESP_OK && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    if (!ok) return false;
+    memcpy(pass, text, n + 1);
+    want_config = true;
+    ESP_LOGI(TAG, "Wi-Fi 密碼已更改");
+    return true;
+}
+
 static esp_err_t post_wifi(httpd_req_t *r)
 {
     uint8_t buf[64];
-    int n = read_body(r, buf, sizeof buf - 1);
-    bool ok = n >= 8 && n <= 63;
-    for (int i = 0; ok && i < n; i++) ok = buf[i] >= 0x20 && buf[i] <= 0x7E;
-    if (ok) {
-        nvs_handle_t h;
-        ok = nvs_open("wifi", NVS_READWRITE, &h) == ESP_OK;
-        if (ok) {
-            buf[n] = 0;
-            ok = nvs_set_str(h, "pass", (char *)buf) == ESP_OK && nvs_commit(h) == ESP_OK;
-            nvs_close(h);
-        }
-        if (ok) {
-            memcpy(pass, buf, n + 1);
-            want_config = true;
-            ESP_LOGI(TAG, "Wi-Fi 密碼已更改");
-        }
-    }
-    return send_json(r, ok ? "{\"ok\":1}" : "{\"ok\":0}");
+    int n = read_body(r, buf, sizeof buf);
+    return send_json(r, n > 0 && web_set_pass(buf, n) ? "{\"ok\":1}" : "{\"ok\":0}");
 }
 #endif
 
@@ -527,6 +531,7 @@ static void wifi_set(bool on)
 {
     if (on == wifi_on) return;
     if (on && !net_init()) { wifi_failed = true; return; }
+    if (on) apply_wifi();                   // 熱點關著時改的密碼（APP）在這裡套用
     esp_err_t err = on ? esp_wifi_start() : esp_wifi_stop();
     if (err != ESP_OK) { ESP_LOGE(TAG, "Wi-Fi %s失敗：%s", on ? "打開" : "關閉", esp_err_to_name(err)); wifi_failed |= on; return; }
     if (on) {
@@ -554,7 +559,7 @@ static void wifi_task(void *arg)
         if (want_on) { want_on = false; wifi_set(true); }
         ota_confirm(wifi_on, wifi_failed);
         if (want_off) { want_off = false; vTaskDelay(pdMS_TO_TICKS(300)); wifi_set(false); }   // 先讓回覆送出去
-        if (want_config) { want_config = false; vTaskDelay(pdMS_TO_TICKS(300)); apply_wifi(); }
+        if (want_config) { want_config = false; vTaskDelay(pdMS_TO_TICKS(300)); if (wifi_on) apply_wifi(); }
         if (want_restart) {
             if (served) ota_accept();
             ESP_LOGI(TAG, "重新開機（熱點會自動打開）");

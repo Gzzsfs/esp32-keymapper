@@ -115,6 +115,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         update = Update.get(this);
         ui = new Ui(this, Ui.night(this), true);          // iOS 設定 App 樣式：素色背景、分組清單，跟隨系統深淺色
         updateStill = b != null && b.getBoolean("veil");
+        backupData = b == null ? null : b.getByteArray("backup");
         tab = b == null ? 0 : Math.max(0, Math.min(TABS - 1, b.getInt("tab")));
         setContentView(layout());
         int f = View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION;
@@ -207,7 +208,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         catch (Exception e) { return "?"; }
     }
 
-    @Override protected void onSaveInstanceState(Bundle b) { super.onSaveInstanceState(b); b.putInt("tab", tab); b.putBoolean("veil", updateCover != null); }
+    @Override protected void onSaveInstanceState(Bundle b) { super.onSaveInstanceState(b); b.putByteArray("backup", backupData); b.putInt("tab", tab); b.putBoolean("veil", updateCover != null); }
     @Override protected void onResume() { super.onResume(); build(); if (veil != null) veil.refresh(); if (grow != null) shrinkSoon(); usb.add(this); flash.add(flashListener); usb.connect(true); update.changed = this::showUpdate; update.check(false); h.post(tick); moveCheck(); }
     @Override protected void onPause() { if (!grown) dropGrow(); h.removeCallbacksAndMessages(null); usb.remove(this); flash.remove(flashListener); update.changed = null; waiting = false; super.onPause(); }
     @Override public void onBackPressed() {
@@ -678,9 +679,12 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         coverList = ui.column();
         coverList.setClipChildren(false);
         l.addView(coverList, Ui.lp(-1, -2, 0));
-        TextView t = ui.text("點卡片使用這套鍵位，點右上的圖示改名、複製、刪除或調整設定。", 15, ui.sub, false);
-        t.setPadding(ui.px(16), ui.px(12), ui.px(16), 0);
+        TextView t = ui.text("點卡片使用這套鍵位，點右上的圖示改名、複製、備份、刪除或調整設定。", 15, ui.sub, false);
+        t.setPadding(ui.px(16), ui.px(12), ui.px(16), ui.px(16));
         l.addView(t);
+        Ui.Group more = ui.group(l, null);
+        actionRow(more, "匯入備份", ui.accent, this::importBackup);
+        ui.footer(l, "選 APP 或板子網頁下載的備份檔，會新增成一套鍵位，現有的不變。");
         sc.addView(l, new FrameLayout.LayoutParams(-1, -2));
         sc.setPadding(under.getPaddingLeft(), 0, under.getPaddingRight(), 0);
         cover.addView(sc, new FrameLayout.LayoutParams(under.getLayoutParams()));
@@ -798,6 +802,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
             closeSheet(0);
             choose(at);
         });
+        actionRow(g, "下載備份", ui.accent, () -> backup(p));
         if (store.profiles.size() > 1) actionRow(g, "刪除", ui.danger, () -> delete(p));
         ui.groupColor = ui.card;
     }
@@ -1493,6 +1498,10 @@ public class MainActivity extends Activity implements UsbLink.Listener {
                 + (store.measuredTurn == 0 ? "" : "，目前量到要轉 " + store.measuredTurn * 90 + "°")
                 + "。量不對就手動逐個試，直到滑鼠往上、視角也往上，再進編輯按一次保存。");
 
+        boardBox = ui.column();
+        l.addView(boardBox, Ui.lp(-1, -2, 0));
+        fillBoard(true);
+
         g = ui.group(l, "外接顯示器");
         ui.link(g, R.drawable.ic_phone, BLUE, "校準紀錄", null, this::showScreen);
         ui.footer(l, "用 HDMI 投屏時，懸浮球要開著，APP 會自動校準觸控位置。投屏請用鏡像，不要用桌面模式。位置不對的話，把校準紀錄複製給我們。");
@@ -1515,6 +1524,124 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         });
         ui.footer(l, Update.NOTICE);
         aboutText();
+    }
+
+    // ------------------------------------------------------------ 板子上的設定（和網頁的「USB 識別」「Wi-Fi」同一份）
+
+    private LinearLayout boardBox, boardApply;
+    private String boardShown = "";
+    private int idWant = -1;                             // 改了還沒套用的 USB 識別開關，-1 = 沒改
+
+    /** 名稱和網頁相同；bit 順序同固件 usbid.h 的 ID_*。 */
+    private static final String[] USB_ID = {"每次插電換新序號", "每次插電換產品名", "每次插電換製造商尾碼", "每次插電換介面名稱", "每次插電換設備版本末位", "上電隨機選用 VID / PID 配對"};
+    private static final int[] USB_ID_ORDER = {1, 0, 2, 3, 4, 5};
+
+    /** 連線狀態或板子上的值變了才重畫，免得每秒重建把正在按的開關打斷。 */
+    private void fillBoard(boolean force) {
+        if (boardBox == null) return;
+        boolean ready = usb.boardSet && usb.usbId >= 0;
+        if (!ready && !usb.connected()) idWant = -1;     // 拔掉了：沒套用的不留到下一塊板
+        String key = usb.connected() + "/" + usb.name() + "/" + usb.fw + "/" + usb.boardSet + "/" + usb.usbId + "/" + usb.usbIdPairs + "/" + usb.ssid;
+        if (!force && key.equals(boardShown)) return;
+        boardShown = key;
+        boardBox.removeAllViews();
+        if (!ready) {
+            Ui.Group g = ui.group(boardBox, "USB 識別");
+            ui.row(g, R.drawable.ic_chip, GRAY, !usb.connected() ? "接上板子後顯示" : usb.fw >= 0 && !usb.boardSet ? "板子固件要更新" : "正在讀取…");
+            ui.footer(boardBox, usb.connected() && usb.fw >= 0 && !usb.boardSet ? "這版固件還不能用 APP 改，到「燒錄」更新後就會出現。現在要改可以用板子的網頁。" : "六個開關存在板子上，和板子網頁的「USB 識別」是同一份。");
+            return;
+        }
+        int want = idWant < 0 ? usb.usbId : idWant;
+        Ui.Group g = ui.group(boardBox, "USB 識別");
+        for (int bit : USB_ID_ORDER) {
+            if (bit == 5 && usb.usbIdPairs < 2) continue;
+            ui.toggle(g, USB_ID[bit], null, (want >> bit & 1) != 0, on -> {
+                int v = idWant < 0 ? usb.usbId : idWant;
+                v = on ? v | 1 << bit : v & ~(1 << bit);
+                idWant = v == usb.usbId ? -1 : v;
+                boardApply.setVisibility(idWant < 0 ? View.GONE : View.VISIBLE);   // 不重畫整組，開關的動畫才不會斷
+            });
+        }
+        ui.footer(boardBox, "和板子網頁的「USB 識別」是同一份，平常全部打開就好。改完要按「套用並重新開機」才生效。");
+        boardApply = ui.column();
+        boardApply.setPadding(0, ui.px(12), 0, 0);
+        boardApply.setVisibility(idWant < 0 ? View.GONE : View.VISIBLE);
+        boardBox.addView(boardApply, Ui.lp(-1, -2, 0));
+        actionRow(ui.group(boardApply, null), "套用並重新開機", ui.accent, () -> {
+            int send = idWant;
+            new AlertDialog.Builder(this).setTitle("套用 USB 識別？").setMessage(usb.name() + " 會重新開機，手機可能要重新授權 USB。鍵位會保留。")
+                    .setNegativeButton("取消", null).setPositiveButton("套用", (d, w) -> { if (usb.connected()) usb.sendUsbId(send); else toast("板子沒有連接，還沒套用"); }).show();
+        });
+        if (usb.ssid.isEmpty()) return;
+        g = ui.group(boardBox, "Wi-Fi 熱點");
+        ui.row(g, R.drawable.ic_cloud, BLUE, "熱點").addView(ui.text(usb.ssid, 15, ui.sub, false));
+        actionRow(g, "更改密碼", ui.accent, this::changeWifi);
+        ui.footer(boardBox, "S3-B 網頁版用的熱點，按一下板上的 BOOT 打開。忘記密碼時可以在這裡直接改。");
+    }
+
+    private void changeWifi() {
+        EditText e = new EditText(this);
+        e.setHint("8 到 63 個英文、數字或符號");
+        e.setSingleLine();
+        e.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+        FrameLayout box = new FrameLayout(this);
+        box.setPadding(ui.px(20), ui.px(8), ui.px(20), 0);
+        box.addView(e);
+        new AlertDialog.Builder(this).setTitle("新的熱點密碼").setView(box).setNegativeButton("取消", null).setPositiveButton("更改", (d, w) -> {
+            String s = e.getText().toString();
+            if (!s.matches("[\\x20-\\x7E]{8,63}")) toast("密碼要 8 到 63 個英文、數字或符號，沒有更改");
+            else if (!usb.connected()) toast("板子沒有連接，沒有更改");
+            else usb.sendWifi(s);
+        }).show();
+    }
+
+    @Override public void onUsbIdResult(int r) {
+        idWant = -1;
+        toast(r == 1 ? "已存到 " + usb.name() + "，板子重新開機中" : "沒有存好，請再試一次");
+        fillBoard(true);
+    }
+
+    @Override public void onWifiResult(int r) { toast(r == 1 ? "熱點密碼已更改，下次連線用新密碼" : "熱點密碼沒有改成功，請再試一次"); }
+
+    // ------------------------------------------------------------ 備份（和網頁的 keymap.bin 同一種檔案）
+
+    private static final int SAVE_BACKUP = 21, OPEN_BACKUP = 22;
+    private byte[] backupData;                           // 等使用者選好位置的內容
+
+    private void backup(Profile p) {
+        backupData = p.toFull();
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream")
+                .putExtra(Intent.EXTRA_TITLE, p.name.replaceAll("[\\\\/:*?\"<>|]", "_") + ".bin");
+        try { startActivityForResult(i, SAVE_BACKUP); } catch (android.content.ActivityNotFoundException e) { toast("這台手機沒有檔案管理，不能存檔"); }
+    }
+
+    private void importBackup() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+        try { startActivityForResult(i, OPEN_BACKUP); } catch (android.content.ActivityNotFoundException e) { toast("這台手機沒有檔案管理，不能選檔"); }
+    }
+
+    @Override protected void onActivityResult(int code, int result, Intent data) {
+        super.onActivityResult(code, result, data);
+        android.net.Uri u = result == RESULT_OK && data != null ? data.getData() : null;
+        byte[] out = backupData;
+        if (code == SAVE_BACKUP) backupData = null;
+        if (u == null) return;
+        if (code == SAVE_BACKUP && out != null) {
+            try (java.io.OutputStream o = getContentResolver().openOutputStream(u, "wt")) { o.write(out); toast("備份已存好"); }
+            catch (Exception e) { toast("備份沒有存好，請換一個位置再試"); }
+        } else if (code == OPEN_BACKUP) {
+            Profile p = null;
+            try (java.io.InputStream in = getContentResolver().openInputStream(u)) { p = Profile.fromBackup(in); } catch (Exception e) { android.util.Log.w("keymapper", "讀不到備份", e); }
+            if (p == null) { toast("這不是鍵位備份檔"); return; }
+            Profile q = p;
+            root.post(() -> ask("匯入成新的一套鍵位", "匯入的鍵位", n -> {   // 等畫面重建完再問名稱
+                q.name = n;
+                store.profiles.add(q);
+                store.save();                            // 呼出游標的鍵跟著手機的（所有遊戲共用）
+                if (cover != null) pick(store.profiles.size() - 1); else choose(store.profiles.size() - 1);
+                toast("已匯入，按「寫入」送到板子");
+            }));
+        }
     }
 
     // ------------------------------------------------------------ 更新
@@ -1909,9 +2036,11 @@ public class MainActivity extends Activity implements UsbLink.Listener {
     private void readBack() {
         byte[] b = usb.board();
         if (b == null || !store.current().adopt(b)) { toast("讀不懂 " + usb.name() + " 上的鍵位"); return; }
+        Profile q = Profile.fromBytes(b);
+        boolean cursor = q != null && store.takeCursor(q);
         store.save();
         build();
-        toast("已讀回網頁改過的鍵位");
+        toast(cursor ? "已讀回網頁改過的鍵位，呼出游標改成「" + Keys.name(store.toggleCode) + "」" + (store.cursorHold ? "按住顯示" : "按一下切換") + "，所有遊戲共用" : "已讀回網頁改過的鍵位");
     }
 
     @Override public void onProfileResult(int r) {
@@ -1953,6 +2082,7 @@ public class MainActivity extends Activity implements UsbLink.Listener {
         updateCurve();
         updateHand();
         updateFw();
+        fillBoard(false);
         String s = usb.describe();
         int cut = s.indexOf('。');
         String first = cut < 0 ? s : s.substring(0, cut), rest = cut < 0 ? "" : s.substring(cut + 1);

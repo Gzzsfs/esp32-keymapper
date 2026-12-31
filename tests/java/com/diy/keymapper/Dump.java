@@ -130,6 +130,11 @@ public class Dump {
         check(phone.name.equals("手機") && phone.lookW == .4f && !phone.lookOn);
         check(phone.nodes.get(5).size == .05f && phone.nodes.get(0).size == Profile.SIZE);   // 刪掉一個按鍵後，多功能鍵的大小仍沿用
         check(!phone.adopt(bad) && phone.name.equals("手機"));
+        // 備份檔：APP 和網頁存的都讀得回，別的檔案（空的、太大、截斷）不收
+        byte[] file = f6.toFull();
+        Profile back = Profile.fromBackup(new java.io.ByteArrayInputStream(file));
+        check(back != null && java.util.Arrays.equals(back.toFull(), file) && Profile.fromBackup(new java.io.ByteArrayInputStream(f6.toBytes())) != null);
+        for (int len : new int[]{0, 20, file.length - 1, 4096, 90000}) check(Profile.fromBackup(new java.io.ByteArrayInputStream(java.util.Arrays.copyOf(file, len))) == null);
         // 呼出游標的按鍵在 APP 設定裡全域保存，讀回時不被板子上的蓋掉
         Profile other = new Profile(); other.copyFrom(p); other.toggleCode = 0x3A;
         phone.toggleCode = 0x2B;

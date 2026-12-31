@@ -7,6 +7,9 @@
 #include "hand.h"
 #include "tinyusb.h"
 #include "version.h"
+#include "usbid.h"
+#include "usb_pairs.h"
+#include "web.h"
 
 static QueueHandle_t key_events;
 static volatile uint8_t cursor_ms = 4;          // 送出游標位置的間隔，預設 120 幀 × 2
@@ -104,7 +107,7 @@ static void handle(uint8_t cmd, const uint8_t *d, uint16_t len)
         for (int i = 0; i < 4; i++) r[4 + i] = (uint32_t)FW_BUILD >> 8 * i;
         r[8] = app_on_diag();
         app_joy_rev(r + 9);
-        r[11] = 1;                              // 鍵位後面可以接編輯資料
+        r[11] = 1 | 2;                          // 鍵位後面可以接編輯資料、有板子設定的指令
         send_frame(0x84, r, sizeof r);
         break;
     }
@@ -127,6 +130,33 @@ static void handle(uint8_t cmd, const uint8_t *d, uint16_t len)
             (uint8_t)jc[6], (uint8_t)jc[7],
         };
         send_frame(0x93, r, sizeof r);
+        break;
+    }
+    case APP_GET_BOARD: {
+        uint8_t r[3 + 32] = {app_usb_options(), ID_COUNT, USB_PAIR_COUNT};
+        uint16_t n = 3;
+#ifndef KM_SINGLE
+        const char *name = web_ssid();
+        while (*name && n < sizeof r) r[n++] = *name++;
+#endif
+        send_frame(0x94, r, n);
+        break;
+    }
+    case APP_SET_USB_ID: {
+        uint8_t ok = len == 1 && d[0] < ID_BIT(ID_COUNT);
+        const unsigned now = app_usb_options();
+        for (unsigned i = 0; ok && i < ID_COUNT; i++)
+            if ((d[0] ^ now) & ID_BIT(i)) ok = app_set_usb_option(i, d[0] & ID_BIT(i));
+        send_frame(0x95, &ok, 1);
+        if (ok && d[0] != now) app_request_restart();
+        break;
+    }
+    case APP_SET_WIFI: {
+        uint8_t ok = 0;
+#ifndef KM_SINGLE
+        ok = web_set_pass(d, len);
+#endif
+        send_frame(0x96, &ok, 1);
         break;
     }
     case APP_SET_ROTATION:

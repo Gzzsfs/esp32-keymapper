@@ -80,6 +80,16 @@ final class Store {
         save();
     }
 
+    /** 讀回網頁改過的鍵位時，呼出游標的按鍵和方式也照板子的；所有遊戲共用，所以一起換。回傳有沒有變。 */
+    boolean takeCursor(Profile board) {
+        int c = board.toggleCode;
+        if (c == 0 || c == Keys.MOUSE_LEFT || c >= 0xF5) c = toggleCode;   // 這幾個鍵不能用，留著手機的
+        boolean change = c != toggleCode || board.cursorHold != cursorHold;
+        toggleCode = c;
+        cursorHold = board.cursorHold;
+        return change;
+    }
+
     void save() {
         try {
             JSONArray a = new JSONArray();

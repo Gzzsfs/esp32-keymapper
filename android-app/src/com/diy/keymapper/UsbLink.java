@@ -19,7 +19,8 @@ final class UsbLink {
     /** S3-B 在 iPhone 模式時的 PID（沒有給 APP 的通道）。APP 看到它就送廠商請求把板子切回 Android，板子會重新開機。 */
     static final int PID_IOS = 0x4015, REQ_SET_MODE = 0x4D, REQ_DOWNLOAD = 0x44;
     static final int SET_PROFILE = 1, GET_PROFILE = 2, SET_EDIT = 3, PING = 4, SET_ROTATION = 5, CURSOR_ENABLE = 6, CURSOR_RATE = 7, SET_HAND = 8, GET_HAND = 9,
-            SET_PANEL = 10, PROBE = 11, SET_JOY_CFG = 0x10, GET_JOY_CFG = 0x11;
+            SET_PANEL = 10, PROBE = 11, SET_JOY_CFG = 0x10, GET_JOY_CFG = 0x11,
+            GET_BOARD = 0x12, SET_USB_ID = 0x13, SET_WIFI = 0x14;
     private static final String PERMISSION = "com.diy.keymapper.USB_PERMISSION";
 
     interface Listener {
@@ -30,6 +31,8 @@ final class UsbLink {
         default void onHandResult(int result) {}
         default void onJoyCfg(byte[] data) {}
         default void onJoyResult(int result) {}
+        default void onUsbIdResult(int result) {}
+        default void onWifiResult(int result) {}
     }
 
     private static UsbLink instance;
@@ -54,6 +57,9 @@ final class UsbLink {
     private int joyRev = -1;                             // 板上的輪盤曲線參數版本
     private byte[] boardJoy, joyPending;                 // 板上的 10-byte 輪盤曲線參數與正在寫入的參數
     private boolean joySynced;
+    boolean boardSet;                                    // 固件有板子設定的指令（2026123101 起）
+    int usbId = -1, usbIdPairs;                          // USB 識別六個開關（bit 順序同 usbid.h 的 ID_*）、配對組數；-1 = 還不知道
+    String ssid = "";                                    // S3-B 的熱點名稱，P4 沒有
 
     private static final class Session {
         UsbDevice device;
@@ -264,7 +270,8 @@ final class UsbLink {
         proto = -1; fw = -1; handId = -1; handSynced = false; handPending = null;
         joyRev = -1; boardJoy = joyPending = null; joySynced = false;
         board = pending = null;
-        fullProfile = false;
+        fullProfile = boardSet = false;
+        usbId = -1; ssid = "";
         if (s != null) s.closed = true;             // 讀取執行緒負責釋放
         status();
     }
@@ -282,13 +289,16 @@ final class UsbLink {
         if (session != null && board == null) sendGetProfile();
     }
 
-    /** 2026122803 以後的固件，鍵位後面接著編輯資料（按鍵大小等），要說明才會給；舊固件和 RP2350 不帶內容 */
+    /** 2026122803 以後的固件，鍵位後面接著編輯資料（按鍵大小等），要說明才會給；舊固件不帶內容 */
     private void sendGetProfile() { if (fullProfile) send(GET_PROFILE, (byte) 1); else send(GET_PROFILE); }
 
     void sendProfile(Profile p) {
         pending = fullProfile ? p.toFull() : p.toBytes();
         send(SET_PROFILE, pending);
     }
+
+    void sendUsbId(int mask) { send(SET_USB_ID, (byte) mask); }
+    void sendWifi(String pass) { send(SET_WIFI, pass.getBytes(java.nio.charset.StandardCharsets.US_ASCII)); }
 
     boolean handSupported() { return proto >= 2; }
     boolean panelSupported() { return proto >= 3; }
@@ -383,6 +393,8 @@ final class UsbLink {
             diag = d.length >= 9 ? d[8] & 0xFF : 0;
             boolean full = d.length >= 12 && (d[11] & 1) != 0;
             if (full && !fullProfile) { fullProfile = true; if (pending == null) sendGetProfile(); }   // 連線時先問到的那份沒有編輯資料，重問一次
+            boardSet = d.length >= 12 && (d[11] & 2) != 0;
+            if (boardSet && usbId < 0) send(GET_BOARD);
             fw = d.length >= 8 ? (d[4] & 255) | (d[5] & 255) << 8 | (d[6] & 255) << 16 | (d[7] & 255) << 24 : 0;
             if (proto >= 2 && handId < 0) send(GET_HAND);
             if (d.length >= 4) {                        // 舊韌體只回兩個 byte
@@ -402,6 +414,14 @@ final class UsbLink {
             }
             for (Listener l : listeners) l.onStatus();
         }
+        else if (cmd == 0x94 && d.length >= 3) {
+            usbId = d[0] & 0xFF;
+            usbIdPairs = d[2] & 0xFF;
+            ssid = new String(d, 3, d.length - 3, java.nio.charset.StandardCharsets.US_ASCII);
+            for (Listener l : listeners) l.onStatus();
+        }
+        else if (cmd == 0x95 && d.length >= 1) { usbId = -1; for (Listener l : listeners) l.onUsbIdResult(d[0]); }   // 重新問一次板子上存的
+        else if (cmd == 0x96 && d.length >= 1) for (Listener l : listeners) l.onWifiResult(d[0]);
         else if (cmd == 0x92 && d.length >= 1) {
             if (d[0] != 0 && joyPending != null) {
                 boardJoy = joyPending;

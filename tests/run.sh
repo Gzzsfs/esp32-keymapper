@@ -17,6 +17,8 @@ cc $F -Itouch-side/main tests/test_phone_link.c -o "$O/l" && "$O/l"
 cc $F -Itouch-side/main tests/test_map_schedule.c -o "$O/schedule"
 "$O/schedule"
 cc $F -Itouch-side/main tests/test_usbid.c touch-side/main/usbid.c -o "$O/u" && "$O/u"
+sed -n '/^static void handle(uint8_t cmd/,/^}/p' touch-side/main/applink.c > "$O/handle.inc"
+cc $F -DKM_SINGLE=1 -I"$O" -Itouch-side/main tests/test_app_board.c common/mapper/profile.c -lm -o "$O/board" && "$O/board"
 J=.tools/android/jdk/Contents/Home/bin
 $J/javac -encoding UTF-8 -d "$O/j" android-app/src/com/diy/keymapper/Profile.java android-app/src/com/diy/keymapper/Keys.java android-app/src/com/diy/keymapper/Hand.java android-app/src/com/diy/keymapper/Panel.java tests/java/com/diy/keymapper/Dump.java tests/java/com/diy/keymapper/PanelCheck.java android-app/src/com/diy/keymapper/Signed.java android-app/src/com/diy/keymapper/Fetch.java tests/java/com/diy/keymapper/UpdateCheck.java android-app/src/com/diy/keymapper/BoardId.java android-app/src/com/diy/keymapper/UsbPairs.java tests/java/com/diy/keymapper/BoardIdCheck.java tests/java/com/diy/keymapper/P4UsbCheck.java
 $J/java -cp "$O/j" com.diy.keymapper.BoardIdCheck
