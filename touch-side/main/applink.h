@@ -7,7 +7,7 @@ enum {
     APP_SET_PROFILE = 0x01,    // 內容 = profile 二進位；回覆 81 [1=成功 0=格式錯誤 2=已套用但存檔失敗]
     APP_GET_PROFILE = 0x02,    // 回覆 82 [profile 二進位，可能為空]。內容 [1] = 連後面的編輯資料一起要；舊 APP 不帶內容，只給它認得的那段
     APP_SET_EDIT    = 0x03,    // [0/1] 編輯模式：停止觸控，並回報按鍵
-    APP_PING        = 0x04,    // 回覆 84 [協議版本, 旗標, 鍵位版本, 最後寫入者, 固件版本（4 byte 小端，見 version.h；2026-12-14 第 2 版起）, 沒偵測到鍵鼠的原因（kmlink.h 的 KMLINK_D_*，2026121509 起）, 輪盤參數版本, 最後寫入者, 能力（bit0 = 鍵位後面可以接編輯資料，2026122803 起）]；編輯模式需每秒 ping，否則 3 秒後自動退出
+    APP_PING        = 0x04,    // 回覆 84 [協議版本, 旗標, 鍵位版本, 最後寫入者, 固件版本（4 byte 小端，見 version.h；2026-12-14 第 2 版起）, 沒偵測到鍵鼠的原因（kmlink.h 的 KMLINK_D_*，2026121509 起）, 輪盤參數版本, 最後寫入者, 能力（bit0 = 鍵位後面可以接編輯資料，2026122803 起；bit1 = 有 GET_BOARD／SET_USB_ID／SET_WIFI，2026123101 起）]；編輯模式需每秒 ping，否則 3 秒後自動退出
                                // 鍵位版本每次寫入加一（開機時隨機），變了就重新 GET_PROFILE；寫入者 1 = APP，2 = 網頁，0 = 不知道
     APP_SET_ROTATION = 0x05,   // [0..3] 螢幕方向改變時由 APP 通知
     APP_CURSOR_ENABLE = 0x06, // 懸浮窗每秒續期，0 關閉
@@ -18,6 +18,9 @@ enum {
     APP_PROBE       = 0x0B,    // 內容 = 1..4 個點 [x, y]（各 uint16 小端，觸控螢幕的原始座標 0..65535）。放開所有手指，依序各點一下，APP 由實際落點算出換算方式
     APP_SET_JOY_CFG = 0x10,    // 內容 = 10 byte [風格, 游走%, 偏角°, 不規則%, 速度%, 斜跑±°, 延遲ms低8位, 延遲ms高8位, 曲線算法, 速度隨機%]；回覆 92 [1=成功 0=格式錯誤 2=已套用但存檔失敗]
     APP_GET_JOY_CFG = 0x11,    // 回覆 93 [10 byte 同上]
+    APP_GET_BOARD   = 0x12,    // 回覆 94 [USB 識別開關（bit = usbid.h 的 ID_*）, 開關數, 配對組數, 熱點名稱（P4 沒有熱點，不帶）]
+    APP_SET_USB_ID  = 0x13,    // [USB 識別開關] 全部六個一起；回覆 95 [1=已存檔，有變動就重新開機套用 0=格式錯誤或存檔失敗]
+    APP_SET_WIFI    = 0x14,    // 內容 = 熱點新密碼（8 到 63 個可見 ASCII）；回覆 96 [1=成功 0=不合格、存檔失敗或沒有熱點]
     APP_CURSOR = 0x91,        // flags (顯示、按下), x/y 各 16 位小端，遊戲方向
     APP_KEY_EVENT   = 0x90,    // S3-B -> APP：[代碼, 1=按下 0=鬆開]
 };
@@ -63,6 +66,7 @@ void app_request_mode(bool ios);                                                
 // 手機 APP 直接用同一條線燒錄。燒完由 APP 用看門狗重新開機
 #define USB_REQ_DOWNLOAD 0x44
 void app_request_download(void);
+void app_request_restart(void);                                                    // 主迴圈放開手指、斷開 USB 後重新開機
 void app_diag(uint32_t out[6]);                                                    // 斷線、S3-A 重開機、懸浮窗心跳中斷次數、最長斷線 ms、CRC 錯誤、S3-A USB 傳輸錯誤
 void applink_start(void);
 void applink_key_event(uint8_t code, bool down);    // 可從其他任務呼叫

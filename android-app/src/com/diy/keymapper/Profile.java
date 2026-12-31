@@ -301,6 +301,14 @@ final class Profile {
         return p;
     }
 
+    /** 讀備份檔（APP 或網頁下載的 keymap.bin）；不是備份檔回傳 null */
+    static Profile fromBackup(java.io.InputStream in) throws java.io.IOException {
+        byte[] b = new byte[4096];                                // 最長的鍵位不到 2 KB
+        int n = 0;
+        for (int k; n < b.length && (k = in.read(b, n, b.length - n)) > 0; ) n += k;
+        return n == b.length ? null : fromBytes(java.util.Arrays.copyOf(b, n));
+    }
+
     private static Profile fromCore(byte[] b) {
         if (b == null || b.length < 36 || b[0] != 'K' || b[1] != 'M' || b[2] < 1 || b[2] > 4) return null;
         boolean v2 = b[2] >= 2, v3 = b[2] >= 3, v4 = b[2] == 4;

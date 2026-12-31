@@ -29,6 +29,11 @@ function page(brd) {                                    // brd：{ bytes, rev, f
   api.said = said; api.tick = () => api.poll({ r: brd.rev });
   return api;
 }
+// 手機橫放方向：板子的四個方向都要選得到，選項名稱數量要對得上
+{
+  const rot = new Function(cut('const ROT = ', '//') + 'return ROT')(), names = cut('const rotTabs = tabs([', ']').split(',');
+  assert.deepStrictEqual([...rot].sort(), [0, 1, 2, 3]); assert.strictEqual(names.length, 4); assert(html.includes('ROT.indexOf(p.rotation)'));
+}
 const mine = P.defaults();
 mine.rotation = 3; mine.screenW = 2712; mine.screenH = 1220; mine.sensX = 1.5; mine.joyOn = false; mine.joyCodes = [0x52, 0x50, 0x51, 0x4F];
 mine.nodes.push(P.node(P.HOLD, 8, .6, .6)); mine.nodes.forEach(n => n.size = .09);
