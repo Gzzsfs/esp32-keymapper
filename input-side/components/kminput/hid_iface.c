@@ -79,6 +79,7 @@ bool hid_iface_boot_mouse(hid_iface_t *f, const uint8_t *desc, size_t len)
 {
     *f = (hid_iface_t){.mouse = true};
     if (desc && parse_mouse(f, desc, len)) return false;
+    f->guess = true;
     f->layout = BOOT_MOUSE;                                // 看不懂描述符，改用 Boot 格式（側鍵不可用）
     return true;
 }
@@ -123,7 +124,7 @@ bool hid_iface_other(hid_iface_t *f, const uint8_t *desc, size_t len, bool have_
     return f->kbd || f->mouse;
 }
 
-bool hid_iface_input(const hid_iface_t *f, const uint8_t *d, size_t len, hid_state_t *s)
+bool hid_iface_input(hid_iface_t *f, const uint8_t *d, size_t len, hid_state_t *s)
 {
     if (f->kbd) {
         if (f->fixed && len == 8) {
@@ -141,6 +142,12 @@ bool hid_iface_input(const hid_iface_t *f, const uint8_t *d, size_t len, hid_sta
 #endif
     mouse_report_t r;
     if (!f->mouse) return false;
+    if (f->guess) {
+        // 首 byte 可能是 Report ID：1、2、3 會變成左鍵、右鍵、兩鍵一直按著（自動開火）。
+        // ID 不會是 0，所以先等一份首 byte 為 0（沒按鍵）的報告，之後只收同樣長度的
+        if (!f->guess_len && len >= 3 && len <= 64 && !d[0]) f->guess_len = (uint8_t)len;
+        if (!f->guess_len || len != f->guess_len) return false;
+    }
     const mouse_layout_t *m = mouse_decode(&f->layout, d, len, &r) ? &f->layout : NULL;
     for (int k = 0; k < f->extras && !m; k++) if (mouse_decode(&f->extra[k], d, len, &r)) m = &f->extra[k];
     if (!m) return false;

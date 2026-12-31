@@ -216,9 +216,28 @@ static void test_iface(void)
     n = unhex("06ffff0901a10185050901150026ff00750895038102c0", d);
     assert(hid_iface_boot_mouse(&f, d, n) && f.mouse && f.layout.x.size == 8);
     s = (hid_state_t){0};
+    const uint8_t b0[3] = {0};
+    hid_iface_input(&f, b0, 3, &s);                                                          // 先看到首 byte 是 0 才信（見 5b）
     const uint8_t bm[3] = {0x02, 0x05, 0xFB};
     assert(hid_iface_input(&f, bm, 3, &s) && s.buttons == 2 && s.dx == 5 && s.dy == -5);
     assert(hid_iface_boot_mouse(&f, NULL, 0) && f.layout.x.size == 8);                       // 沒有描述符也用 Boot
+
+    // 5b. 標稱鼠標、實際送媒體鍵／電量的介面（2026-12-29 多位用戶左右鍵開火自動觸發，中鍵不會）：
+    // Report ID 1、2、3 不能當成左鍵、右鍵、兩鍵按住；沒有描述符也一樣
+    for (int way = 0; way < 2; way++) {
+        n = unhex("050c0901a10185021500263c0219002a3c02751095018100c00600ff0901a1018501150026ff007508950309018102c0", d);
+        assert(hid_iface_boot_mouse(&f, way ? NULL : d, way ? 0 : n));
+        s = (hid_state_t){0};
+        const uint8_t fake[][4] = {{2, 0xE9, 0, 0}, {2, 0, 0, 0}, {1, 0x55, 0, 0}, {3, 0, 0, 0}, {4, 0, 0, 0}};
+        for (int k = 0; k < 5; k++) for (size_t l = 3; l <= 4; l++)
+            assert(!hid_iface_input(&f, fake[k], l, &s) && !s.buttons && !s.dx && !s.dy);
+        // 真的 Boot 鼠標照常用，夾雜長度不同的狀態報告不影響按鍵
+        const uint8_t go[4] = {0, 3, 0, 0}, hold[4] = {1, 0, 0, 0}, bat[3] = {2, 0x50, 0}, up[4] = {0};
+        assert(hid_iface_input(&f, go, 4, &s) && s.dx == 3 && !s.buttons);
+        assert(hid_iface_input(&f, hold, 4, &s) && s.buttons == 1);
+        assert(!hid_iface_input(&f, bat, 3, &s) && s.buttons == 1);
+        assert(hid_iface_input(&f, up, 4, &s) && !s.buttons);
+    }
 
     // 7. 同一個介面宣告兩種鼠標報告（ID 1、ID 2），實際只送 ID 2：以前只認第一種，認到了但不動
     #define MICE_HEAD(id) 0x05,1,0x09,2,0xA1,1,0x85,id,0x09,1,0xA1,0

@@ -21,6 +21,8 @@ typedef struct {
     mouse_layout_t layout;
     uint8_t extras;           // 除了 layout，還有幾種不同 Report ID 的鼠標報告
     mouse_layout_t extra[HID_MICE - 1];
+    bool guess;               // 看不懂描述符，鼠標照 Boot 格式猜著讀
+    uint8_t guess_len;        // 確認過是 Boot 格式的報告長度，0 = 還沒確認，先不採信
 } hid_iface_t;
 
 typedef struct {
@@ -40,4 +42,4 @@ void hid_iface_hub_mouse_keys(hid_iface_t *f, const uint8_t *desc, size_t len);
 // 回傳這個介面要不要開著
 bool hid_iface_other(hid_iface_t *f, const uint8_t *desc, size_t len, bool have_kbd, bool have_mouse);
 // 收到一份報告：更新 s 的按鍵，鼠標位移「加」進 s。回傳是不是鼠標報告
-bool hid_iface_input(const hid_iface_t *f, const uint8_t *d, size_t len, hid_state_t *s);
+bool hid_iface_input(hid_iface_t *f, const uint8_t *d, size_t len, hid_state_t *s);
