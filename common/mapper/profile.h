@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define PROFILE_VERSION    4         // 1 = APP 1.9.4 以前；2 = APP 2.1 以前；4 = 有組合鍵（2026-12-29 起）。舊版本仍可讀
+#define PROFILE_VERSION    5         // 1 = APP 1.9.4 以前；2 = APP 2.1 以前；4 = 有組合鍵（2026-12-29 起）；5 = 有長短按（2026-12-31 起）。舊版本仍可讀
 #define PROFILE_MAX_NODES  40
 #define PROFILE_HEADER_V1  36
 #define PROFILE_HEADER_V2  44
@@ -13,7 +13,8 @@
 #define SPRINT_ANGLE_DEFAULT 45      // 版本 1 沒有這一項
 #define PROFILE_NODE_V2    10        // 版本 1、2 的節點長度
 #define PROFILE_NODE_LEN   18        // 版本 3
-#define PROFILE_NODE_V4    22        // 版本 4：多了組合鍵
+#define PROFILE_NODE_V4    22        // 版本 4：多了組合鍵；版本 5 長度相同，最後一格是長短按的分界
+#define PROFILE_SPLIT_DEFAULT 250    // 長短按的分界（毫秒），沒寫時用這個
 #define PROFILE_COMBO_MAX  3         // 組合鍵：主鍵以外最多再加幾個要先按住的鍵
 #define PROFILE_CORE_MAX   (PROFILE_HEADER_LEN + PROFILE_MAX_NODES * PROFILE_NODE_V4)
 #define PROFILE_VIEW_HEAD  26        // 編輯資料（接在鍵位後面，2026-12-28 起）：頭和每個節點的長度，格式見 profile.c
@@ -47,6 +48,8 @@ enum {
     NF_HOLD_FIRST  = 8,     // 按住 hold_ms 之後才開始動作，提早放開就什麼都不做
     NF_MASK        = 15,    // 以上是觸發方式
     NF_STOP_RUN    = 16,    // 任何類型都能用：手指按下時取消「按一下 Shift 切換」的奔跑（蹲、趴、開鏡會讓遊戲停跑，2026-12-14 起；舊韌體忽略）
+    NF_SHORT       = 32,    // 短按：在 split_ms 以內放開才觸發一下（版本 5；多功能鍵和滾輪不能用）
+    NF_LONG        = 64,    // 長按：按滿 split_ms 觸發，到放開為止（同上）
     NF_BAG_HOLD    = 1,     // 只對背包鍵：按住打開背包、放開關閉（不設 = 按一下切換）。和 NF_TAP_PRESS 同一位，依節點類型解讀
 };
 
@@ -63,6 +66,7 @@ typedef struct {
     uint8_t flags;                 // NF_*，版本 2 以前為 0
     uint8_t radius;                // 落點隨機半徑（設定畫面像素）
     uint16_t hold_ms, repeat_ms;
+    uint16_t split_ms;             // 長短按的分界；同一個鍵、同一組組合鍵的節點都一樣，沒用到是 0
     uint8_t combo[PROFILE_COMBO_MAX];   // 組合鍵：這些鍵都按住時，按下 code 才觸發。由小到大、沒有重複，0 = 沒有（補在後面）
 } profile_node_t;
 

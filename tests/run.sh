@@ -23,14 +23,14 @@ $J/java -cp "$O/j" com.diy.keymapper.MovedCheck
 $J/java -cp "$O/j" com.diy.keymapper.BoardIdCheck
 $J/java -cp "$O/j" com.diy.keymapper.PanelCheck
 python3 tests/update_test.py "$O/j"
-$J/java -cp "$O/j" com.diy.keymapper.Dump "$O/p1" "$O/p2" "$O/p3" "$O/p4" "$O/p5" "$O/h1" "$O/p6" "$O/p7"
+$J/java -cp "$O/j" com.diy.keymapper.Dump "$O/p1" "$O/p2" "$O/p3" "$O/p4" "$O/p5" "$O/h1" "$O/p6" "$O/p7" "$O/p8"
 $J/javac -encoding UTF-8 -cp .tools/android/platform/android-34/android.jar -d "$O/j" android-app/src/com/diy/keymapper/Spring.java tests/java/com/diy/keymapper/SpringCheck.java
 $J/java -cp "$O/j:.tools/android/platform/android-34/android.jar" com.diy.keymapper.SpringCheck
 node tests/web_hand.js "$O/h1" "$O/h2"
-cc $F tests/test_profile.c common/mapper/profile.c common/mapper/hand.c -o "$O/c" && "$O/c" "$O/p1" "$O/p2" "$O/p3" "$O/p4" "$O/p5" "$O/h1" "$O/h2" "$O/p6" "$O/p7"
+cc $F tests/test_profile.c common/mapper/profile.c common/mapper/hand.c -o "$O/c" && "$O/c" "$O/p1" "$O/p2" "$O/p3" "$O/p4" "$O/p5" "$O/h1" "$O/h2" "$O/p6" "$O/p7" "$O/p8"
 sed -n '/^static uint32_t core_sum/,/^uint8_t app_on_set_profile/p' touch-side/main/main.c | sed '$d' > "$O/store.inc"
-cc $F -I"$O" tests/test_profile_store.c common/mapper/profile.c -lm -o "$O/store" && "$O/store" "$O/p6" && "$O/store" "$O/p7"
-node tests/web_profile.js "$O/p1" "$O/p2" "$O/p3" "$O/p4" "$O/p5" "$O/p6" "$O/p7"
+cc $F -I"$O" tests/test_profile_store.c common/mapper/profile.c -lm -o "$O/store" && "$O/store" "$O/p6" && "$O/store" "$O/p7" && "$O/store" "$O/p8"
+node tests/web_profile.js "$O/p1" "$O/p2" "$O/p3" "$O/p4" "$O/p5" "$O/p6" "$O/p7" "$O/p8"
 cc $F -Itouch-side/main tests/test_ota.c -o "$O/ota" && "$O/ota"
 node tests/web_ota.js touch-side/web/CHY.html S3-B
 node tests/web_load.js touch-side/web/CHY.html

@@ -1657,10 +1657,37 @@ static int combo_held(const profile_node_t *n, const kmlink_state_t *in)
     return c;
 }
 
-// 每個節點這一圈要不要觸發。沒有組合鍵的節點用在別處沒有的主鍵時，等於按鍵本身的狀態。
+// 長短按：按下後先等，不知道是哪一種
+//   長按：按滿 split_ms 就觸發，跟著按鍵到放開
+//   短按：split_ms 以內放開才觸發，當成按了 MIN_TAP_MS（手指剛好用完時，這段時間內還會再試）
+enum { SP_NONE, SP_WAIT, SP_TAP };
+
+static void step_split(mapper_t *m, const profile_node_t *n, int i, bool key, uint32_t now)
+{
+    uint32_t t = now - m->node[i].split_at;
+    bool full = t >= n->split_ms;
+    switch (m->node[i].split) {
+    case SP_WAIT:
+        if (n->flags & NF_LONG) {
+            if (key && full) m->node[i].fire = true;
+            if (!key || full) m->node[i].split = SP_NONE;
+        } else if (!key) {                                          // 還在等就代表長按沒有觸發過，剛好卡在分界上也算短按
+            m->node[i].split = SP_TAP;
+            m->node[i].split_at = now;
+            m->node[i].fire = true;
+        } else if (full) m->node[i].split = SP_NONE;
+        break;
+    case SP_TAP:
+        m->node[i].fire = t < MIN_TAP_MS;
+        if (!m->node[i].fire) m->node[i].split = SP_NONE;
+        break;
+    }
+}
+
+// 每個節點這一圈要不要觸發。沒有組合鍵和長短按的節點用在別處沒有的主鍵時，等於按鍵本身的狀態。
 // 同一個主鍵有好幾個節點時（F＝背包、Ctrl+F＝開門），在主鍵按下的那一刻決定：加鍵都按住、而且加鍵最多的那一組觸發，其他不動。
 // 之後到主鍵放開都不再改：先放開 Ctrl 不會變成單獨的 F，先按 F 再按 Ctrl 也不會中途換成開門。
-static void step_combo(mapper_t *m, const profile_t *p, const kmlink_state_t *in, int32_t wheel)
+static void step_combo(mapper_t *m, const profile_t *p, const kmlink_state_t *in, int32_t wheel, uint32_t now)
 {
     for (int i = 0; i < p->node_count; i++) {
         const profile_node_t *n = &p->nodes[i];
@@ -1674,7 +1701,14 @@ static void step_combo(mapper_t *m, const profile_t *p, const kmlink_state_t *in
                 if (c > top) { top = c; best = j; }
             }
             m->node[i].fire = best >= 0 && !memcmp(n->combo, p->nodes[best].combo, sizeof n->combo);
+            m->node[i].split = SP_NONE;
+            if (m->node[i].fire && n->split_ms) {
+                m->node[i].fire = false;
+                m->node[i].split = SP_WAIT;
+                m->node[i].split_at = now;
+            }
         }
+        if (n->split_ms) step_split(m, n, i, key, now);
         m->node[i].key = key;
     }
 }
@@ -1688,7 +1722,7 @@ static bool combo_takes(const profile_t *p, const kmlink_state_t *in, uint8_t co
 
 static void step_nodes(mapper_t *m, const profile_t *p, const kmlink_state_t *in, int32_t wheel, uint32_t now)
 {
-    step_combo(m, p, in, wheel);
+    step_combo(m, p, in, wheel, now);
     scan_slots(m, now);                                  // 先記下上一圈按著的手指，這一圈放開的才認得出來
     // 先處理抬起，再處理按下
     for (int pass = 0; pass < 2; pass++) {
@@ -1816,6 +1850,7 @@ void mapper_step(mapper_t *m, const profile_t *p, const kmlink_state_t *in, uint
                 m->node[i].slot = -1;
                 m->node[i].pressed = m->node[i].latched = false;
                 m->node[i].phase = PH_IDLE;
+                m->node[i].split = SP_NONE;                 // 等到一半的短按不算，否則游標一出現就會點一下
             }
         }
         if (cursor) m->bag_look = 0;

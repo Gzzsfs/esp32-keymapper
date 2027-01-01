@@ -151,6 +151,8 @@ button.row:active, label.row:active { background: var(--press); transition: none
 #tools button:active { transform: scale(1.08); background: rgba(255,255,255,.16); transition: transform .1s; }
 #tools button.on { color: #6CB6FF; }
 #tools button.main { background: var(--fill); font-weight: 700; text-shadow: none; }
+#tools #saveBtn { position: sticky; right: 0; }        /* 工具列放不下要捲動時，「保存」一直看得到 */
+@media (max-width: 900px) { #tools button { padding: 0 7px; gap: 4px; } #tools #saveBtn { padding: 0 11px; } }
 #tools i.sep { width: 1px; margin: 9px 3px; background: rgba(255,255,255,.3); flex: none; }
 #ed.panel #tools { opacity: 0; pointer-events: none; transform: translateX(-50%) scale(.9); }
 #ed.panel #exitBtn { opacity: 0; pointer-events: none; transform: scale(.8); }
@@ -356,6 +358,7 @@ button.row:active, label.row:active { background: var(--press); transition: none
   <button class="gl edui" id="exitBtn" aria-label="退出"><svg class="i" data-i="close"></svg></button>
   <div class="gl edui" id="tools">
     <button data-add="1"><svg class="i" data-i="plus"></svg>按鍵</button>
+    <button id="roleBtn"><svg class="i" data-i="target"></svg>專用</button>
     <button data-add="3"><svg class="i" data-i="swipe"></svg>滑動</button>
     <button data-add="4"><svg class="i" data-i="menu"></svg>多功能</button>
     <button data-add="5"><svg class="i" data-i="bag"></svg>背包</button>
@@ -385,7 +388,7 @@ button.row:active, label.row:active { background: var(--press); transition: none
 'use strict';
 const P = Profile, $ = s => document.querySelector(s), $$ = s => document.querySelectorAll(s);
 const COLORS = { 1: '#ef5350', 2: '#ffa726', 3: '#ab47bc', 4: '#26c6da', 5: '#8d6e63' };
-const JOY = 'joy', LOOK = 'look', CURSOR = 'cursor', DUMMY = 'dummy';
+const JOY = 'joy', LOOK = 'look', CURSOR = 'cursor', DUMMY = 'dummy', ROLES = 'roles';
 let iosMode = false, dummy = null;                    // iPhone 模式的墊底手指位置（S3-B 另外存，不在鍵位裡）
 
 const P4 = false;                                     // P4 那棵樹編譯時會改成 true；這裡固定是 S3-B
@@ -412,6 +415,7 @@ const ICONS = {
   refresh: 'M19.5,12a7.5,7.5 0 1 1 -2.2,-5.3M19.8,4v4.6h-4.6',
   close: 'M6.5,6.5l11,11M17.5,6.5l-11,11',
   plus: 'M12,5v14M5,12h14',
+  target: 'M12,5.5a6.5,6.5 0 1 0 0,13a6.5,6.5 0 1 0 0,-13M12,2.5v5M12,16.5v5M2.5,12h5M16.5,12h5',
   swipe: 'M6,18l11,-11M9,6.5h8.5v8.5',
   bag: 'M7,8h10a2,2 0 0 1 2,2v8a2,2 0 0 1 -2,2h-10a2,2 0 0 1 -2,-2v-8a2,2 0 0 1 2,-2zM9,8v-1.5a3,3 0 0 1 6,0v1.5M9,13.5h6',
   menu: 'M12,4a8,8 0 1 0 0,16a8,8 0 1 0 0,-16M12,10a2,2 0 1 0 0,4a2,2 0 1 0 0,-4',
@@ -744,8 +748,9 @@ function scene() {
       ctx.fillStyle = color + 'b3'; ctx.beginPath(); ctx.arc(cx, cy, 13, 0, 7); ctx.fill();
       ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
       label('關', cx, cy, 12);
-      label('開', x, y + r + 12, 12);
     }
+    const cap = [P.caption(n), n.type === P.BAG ? '開' : ''].filter(s => s).join('・');   // 專用按鈕的名稱、短按或長按
+    if (cap) label(cap, x, y + r + 12, 12);
     if (n.type === P.MENU && (n === sel || p.nodes.length < 12)) {   // 長按後手指能拖到的範圍
       ctx.strokeStyle = color + '99'; ctx.lineWidth = 2; ctx.setLineDash([6, 5]);
       ctx.beginPath(); ctx.arc(x, y, n.menuR * H, 0, 7); ctx.stroke(); ctx.setLineDash([]);
@@ -758,7 +763,7 @@ function scene() {
       const top = combo.map(P.keyName).join('+') + '+';
       label(top, x, y - r * .3, Math.min(fit(top), r * .62)); label(name, x, y + r * .34, Math.min(fit(name), r * .72));
     } else label(name, x, y, fit(name));
-    if (P.uses(p, n.code, combo).length > 1) {               // 同一個鍵還用在別處
+    if (P.uses(p, n.code, combo, P.pressOf(n)).length > 1) {               // 同一個鍵還用在別處
       const k = r * .76;
       ctx.fillStyle = '#ffb867'; ctx.beginPath(); ctx.arc(x + k, y - k, 7, 0, 7); ctx.fill();
       ctx.fillStyle = '#14181d'; ctx.font = '700 11px sans-serif'; ctx.fillText('!', x + k, y - k + .5);
@@ -987,6 +992,32 @@ function comboFields(box, n) {
   const w = P.comboWarn(p, n);
   if (w) box.append(el('div', { className: 'warn' }, '⚠ ' + w));
 }
+/** 同一個鍵短按、長按點不同的位置 */
+function pressFields(box, n) {
+  if (!P.canPress(n)) return;
+  const v = P.pressOf(n);
+  segments(box, '什麼時候觸發', P.PRESS, v, k => { n.press = k; if (k) n.split = P.splitOf(p, n); commit(); panel(); });
+  note(box, P.pressNote(p, n));
+  if (!v) return;
+  slider(box, '長短按分界', v => Math.round(v / 10) * 10 + ' ms', P.splitOf(p, n), P.SPLIT_MIN, P.SPLIT_MAX, false, v => P.setSplit(p, n, v));
+  const other = P.PRESS[v === P.SHORT ? P.LONG : P.SHORT];
+  if (P.pairOf(p, n)) note(box, `這個鍵的「${other}」按鈕也在畫面上，分界兩個一起改。`);
+  else if (p.nodes.length < P.MAX_NODES) box.append(el('button', { className: 'btn wide', textContent: `再放一個「${other}」按鈕`, on: { click: () => { const m = P.addPair(p, n); commit(); select(m); } } }));
+}
+/** 專用按鈕的清單，pick 收到編號 */
+function roleGrid(pick) {
+  const grid = el('div', { className: 'grid' });
+  P.ROLES.forEach((r, i) => { if (r) grid.append(el('button', { textContent: r[0], on: { click: () => pick(i) } })); });
+  return grid;
+}
+/** 已經放好的按鈕也能改用途，只換名稱，按鍵和其他設定不動 */
+function roleField(box, n) {
+  const set = i => { n.role = i; commit(); panel(); }, grid = roleGrid(set);
+  grid.style.display = 'none';
+  grid.prepend(el('button', { textContent: '不標', on: { click: () => set(0) } }));
+  box.append(el('button', { className: 'key', on: { click: () => grid.style.display = grid.style.display ? '' : 'none' } }, el('span', {}, '用途'), el('b', {}, P.roleName(n) || '不標')), grid);
+  note(box, '只是寫在按鈕下面的名稱，方便辨認，不影響按下的動作。');
+}
 function stopCapture() {
   if (!capture) return;
   capture.button.classList.remove('wait');
@@ -1032,7 +1063,7 @@ function panel() {
   if (!sel) { box.dataset.sel = ''; return; }
   box.dataset.sel = String(p.nodes.indexOf(sel)) + (typeof sel === 'string' ? sel : '');
   side();
-  const title = sel === JOY ? '移動輪盤' : sel === LOOK ? '視角' : sel === CURSOR ? '游標' : sel === DUMMY ? '墊底手指' : '按鍵';
+  const title = sel === JOY ? '移動輪盤' : sel === LOOK ? '視角' : sel === CURSOR ? '游標' : sel === DUMMY ? '墊底手指' : sel === ROLES ? '專用按鈕' : P.roleName(sel) || '按鍵';
   box.append(el('div', { className: 'ptitle' }, el('h2', {}, title), el('button', { className: 'btn main', textContent: '完成', on: { click: () => select(null) } })));
   const px = v => Math.round(v) + ' px';
   if (sel === JOY) {
@@ -1071,6 +1102,14 @@ function panel() {
       note(box, RETAP_NOTE);
     }
     removeButton(box, '移除視角區域', () => p.lookOn = false);
+  } else if (sel === ROLES) {
+    note(box, '選一個，畫面上會多一個寫好名稱的按鈕，拖到遊戲裡對應的位置。預設的按鍵可以再改。', true);
+    box.append(roleGrid(i => {
+      const full = p.nodes.length >= P.MAX_NODES, [n, fresh] = P.addRole(p, i, ...middle());
+      if (full && fresh) { p.nodes.pop(); toast('最多 ' + P.MAX_NODES + ' 個按鍵'); return; }
+      commit(); select(n);
+      if (!fresh) toast(`「${P.keyName(n.code)}」本來就有按鈕，已標成「${P.roleName(n)}」`);
+    }));
   } else if (sel === DUMMY) {
     note(box, 'iPhone 開了縮放後，畫面上剛好 3 根手指會被縮放當成三指手勢攔下來（卡住、之後重播）。S3-B 在剛好 3 根手指時，會在這裡多按一根手指，湊成 4 根。', true);
     note(box, '拖到遊戲裡沒有按鈕、也不會轉視角的地方，例如截圖上空白的邊角。放在視角範圍裡，轉視角會變黏。拖完自動存到 S3-B，不用按保存。');
@@ -1087,21 +1126,21 @@ function panel() {
     if (!iosMode) note(box, '改了呼出按鍵或方式，要到 APP 按「讀回」，APP 才會跟著用（APP 的所有遊戲共用）；直接按「寫入」會換回 APP 的。');
     box.append(el('button', { className: 'btn wide', textContent: '放回畫面中心', on: { click: () => { p.cursorX = p.cursorY = .5; commit(); } } }));
   } else {
-    const n = sel, sh = Math.min(p.screenW, p.screenH);
-    const key = keyField(box, '按鍵', n.code, c => { n.code = c; n.combo = P.comboOf(n); }, undefined, P.uses(p, n.code, P.comboOf(n)));
-    if (n.code) comboFields(box, n);
+    const n = sel, sh = Math.min(p.screenW, p.screenH), short = P.pressOf(n) === P.SHORT;   // 短按只點一下，沒有按住、連點可選
+    const key = keyField(box, '按鍵', n.code, c => { n.code = c; n.combo = P.comboOf(n); }, undefined, P.uses(p, n.code, P.comboOf(n), P.pressOf(n)));
+    if (n.code) { comboFields(box, n); pressFields(box, n); }
     segments(box, '觸發方式', ['按住', '切換', '滑動', '多功能', '背包'], n.type - 1, k => { n.type = k + 1; commit(); panel(); });
     note(box, n.type === P.MENU ? '短按：點一下這個位置。長按：手指按住不放，用鼠標拖向要選的東西（像武器輪盤），放開按鍵就選取。'
-      : n.type === P.BAG ? (n.bagHold ? '按住按鍵：點「開」打開背包，同時叫出遊戲游標。放開按鍵：點「關」關閉背包，游標一起收起。' : '按一下：點「開」打開背包，同時叫出遊戲游標。再按一下：點「關」關閉背包，游標一起收起。')
+      : n.type === P.BAG ? (n.bagHold && !short ? '按住按鍵：點「開」打開背包，同時叫出遊戲游標。放開按鍵：點「關」關閉背包，游標一起收起。' : '按一下：點「開」打開背包，同時叫出遊戲游標。再按一下：點「關」關閉背包，游標一起收起。')
         + '把「開」對準遊戲的背包按鈕，拖動「關」對準背包畫面裡的關閉按鈕。'
       : '按住：跟著按鍵按下和放開。切換：按一下按住，再按一下放開。滑動：從按鍵滑到藍色圓點。多功能：短按點擊，長按用鼠標選擇。');
-    if (n.type === P.BAG) segments(box, '打開方式', ['按一下切換', '按住打開'], n.bagHold ? 1 : 0, k => { n.bagHold = k === 1; commit(); panel(); });
-    if (n.type === P.HOLD && n.code !== 0xF5 && n.code !== 0xF6) {
+    if (n.type === P.BAG && !short) segments(box, '打開方式', ['按一下切換', '按住打開'], n.bagHold ? 1 : 0, k => { n.bagHold = k === 1; commit(); panel(); });
+    if (n.type === P.HOLD && n.code !== 0xF5 && n.code !== 0xF6 && !short) {
       segments(box, '按下後', ['按住', '點後按住', '連點', '放開才點'], n.mode, k => { n.mode = k; commit(); panel(); });
       note(box, MODE_NOTES[n.mode]);
       if (n.mode === P.MODE_REPEAT)
         slider(box, '連點間隔', v => Math.round(v) + ' ms', n.repeatMs, P.REPEAT_MIN, 1000, true, v => n.repeatMs = Math.round(v));
-      if (n.mode !== P.MODE_TAP_RELEASE) {
+      if (n.mode !== P.MODE_TAP_RELEASE && !P.pressOf(n)) {
         slider(box, '按住多久才生效', v => Math.round(v / 10) * 10 + ' ms', n.holdMs, 0, 1000, false, v => n.holdMs = Math.round(v / 10) * 10);
         note(box, '按住超過這個時間才開始動作，提早放開就不算。0 = 立刻。');
       }
@@ -1110,6 +1149,7 @@ function panel() {
       toggle(box, '按下時取消奔跑', n.stopRun, v => { n.stopRun = v; commit(); });
       note(box, '蹲下、趴下、開鏡這類會讓遊戲停止奔跑的按鍵打開它。按了這個鍵之後，再按一下 Shift 就會重新奔跑。');
     }
+    roleField(box, n);
     slider(box, '按鍵大小', px, n.size * sh * 2, 30, 400, false, v => n.size = v / 2 / sh);
     if (n.type === P.MENU) {
       slider(box, '選單半徑', px, n.menuR * p.screenH, 60, 1000, false, v => n.menuR = v / p.screenH);
@@ -1139,12 +1179,13 @@ addEventListener('keydown', e => {
 });
 
 // ------------------------------------------------------------ 工具列
+const middle = () => [(vw / 2 - OX) / W, (vh / 2 - OY) / H].map(v => clamp(v, .1, .9) + (Math.random() - .5) * .06);   // 放在目前看得到的中間
 $$('[data-add]').forEach(b => b.onclick = () => {
   if (p.nodes.length >= P.MAX_NODES) { toast('最多 ' + P.MAX_NODES + ' 個按鍵'); return; }
-  const cx = clamp((vw / 2 - OX) / W, .1, .9), cy = clamp((vh / 2 - OY) / H, .1, .9);   // 放在目前看得到的中間
-  const n = P.node(+b.dataset.add, 0, cx + (Math.random() - .5) * .06, cy + (Math.random() - .5) * .06);
+  const n = P.node(+b.dataset.add, 0, ...middle());
   p.nodes.push(n); commit(); select(n);
 });
+$('#roleBtn').onclick = () => select(ROLES);
 $('#joyBtn').onclick = () => { if (!p.joyOn) { p.joyOn = true; commit(); } select(JOY); };
 $('#lookBtn').onclick = () => { if (!p.lookOn) { p.lookOn = true; commit(); } select(LOOK); };
 function undo() {

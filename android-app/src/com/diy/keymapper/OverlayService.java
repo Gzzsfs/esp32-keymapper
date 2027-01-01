@@ -425,7 +425,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
         hideCursor();
         Profile p = store.current();
         display.getRealSize(editSize);
-        boolean narrow = editSize.x < 620 * dp;
+        boolean narrow = editSize.x < 680 * dp;
         // 狀態列和導航列在懸浮窗上層，會搶走觸控，所以按鈕要避開
         int top = systemSize("status_bar_height"), bottom = systemSize("navigation_bar_height");
         if (editSize.x < editSize.y) toast("目前是直屏。橫屏遊戲請先進入遊戲畫面再編輯");
@@ -442,6 +442,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
         bar.setGravity(Gravity.CENTER_HORIZONTAL);
         LinearLayout tools = ui.line(), main = ui.line();
         tools.addView(ui.iconButton(R.drawable.ic_plus, "按鍵", ui.text, () -> addNode(Profile.HOLD)));
+        tools.addView(ui.iconButton(R.drawable.ic_target, "專用", ui.text, () -> select(EditorView.ROLES)));
         tools.addView(ui.iconButton(R.drawable.ic_swipe, "滑動", ui.text, () -> addNode(Profile.SWIPE)));
         tools.addView(ui.iconButton(R.drawable.ic_game, "多功能", ui.text, () -> addNode(Profile.MENU)));
         tools.addView(ui.iconButton(R.drawable.ic_bag, "背包", ui.text, () -> addNode(Profile.BAG)));
@@ -476,6 +477,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
         vp.leftMargin = ui.px(6);
         main.addView(save, vp);
         // 新增工具和編輯動作各一組玻璃；窄螢幕排成兩行
+        if (editSize.x < 400 * dp) for (int i = 0; i < tools.getChildCount(); i++) tools.getChildAt(i).setMinimumWidth(ui.px(44));   // 直屏最窄的手機也排得下
         LinearLayout rows = narrow ? ui.column() : ui.line();
         rows.setGravity(Gravity.CENTER);
         for (LinearLayout group : new LinearLayout[]{tools, main}) {
@@ -784,7 +786,7 @@ public class OverlayService extends Service implements UsbLink.Listener {
         if (!waitingResult) return;
         waitingResult = false;
         toast(r == 1 ? "已寫入 S3-B" : r == 2 ? "已套用，但 S3-B 存檔失敗，斷電後會丟失"
-                : store.current().hasCombo() ? "S3-B" + " 固件太舊，不認得組合鍵：請到 APP「燒錄」更新固件，或先拿掉組合鍵"
+                : store.current().needsNew() != null ? "S3-B" + " 固件太舊，不認得" + store.current().needsNew() + "：請到 APP「燒錄」更新固件，或先拿掉" + store.current().needsNew()
                 : store.current().hasBag() ? "S3-B 固件太舊，不認得背包鍵：請到 APP「燒錄」更新 B 的固件" : "S3-B 拒絕了這份鍵位");
     }
 
@@ -844,43 +846,45 @@ public class OverlayService extends Service implements UsbLink.Listener {
 
         // 面板放在選中項目的另一側，避免擋住它
         float cx = item instanceof Profile.Node ? ((Profile.Node) item).x : item == EditorView.JOYSTICK ? p.joyX
-                : item == EditorView.CURSOR ? p.cursorX : p.lookX + p.lookW / 2;
+                : item == EditorView.CURSOR ? p.cursorX : item == EditorView.ROLES ? 0 : p.lookX + p.lookW / 2;
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) panelBox.getLayoutParams();
         int side = cx < .5f ? Gravity.RIGHT : Gravity.LEFT;
         lp.gravity = Gravity.CENTER_VERTICAL | side;
         panelBox.setLayoutParams(lp);
         if (!was || side != panelSide) { panelSide = side; panelShow.then(null).snap(0); panelShow.to(1); }
-        panelTitle.setText(item instanceof Profile.Node ? "按鍵" : item == EditorView.JOYSTICK ? "移動輪盤" : item == EditorView.CURSOR ? "游標" : "視角");
+        panelTitle.setText(item instanceof Profile.Node ? (((Profile.Node) item).role > 0 ? ((Profile.Node) item).roleName() : "按鍵") : item == EditorView.ROLES ? "專用按鈕" : item == EditorView.JOYSTICK ? "移動輪盤" : item == EditorView.CURSOR ? "游標" : "視角");
         float screenH = editSize.y;
 
         if (item instanceof Profile.Node) {
             Profile.Node n = (Profile.Node) item;
             Runnable redo = () -> h.post(() -> { if (canvas != null && canvas.selected == n) showPanel(n); });
             Button key = keyField("按鍵", n.code, c -> { n.code = c; n.combo = n.combo(); redo.run(); }, () -> p.uses(n), null, null);
-            if (n.code != 0) comboFields(p, n, redo);
+            if (n.code != 0) { comboFields(p, n, redo); pressFields(p, n, redo); }
+            boolean tapOnly = n.press() == Profile.SHORT;    // 短按只點一下，沒有按住、連點可選
             ui.segments(panel, "觸發方式", new String[]{"按住", "切換", "滑動", "多功能", "背包"}, n.type - 1,
                     k -> { n.type = k + 1; canvas.invalidate(); commit(); h.post(() -> { if (canvas != null && canvas.selected == n) showPanel(n); }); });
             ui.note(panel, n.type == Profile.MENU ? "短按：點一下這個位置。長按：手指按住不放，用鼠標拖向要選的東西（像武器輪盤），放開按鍵就選取。"
-                    : n.type == Profile.BAG ? (n.bagHold ? "按住按鍵：點「開」打開背包，同時叫出遊戲游標。放開按鍵：點「關」關閉背包，游標一起收起。" : "按一下：點「開」打開背包，同時叫出遊戲游標。再按一下：點「關」關閉背包，游標一起收起。")
+                    : n.type == Profile.BAG ? (n.bagHold && !tapOnly ? "按住按鍵：點「開」打開背包，同時叫出遊戲游標。放開按鍵：點「關」關閉背包，游標一起收起。" : "按一下：點「開」打開背包，同時叫出遊戲游標。再按一下：點「關」關閉背包，游標一起收起。")
                       + "把「開」對準遊戲的背包按鈕，「關」對準背包畫面裡的關閉按鈕。"
                     : "按住：跟著按鍵按下和放開。切換：按一下按住，再按一下放開。滑動：從按鍵滑到藍色圓點。多功能：短按點擊，長按用鼠標選擇。", ui.sub);
             Runnable again = () -> h.post(() -> { if (canvas != null && canvas.selected == n) showPanel(n); });
             boolean wheel = n.code == 0xF5 || n.code == 0xF6;
-            if (n.type == Profile.BAG)
+            if (n.type == Profile.BAG && !tapOnly)
                 ui.segments(panel, "打開方式", new String[]{"按一下切換", "按住打開"}, n.bagHold ? 1 : 0, k -> { n.bagHold = k == 1; commit(); again.run(); });
-            if (n.type == Profile.HOLD && !wheel) {
+            if (n.type == Profile.HOLD && !wheel && !tapOnly) {
                 ui.segments(panel, "按下後", new String[]{"按住", "點後按住", "連點", "放開才點"}, n.mode,
                         k -> { n.mode = k; commit(); again.run(); });
                 ui.note(panel, MODE_NOTES[n.mode], ui.sub);
                 if (n.mode == Profile.MODE_REPEAT)
                     ui.slider(panel, "連點間隔", "%.0f ms", n.repeatMs, Profile.REPEAT_MIN, 1000, true, v -> n.repeatMs = Math.round(v), this::commit);
-                if (n.mode != Profile.MODE_TAP_RELEASE) {
+                if (n.mode != Profile.MODE_TAP_RELEASE && n.press() == Profile.NOW) {
                     ui.slider(panel, "按住多久才生效", "%.0f ms", n.holdMs, 0, 1000, false, v -> n.holdMs = Math.round(v / 10) * 10, this::commit);
                     ui.note(panel, "按住超過這個時間才開始動作，提早放開就不算。0 = 立刻。", ui.sub);
                 }
             }
             if (p.joyOn && p.sprintOn && p.sprintToggle)
                 ui.toggle(panel, "按下時取消奔跑", "蹲下、趴下、開鏡這類會讓遊戲停止奔跑的按鍵打開它。按了這個鍵之後，再按一下 Shift 就會重新奔跑。", n.stopRun, v -> { n.stopRun = v; commit(); });
+            roleField(n, redo);
             float shortSide = Math.min(editSize.x, editSize.y);
             ui.slider(panel, "按鍵大小", "%.0f dp", n.size * shortSide * 2 / dp, 16, 120, false,
                     v -> { n.size = v * dp / 2 / shortSide; canvas.invalidate(); }, this::commit);
@@ -894,6 +898,16 @@ public class OverlayService extends Service implements UsbLink.Listener {
             }
             remove("刪除這個按鍵", () -> p.nodes.remove(n));
             if (n.code == 0) key.performClick();          // 新按鍵直接等待綁定
+        } else if (item == EditorView.ROLES) {
+            ui.note(panel, "選一個，畫面上會多一個寫好名稱的按鈕，拖到遊戲裡對應的位置。預設的按鍵可以再改。", ui.text);
+            panel.addView(roleGrid(false, i -> {
+                int had = p.nodes.size();
+                Profile.Node n = p.addRole(i, .5f, .5f);
+                boolean fresh = p.nodes.size() > had;
+                if (fresh && had >= Profile.MAX_NODES) { p.nodes.remove(n); toast("最多 " + Profile.MAX_NODES + " 個按鍵"); return; }
+                select(n);
+                if (!fresh) toast("「" + Keys.name(n.code) + "」本來就有按鈕，已標成「" + n.roleName() + "」");
+            }), Ui.lp(-1, -2, 0));
         } else if (item == EditorView.JOYSTICK) {
             String[] names = {"上", "左", "下", "右"};
             for (int i = 0; i < 4; i++) { int k = i; keyField(names[i], p.joyCodes[i], c -> p.joyCodes[k] = c); }
@@ -971,6 +985,53 @@ public class OverlayService extends Service implements UsbLink.Listener {
         ui.note(panel, Profile.comboNote(n), ui.sub);
         String w = p.comboWarn(n);
         if (!w.isEmpty()) ui.note(panel, "⚠ " + w, ui.warn);
+    }
+
+    /** 同一個鍵短按、長按點不同的位置。和網頁的 pressFields 相同 */
+    private void pressFields(Profile p, Profile.Node n, Runnable redo) {
+        if (!n.canPress()) return;
+        ui.segments(panel, "什麼時候觸發", Profile.PRESS, n.press(), k -> { n.press = k; if (k != Profile.NOW) n.split = p.splitOf(n); canvas.invalidate(); commit(); redo.run(); });
+        ui.note(panel, p.pressNote(n), ui.sub);
+        if (n.press() == Profile.NOW) return;
+        ui.slider(panel, "長短按分界", "%.0f ms", p.splitOf(n), Profile.SPLIT_MIN, Profile.SPLIT_MAX, false, v -> p.setSplit(n, v), this::commit);
+        String other = Profile.PRESS[n.press() == Profile.SHORT ? Profile.LONG : Profile.SHORT];
+        if (p.pairOf(n) != null) ui.note(panel, "這個鍵的「" + other + "」按鈕也在畫面上，分界兩個一起改。", ui.sub);
+        else if (p.nodes.size() < Profile.MAX_NODES) {
+            LinearLayout.LayoutParams lp = Ui.lp(-1, -2, 0);
+            lp.topMargin = lp.bottomMargin = ui.px(6);
+            panel.addView(ui.button("再放一個「" + other + "」按鈕", false, () -> select(p.addPair(n))), lp);
+        }
+    }
+
+    /** 專用按鈕的清單，pick 收到編號；none：多一個「不標」（0） */
+    private View roleGrid(boolean none, IntConsumer pick) {
+        GridLayout grid = new GridLayout(ui.c);
+        grid.setColumnCount(3);
+        for (int i = none ? 0 : 1; i < Profile.ROLES.length; i++) {
+            int role = i;
+            Button b = ui.button(i == 0 ? "不標" : Profile.ROLES[i].name, false, () -> pick.accept(role));
+            b.setTextColor(ui.text);
+            b.setTextSize(14);
+            b.setPadding(0, 0, 0, 0);
+            GridLayout.LayoutParams gp = new GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED), GridLayout.spec(GridLayout.UNDEFINED, 1f));
+            gp.width = 0;
+            gp.setMargins(ui.px(2), ui.px(2), ui.px(2), ui.px(2));
+            grid.addView(b, gp);
+        }
+        return grid;
+    }
+
+    /** 已經放好的按鈕也能改用途，只換名稱，按鍵和其他設定不動 */
+    private void roleField(Profile.Node n, Runnable redo) {
+        View grid = roleGrid(true, i -> { n.role = i; canvas.invalidate(); commit(); redo.run(); });
+        grid.setVisibility(View.GONE);
+        Button b = ui.button("用途　" + (n.role > 0 ? n.roleName() : "不標"), false, () -> grid.setVisibility(grid.getVisibility() == View.GONE ? View.VISIBLE : View.GONE));
+        b.setTextColor(ui.text);
+        LinearLayout.LayoutParams lp = Ui.lp(-1, -2, 0);
+        lp.topMargin = ui.px(8);
+        panel.addView(b, lp);
+        panel.addView(grid, Ui.lp(-1, -2, 0));
+        ui.note(panel, "只是寫在按鈕下面的名稱，方便辨認，不影響按下的動作。", ui.sub);
     }
 
     /** uses：這個鍵用在哪些地方，null = 照按鍵代碼查。ok：只收這些鍵，null = 都收。off：給了就多一個「拿掉」 */

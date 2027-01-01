@@ -3,7 +3,7 @@
 'use strict';
 const fs = require('fs'), assert = require('assert');
 const P = require('../touch-side/web/profile.js');
-const [p1, p2, p3, p4, p5, p6, p7] = process.argv.slice(2).map(f => new Uint8Array(fs.readFileSync(f)));
+const [p1, p2, p3, p4, p5, p6, p7, p8] = process.argv.slice(2).map(f => new Uint8Array(fs.readFileSync(f)));
 
 // 和 Dump.java 的 p 相同的內容
 const p = P.defaults();
@@ -138,6 +138,34 @@ assert(r3.joyRangeOn && r3.nodes[0].mode === P.MODE_REPEAT && r3.nodes[0].repeat
   // 舊存檔沒有 combo 這一項
   const o = JSON.parse(JSON.stringify(r)); o.nodes.forEach(n => delete n.combo);
   assert(P.toBytes(o)[2] === 3 && P.comboOf(o.nodes[0]).length === 0);
+}
+// 長短按和專用按鈕（版本 5）：和 Dump.java 的 press 相同
+{
+  const r = P.fromBytes(p3), bag = P.node(P.BAG, 0x09, .3, .3); bag.x2 = .7; bag.y2 = .2; bag.bagHold = true; r.nodes.push(bag);
+  assert(!P.hasPress(r) && !P.pairOf(r, bag));
+  bag.press = P.SHORT; bag.split = 300; bag.role = 7;
+  const l = P.addPair(r, bag);
+  assert(l.press === P.LONG && l.split === 300 && P.pairOf(r, bag) === l && P.pairOf(r, l) === bag);
+  assert(P.uses(r, 9, [], P.SHORT).length === 1 && P.uses(r, 9, [], P.LONG).length === 1 && P.uses(r, 9).length === 2);
+  l.holdMs = 500; P.setSplit(r, l, 183); assert(bag.split === 180 && l.split === 180);
+  const c = P.node(P.HOLD, 0x09, .5, .1); c.combo = [0xE0]; c.press = P.LONG; c.split = 400; c.mode = P.MODE_REPEAT; r.nodes.push(c);
+  assert(P.splitOf(r, c) === 400 && P.splitOf(r, bag) === 180 && !P.pairOf(r, c));
+  const w = P.node(P.HOLD, 0xF5, .1, .1), m = P.node(P.MENU, 0x0B, .1, .2); w.press = P.SHORT; m.press = P.LONG; r.nodes.push(w, m);
+  const [z, fresh] = P.addRole(r, 5, .9, .9); z.press = P.SHORT; z.mode = P.MODE_TAP_PRESS;
+  assert(fresh && z.code === 0x1D && z.stopRun && P.caption(z) === '趴下・短按' && P.caption(bag) === '互動・短按' && P.caption(l) === '長按' && P.caption(r.nodes[0]) === '');
+  assert(P.pressNote(r, bag).includes('180 ms 以內放開') && P.pressNote(r, l).startsWith('按滿 180 ms'));
+  assert.deepStrictEqual(Array.from(P.toFull(r)), Array.from(p8), '長短按：網頁和 APP 寫出的鍵位不同');
+  const g = P.fromBytes(p8);
+  assert(p8[2] === 5 && g.nodes[7].press === P.SHORT && g.nodes[7].bagHold && g.nodes[7].role === 7 && g.nodes[8].split === 180 && g.nodes[8].holdMs === 500 && g.nodes[12].role === 5);
+  assert.deepStrictEqual(Array.from(P.toFull(g)), Array.from(p8));
+  for (let i = 0; i < p8.length; i++) if (i !== P.toBytes(g).length) assert.strictEqual(P.fromBytes(p8.subarray(0, i)), null, '截斷 ' + i);
+  { const x = p8.slice(); x[52 + 7 * 22 + 10] = 96; assert.strictEqual(P.fromBytes(x), null); }
+  { const x = p8.slice(); x[52 + 7 * 22 + 16] = 200; assert.strictEqual(P.fromBytes(x).nodes[7].role, 0); }
+  const d = P.defaults(), [f, isNew] = P.addRole(d, 1, .5, .5);
+  assert(!isNew && f === d.nodes[0] && d.nodes.length === 5 && P.toBytes(d)[2] === 3 && P.roleName(P.fromBytes(P.toBytes(d)).nodes[0]) === '開火');
+  assert(P.addRole(d, 1, .5, .5)[0].code === 0 && d.nodes.length === 6 && P.addRole(d, 8, .5, .5)[0].type === P.BAG);
+  const roles = P.ROLES.map((o, i) => o ? `${i}${o[0]},${o[1]},${o[2]},${o[3]};` : '').join('');
+  assert.strictEqual(roles, fs.readFileSync(process.argv[9] + '.roles', 'utf8'), '專用按鈕的清單和 APP 不同');
 }
 console.log('網頁鍵位格式與 APP 一致');
 

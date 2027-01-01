@@ -15,10 +15,12 @@ static uint16_t u16(const uint8_t *p) { return p[0] | (p[1] << 8); }
 //   [44]輪盤隨機框 x [46]y [48]w（0 = 不隨機） [50]h
 // 之後每個節點：版本 1、2 為 10 byte：type code x y x2 y2（背包鍵 NODE_BAG：x y = 打開的位置，x2 y2 = 關閉的位置）
 //   版本 3 為 18 byte，再加 [10]觸發旗標 NF_* [11]落點半徑（0 = 預設） [12]hold_ms [14]repeat_ms
-//   [16]步驟起點 [17]步驟數（預留，目前必須為 0）
+//   [16]用途：開火、瞄準等專用按鈕的編號，只給網頁和 APP 顯示名稱，板子不看（2026-12-31 起，之前寫 0） [17]步驟數（預留，目前必須為 0）
 // 版本 4（2026-12-29 起）：頭和版本 3 相同，每個節點 22 byte，再加 [18..20]組合鍵（要先按住的鍵，0 = 沒有） [21]保留，目前必須為 0
 //   舊固件不認得版本 4，整份拒絕。不能當成沒有組合鍵：那樣 F 和 Ctrl+F 會一起觸發
-// APP 和網頁只有用到版本 3、4 的功能時才寫那個版本，否則照舊寫版本 2
+// 版本 5（2026-12-31 起）：和版本 4 相同，[10] 多了 NF_SHORT、NF_LONG，[21]是長短按的分界（10 毫秒為單位）
+//   舊固件一樣整份拒絕，否則短按和長按的位置會一起觸發
+// APP 和網頁只有用到版本 3、4、5 的功能時才寫那個版本，否則照舊寫版本 2
 //
 // 後面可以再接一段編輯資料（2026-12-28 起，沒有也可以）。映射用不到，板子只核對長度、原樣存回；
 // 網頁和 APP 靠它還原按鍵大小、關閉的功能原本的設定。前面那段的內容不變，舊 APP 來讀時只給前面那段：
@@ -47,6 +49,25 @@ static void add_combo(profile_node_t *k, const uint8_t *c)
     }
 }
 
+// 長短按：整理成 mapper 可以直接用的樣子
+static void fix_press(profile_t *p)
+{
+    for (int i = 0; i < p->node_count; i++) {
+        profile_node_t *k = &p->nodes[i];
+        if (k->type == NODE_MENU || k->code == CODE_WHEEL_UP || k->code == CODE_WHEEL_DOWN) k->flags &= ~(NF_SHORT | NF_LONG);   // 多功能鍵自己就分長短；滾輪沒有按住狀態
+        if (k->flags & NF_SHORT) k->flags &= ~NF_MASK;            // 短按只點一下，沒有連點、按住可言（背包的「按住打開」也是）
+        if (k->flags & NF_LONG) k->flags &= ~NF_HOLD_FIRST;       // 已經等過分界了，不再等一次
+        if (!(k->flags & (NF_SHORT | NF_LONG))) k->split_ms = 0;
+        else if (!k->split_ms) k->split_ms = PROFILE_SPLIT_DEFAULT;
+    }
+    // 同一個鍵的分界不一樣時取最小的，否則中間那段時間會兩個都觸發或都不觸發
+    for (int i = 0; i < p->node_count; i++) for (int j = 0; j < p->node_count; j++) {
+        profile_node_t *a = &p->nodes[i];
+        const profile_node_t *b = &p->nodes[j];
+        if (a->split_ms && b->split_ms && b->split_ms < a->split_ms && a->code == b->code && !memcmp(a->combo, b->combo, sizeof a->combo)) a->split_ms = b->split_ms;
+    }
+}
+
 bool profile_parse(const uint8_t *d, size_t len, profile_t *out)
 {
     len = profile_core_len(d, len);
@@ -63,7 +84,7 @@ bool profile_parse(const uint8_t *d, size_t len, profile_t *out)
         if (p[0] < NODE_HOLD || p[0] > (ver >= 2 ? NODE_BAG : NODE_SWIPE)) return false;
         if (ver >= 3 && p[17] != 0) return false;
         if (ver >= 4) {
-            if (p[21] != 0) return false;
+            if (ver == 4 ? p[21] != 0 : (p[10] & NF_SHORT) && (p[10] & NF_LONG)) return false;
             for (int j = 18; j < 18 + PROFILE_COMBO_MAX; j++) if (p[j] > CODE_MOUSE_FORWARD) return false;   // 滾輪沒有按住狀態
         }
     }
@@ -91,12 +112,14 @@ bool profile_parse(const uint8_t *d, size_t len, profile_t *out)
         profile_node_t *k = &out->nodes[i];
         *k = (profile_node_t){p[0], p[1], u16(p + 2), u16(p + 4), u16(p + 6), u16(p + 8), .radius = PROFILE_RADIUS_DEFAULT};
         if (ver >= 3) {
-            k->flags = p[10] & (NF_MASK | NF_STOP_RUN);
+            k->flags = p[10] & (NF_MASK | NF_STOP_RUN | (ver >= 5 ? NF_SHORT | NF_LONG : 0));
             if (p[11]) k->radius = p[11];
             k->hold_ms = u16(p + 12);
             k->repeat_ms = u16(p + 14);
         }
         if (ver >= 4) add_combo(k, p + 18);
+        if (ver >= 5) k->split_ms = p[21] * 10;
     }
+    fix_press(out);
     return true;
 }

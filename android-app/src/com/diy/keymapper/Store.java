@@ -105,7 +105,7 @@ final class Store {
         for (Profile.Node n : p.nodes)
             ns.put(new JSONObject().put("type", n.type).put("code", n.code).put("x", n.x).put("y", n.y).put("x2", n.x2).put("y2", n.y2)
                     .put("size", n.size).put("menuR", n.menuR).put("menuSens", n.menuSens)
-                    .put("mode", n.mode).put("holdMs", n.holdMs).put("repeatMs", n.repeatMs).put("radius", n.radius).put("bagHold", n.bagHold).put("stopRun", n.stopRun).put("combo", codes(n.combo())));
+                    .put("mode", n.mode).put("holdMs", n.holdMs).put("repeatMs", n.repeatMs).put("radius", n.radius).put("bagHold", n.bagHold).put("stopRun", n.stopRun).put("combo", codes(n.combo())).put("press", n.press).put("split", n.split).put("role", n.role));
         return o.put("nodes", ns);
     }
 
@@ -148,6 +148,9 @@ final class Store {
             n.stopRun = j.optBoolean("stopRun", false);           // APP 2.9.1 新增
             JSONArray cb = j.optJSONArray("combo");               // APP 3.0.18 新增
             if (cb != null) { n.combo = new int[cb.length()]; for (int c = 0; c < n.combo.length; c++) n.combo[c] = cb.optInt(c); n.combo = n.combo(); }
+            n.press = Math.max(0, Math.min(2, j.optInt("press", 0)));   // APP 3.0.20 新增
+            n.split = Math.max(Profile.SPLIT_MIN, Math.min(Profile.SPLIT_MAX, j.optInt("split", Profile.SPLIT)));
+            n.role = Math.max(0, Math.min(Profile.ROLES.length - 1, j.optInt("role", 0)));
             p.nodes.add(n);
         }
         return p;

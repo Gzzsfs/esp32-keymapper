@@ -1481,6 +1481,79 @@ int main(void)
         P = keep; reset();
     }
 
+    // 長短按：同一個 F，短按點 (.2,.2)、長按點 (.6,.6)
+    {
+        profile_t keep = P;
+        P.node_count = 0; P.joy_up = P.joy_left = P.joy_down = P.joy_right = 0; M.cursor_enabled = true;
+        #define ADD(...) (P.nodes[P.node_count++] = (profile_node_t)__VA_ARGS__)
+        #define AT(X, Y) (fabsf(KEY.x - (X)) < .01f && fabsf(KEY.y - (Y)) < .01f)
+        #define NEW() (reset(), M.cursor_enabled = true, M.bag_open = 0)
+        ADD({.type = NODE_HOLD, .code = 0x09, .x = F(.2), .y = F(.2), .flags = NF_SHORT, .split_ms = 250});
+        ADD({.type = NODE_HOLD, .code = 0x09, .x = F(.6), .y = F(.6), .flags = NF_LONG, .split_ms = 250});
+        for (int order = 0; order < 2; order++) {
+            // 每一種按住時間都剛好觸發其中一個，不會兩個、也不會都沒有
+            for (int ms = 1; ms < 400; ms++) {
+                NEW(); S.keys[0] = 0x09;
+                int s = 0, l = 0, most = 0;
+                for (int t = 0; t < ms + 120; t++) {
+                    if (t == ms) S.keys[0] = 0;
+                    step(1);
+                    if (downs() > most) most = downs();
+                    if (downs()) { if (AT(.2f, .2f)) s++; else if (AT(.6f, .6f)) l++; else assert(0); }
+                    if (t < ms && t < 250) assert(!downs());                 // 還不知道是哪一種
+                }
+                assert(most == 1 && !downs() && (s > 0) != (l > 0) && (l > 0) == (ms > 250));
+                if (s) assert(s >= 25 && s <= 27); else assert(l >= 25);
+            }
+            // 長按：按滿就按下，一直到放開才抬起
+            NEW(); S.keys[0] = 0x09; step(251); assert(downs() == 1 && AT(.6f, .6f)); step(2000); assert(downs() == 1);
+            S.keys[0] = 0; step(2); assert(!downs()); step(100); assert(!downs());
+            // 連點兩下：兩下都算短按
+            NEW(); int taps = 0; bool was = false;
+            for (int t = 0; t < 400; t++) { S.keys[0] = (t % 90 < 40 && t < 180) ? 0x09 : 0; step(1); if (downs() && !was) taps++; was = downs(); }
+            assert(taps == 2);
+            // 等到一半放開全部（斷線、換設定）：之後不會補點
+            NEW(); S.keys[0] = 0x09; step(100); mapper_release(&M); memset(&S, 0, sizeof S); step(100); assert(!downs());
+            profile_node_t t = P.nodes[0]; P.nodes[0] = P.nodes[1]; P.nodes[1] = t;
+        }
+        // 只設短按：長按不動；只設長按：短按不動。別的鍵照舊立刻觸發
+        P.node_count = 0;
+        ADD({.type = NODE_HOLD, .code = 0x09, .x = F(.2), .y = F(.2), .flags = NF_SHORT, .split_ms = 100});
+        ADD({.type = NODE_HOLD, .code = 0x0A, .x = F(.6), .y = F(.6), .flags = NF_LONG, .split_ms = 400});
+        ADD({.type = NODE_HOLD, .code = 0x0B, .x = F(.8), .y = F(.8)});
+        NEW(); S.keys[0] = 0x09; step(500); S.keys[0] = 0; step(50); assert(!downs());
+        S.keys[0] = 0x0A; step(300); S.keys[0] = 0; for (int i = 0; i < 100; i++) { step(1); assert(!downs()); }
+        S.keys[0] = 0x0A; S.keys[1] = 0x0B; step(1); assert(downs() == 1 && AT(.8f, .8f)); step(400); assert(downs() == 2); S.keys[0] = S.keys[1] = 0; step(50); assert(!downs());
+        // 背包：短按開關背包、長按點別的；切換鎖定；和組合鍵疊加
+        P.node_count = 0;
+        ADD({.type = NODE_BAG, .code = 0x09, .x = F(.3), .y = F(.3), .x2 = F(.7), .y2 = F(.2), .flags = NF_SHORT, .split_ms = 250});
+        ADD({.type = NODE_HOLD, .code = 0x09, .x = F(.6), .y = F(.6), .flags = NF_LONG, .split_ms = 250});
+        ADD({.type = NODE_TOGGLE, .code = 0x09, .x = F(.8), .y = F(.8), .flags = NF_LONG, .split_ms = 250, .combo = {0xE0}});
+        #define PRESS(ms) (S.keys[0] = 0x09, step(ms), S.keys[0] = 0, step(1))
+        NEW(); PRESS(80); assert(downs() == 1 && AT(.3f, .3f)); step(60); assert(!downs() && M.cursor_active);
+        PRESS(80); assert(AT(.7f, .2f)); step(60); assert(!downs() && !M.cursor_active);
+        S.keys[0] = 0x09; step(300); assert(downs() == 1 && AT(.6f, .6f) && !M.cursor_active); S.keys[0] = 0; step(60); assert(!downs() && !M.cursor_active);
+        S.mods = 1; PRESS(100); step(60); assert(!downs() && !M.cursor_active);    // Ctrl+F 只設了長按
+        PRESS(300); S.mods = 0; step(200); assert(downs() == 1 && AT(.8f, .8f));    // 切換：放開後還按著
+        S.mods = 1; PRESS(300); S.mods = 0; step(60); assert(!downs());
+        // 長按之後連點
+        P.node_count = 0;
+        ADD({.type = NODE_HOLD, .code = 0x09, .x = F(.6), .y = F(.6), .flags = NF_LONG | NF_REPEAT, .split_ms = 250, .repeat_ms = 100});
+        NEW(); int n = 0; bool on = false; S.keys[0] = 0x09;
+        for (int t = 0; t < 740; t++) { step(1); if (downs() && !on) n++; on = downs(); }
+        assert(n == 5); S.keys[0] = 0; step(100); assert(!downs());
+        // 左鍵按到一半游標出現：那一下交給游標，不能變成短按
+        P.node_count = 0;
+        ADD({.type = NODE_HOLD, .code = CODE_MOUSE_LEFT, .x = F(.2), .y = F(.2), .flags = NF_SHORT, .split_ms = 250});
+        NEW(); S.buttons = 1; step(50); M.cursor_on = true; for (int t = 0; t < 100; t++) { step(1); for (int s = 3; s < MAPPER_SLOTS; s++) assert(!M.touch[s].down); }
+        S.buttons = 0; step(100);
+        #undef ADD
+        #undef AT
+        #undef NEW
+        #undef PRESS
+        P = keep; reset();
+    }
+
     // profile 解析：隨機資料不越界、錯誤長度被拒
     static uint8_t b[PROFILE_MAX_LEN]; profile_t q;
     for (int i = 0; i < 300000; i++) {
