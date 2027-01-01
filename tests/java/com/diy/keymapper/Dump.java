@@ -48,6 +48,43 @@ public class Dump {
         Profile phone = new Profile(); check(phone.adopt(b) && phone.hasCombo());
     }
 
+    /** 長短按和專用按鈕，和 tests/web_profile.js 相同 */
+    static void press(Profile p3, String out) throws Exception {
+        Profile r = Profile.fromBytes(p3.toBytes());
+        Profile.Node bag = new Profile.Node(Profile.BAG, 0x09, .3f, .3f); bag.x2 = .7f; bag.y2 = .2f; bag.bagHold = true;
+        r.nodes.add(bag);
+        check(!r.hasPress() && r.pairOf(bag) == null);
+        bag.press = Profile.SHORT; bag.split = 300; bag.role = 7;
+        Profile.Node l = r.addPair(bag);
+        check(l.press == Profile.LONG && l.split == 300 && r.pairOf(bag) == l && r.pairOf(l) == bag && r.uses(bag).size() == 1 && r.uses(l).size() == 1 && r.uses(0x09).size() == 2);
+        l.holdMs = 500; r.setSplit(l, 183); check(bag.split == 180 && l.split == 180);
+        Profile.Node c = new Profile.Node(Profile.HOLD, 0x09, .5f, .1f); c.combo = new int[]{0xE0}; c.press = Profile.LONG; c.split = 400; c.mode = Profile.MODE_REPEAT; r.nodes.add(c);
+        check(r.splitOf(c) == 400 && r.splitOf(bag) == 180 && r.pairOf(c) == null);
+        Profile.Node w = new Profile.Node(Profile.HOLD, 0xF5, .1f, .1f); w.press = Profile.SHORT; r.nodes.add(w);           // 滾輪、多功能鍵不能用
+        Profile.Node m = new Profile.Node(Profile.MENU, 0x0B, .1f, .2f); m.press = Profile.LONG; r.nodes.add(m);
+        check(w.press() == 0 && m.press() == 0);
+        Profile.Node z = r.addRole(5, .9f, .9f); z.press = Profile.SHORT; z.mode = Profile.MODE_TAP_PRESS;
+        check(z.code == 0x1D && z.stopRun && z.caption().equals("趴下・短按") && bag.caption().equals("互動・短按") && l.caption().equals("長按") && r.nodes.get(0).caption().isEmpty());
+        check(r.pressNote(bag).contains("180 ms 以內放開") && r.pressNote(l).startsWith("按滿 180 ms"));
+        byte[] b = r.toFull();
+        java.nio.file.Files.write(java.nio.file.Paths.get(out), b);
+        Profile g = Profile.fromBytes(b), k = new Profile(); k.copyFrom(r);
+        check(b[2] == 5 && "長短按".equals(r.needsNew()) && java.util.Arrays.equals(g.toFull(), b) && java.util.Arrays.equals(k.toFull(), b));
+        check(g.nodes.get(7).press == Profile.SHORT && g.nodes.get(7).bagHold && g.nodes.get(7).role == 7 && g.nodes.get(8).split == 180 && g.nodes.get(8).holdMs == 500 && g.nodes.get(12).role == 5);
+        byte[] x = b.clone(); x[52 + 7 * 22 + 10] = 96; check(Profile.fromBytes(x) == null);
+        x = b.clone(); x[52 + 7 * 22 + 16] = (byte) 200; check(Profile.fromBytes(x).nodes.get(7).role == 0);
+        Profile phone = new Profile(); check(phone.adopt(b) && phone.hasPress());
+        // 只標用途：寫版本 3，舊固件讀得懂
+        Profile d = Profile.defaults("d"); check(d.toBytes()[2] == 2);
+        Profile.Node f = d.addRole(1, .5f, .5f); check(d.nodes.size() == 5 && f == d.nodes.get(0) && f.role == 1 && d.toBytes()[2] == 3 && d.needsNew() == null);
+        check(Profile.fromBytes(d.toBytes()).nodes.get(0).roleName().equals("開火"));
+        check(d.addRole(1, .5f, .5f).code == 0 && d.nodes.size() == 6);                    // 左鍵已經標過：新的先不綁
+        check(d.addRole(8, .5f, .5f).type == Profile.BAG);
+        StringBuilder s = new StringBuilder();
+        for (int i = 1; i < Profile.ROLES.length; i++) { Profile.Role o = Profile.ROLES[i]; s.append(i).append(o.name).append(',').append(o.code).append(',').append(o.type).append(',').append(o.stopRun ? 1 : 0).append(';'); }
+        java.nio.file.Files.write(java.nio.file.Paths.get(out + ".roles"), s.toString().getBytes("UTF-8"));
+    }
+
     public static void main(String[] a) throws Exception {
         Profile p = Profile.defaults("t");
         check(p.lookMode == 0);
@@ -158,6 +195,7 @@ public class Dump {
         byte[] b5 = g.toBytes().clone(); b5[52 + 7 * 18] = 6; check(Profile.fromBytes(b5) == null);   // 沒有第 6 種
         check(g.uses(0x2B).contains("按鍵（背包）") && g.uses(0x35).contains("按住顯示游標"));
         combo(p3, a[7]);
+        press(p3, a[8]);
         hand(a[5]);
     }
 

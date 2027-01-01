@@ -9,7 +9,7 @@ import android.view.View;
 
 /** 全螢幕鍵位編輯畫布：拖動移動，拖小方塊改大小，點一下開設定。 */
 final class EditorView extends View {
-    static final Object JOYSTICK = "joystick", LOOK = "look", CURSOR = "cursor";
+    static final Object JOYSTICK = "joystick", LOOK = "look", CURSOR = "cursor", ROLES = "roles";
     interface OnSelect { void select(Object item); }
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -90,6 +90,13 @@ final class EditorView extends View {
             String combo = n.comboName();
             if (!combo.isEmpty()) comboText(c, combo, Keys.name(n.code), x, y, r);   // 上面是先按住的鍵，下面是主鍵
             else text(c, n.code == 0 ? "?" : Keys.name(n.code), x, y);
+            String cap = n.caption() + (n.type != Profile.BAG ? "" : n.caption().isEmpty() ? "開" : "・開");   // 專用按鈕的名稱、短按或長按
+            if (!cap.isEmpty()) {
+                fill(Color.WHITE); paint.setTextSize(12 * dp);
+                paint.setShadowLayer(3 * dp, 0, dp / 2, 0xB3000000);
+                c.drawText(cap, x, y + r + 14 * dp, paint);
+                paint.clearShadowLayer();
+            }
             if (p.uses(n).size() > 1) {                // 同一個鍵還用在別處
                 float k = r * .76f;
                 fill(0xFFFFB867); c.drawCircle(x + k, y - k, 8 * dp, paint);
@@ -110,7 +117,7 @@ final class EditorView extends View {
         paint.clearShadowLayer();
     }
 
-    /** 背包鍵：虛線連到「關」的小圈（關閉背包時點的位置），「開」字標在按鍵圈下方 */
+    /** 背包鍵：虛線連到「關」的小圈（關閉背包時點的位置） */
     private void drawBagClose(Canvas c, Profile.Node n, float x, float y, int color) {
         float cx = px(n.x2), cy = py(n.y2), r = 13 * dp;
         stroke(color & 0xCCFFFFFF);
@@ -122,9 +129,6 @@ final class EditorView extends View {
         float size = paint.getTextSize();
         fill(Color.WHITE); paint.setTextSize(12 * dp);
         c.drawText("關", cx, cy + 4.2f * dp, paint);
-        paint.setShadowLayer(3 * dp, 0, dp / 2, 0xB3000000);
-        c.drawText("開", x, y + radius(n) + 14 * dp, paint);
-        paint.clearShadowLayer();
         paint.setTextSize(size);
     }
 

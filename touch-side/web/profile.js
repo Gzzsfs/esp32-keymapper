@@ -5,6 +5,8 @@
   const HOLD = 1, TOGGLE = 2, SWIPE = 3, MENU = 4, BAG = 5, MAX_NODES = 40;   // BAG：背包，(x,y) 打開、(x2,y2) 關閉
   // 按住類按鍵按下後的動作，和韌體的 NF_* 旗標對應；預設落點半徑（遊戲畫面像素）；連點最短間隔
   const MODE_HOLD = 0, MODE_TAP_PRESS = 1, MODE_REPEAT = 2, MODE_TAP_RELEASE = 3, RADIUS = 5, REPEAT_MIN = 45;
+  // 長短按：0 = 按下就觸發，短按 = 分界以內放開才點一下，長按 = 按滿分界才觸發。分界是毫秒，10 為單位
+  const NOW = 0, SHORT = 1, LONG = 2, SPLIT = 250, SPLIT_MIN = 100, SPLIT_MAX = 1000;
   const SIZE = .054;                                   // 按鍵圈預設半徑，相對螢幕短邊；只用來對準，存在鍵位後面的編輯資料裡
   // APP 用 32 位 float 計算，這裡照樣捨入，兩邊寫出的位元組才會完全相同
   const F = Math.fround, round = v => Math.floor(v + .5);
@@ -44,7 +46,7 @@
   // ------------------------------------------------------------ 鍵位
   function node(type, code, x, y) {
     return { type, code, x, y, x2: Math.min(1, F(F(x) + F(.1))), y2: y, size: SIZE, menuR: .2, menuSens: 1,
-             mode: MODE_HOLD, holdMs: 0, repeatMs: 100, radius: RADIUS, bagHold: false, stopRun: false, combo: [] };
+             mode: MODE_HOLD, holdMs: 0, repeatMs: 100, radius: RADIUS, bagHold: false, stopRun: false, combo: [], press: NOW, split: SPLIT, role: 0 };
   }
 
   const defaultLook = ios => ios ? 1 : 0;
@@ -97,15 +99,57 @@
   // 按鍵的完整名稱，例如「左Ctrl+F」
   const nodeName = k => [...comboOf(k), k.code].map(keyName).join('+');
 
-  // combo：要查的是組合鍵時，先按住的那些鍵。同一個主鍵、不同組合只會觸發一個，不算重複
-  function uses(p, code, combo = []) {
+  // 長短按：多功能鍵自己就分長短，滾輪沒有按住狀態，這兩種不能用
+  const canPress = k => k.type !== MENU && k.code !== 0xF5 && k.code !== 0xF6;
+  const pressOf = k => canPress(k) ? k.press || NOW : NOW;
+  const PRESS = ['按下就觸發', '短按', '長按'];
+  // 同一個鍵、同一組組合鍵的長短按共用一個分界；不一樣時取最小的（固件也是這樣）
+  const sameKey = (a, b) => a.code === b.code && sameCombo(comboOf(a), comboOf(b));
+  const splitGroup = (p, k) => p.nodes.filter(n => n === k || pressOf(n) && sameKey(n, k));
+  const splitOf = (p, k) => Math.max(SPLIT_MIN, Math.min(SPLIT_MAX, Math.min(...splitGroup(p, k).map(n => n.split || SPLIT))));
+  const setSplit = (p, k, ms) => splitGroup(p, k).forEach(n => n.split = Math.max(SPLIT_MIN, Math.min(SPLIT_MAX, round(ms / 10) * 10)));
+  // 和這個按鈕配成一對的另一個（短按對長按），沒有回傳 undefined
+  const pairOf = (p, k) => p.nodes.find(n => n !== k && pressOf(n) && pressOf(n) !== pressOf(k) && sameKey(n, k));
+  // 在旁邊放配對的另一個按鈕
+  function addPair(p, k) {
+    const n = node(HOLD, k.code, k.x > .8 ? k.x - .1 : k.x + .1, k.y);
+    n.combo = comboOf(k); n.press = pressOf(k) === SHORT ? LONG : SHORT; n.split = splitOf(p, k); n.size = k.size;
+    p.nodes.push(n);
+    return n;
+  }
+  function pressNote(p, k) {
+    const ms = splitOf(p, k) + ' ms';
+    return pressOf(k) === SHORT ? `按下後 ${ms} 以內放開，才點一下這個位置。要等放開才知道是短按，所以會慢約 0.1 秒，開火、瞄準、跳躍不建議用。`
+      : pressOf(k) === LONG ? `按滿 ${ms} 觸發，之後跟著按鍵，放開才抬起。${ms} 以內放開不會觸發。`
+      : '同一個鍵可以短按、長按點不同的位置：這個選「短按」或「長按」，再放另一個按鈕給另一種。';
+  }
+
+  // 專用按鈕：[名稱, 預設按鍵, 類型, 按下時取消奔跑]。編號（位置）會存進鍵位，只能往後加，不能改順序。和 Profile.java 的 ROLES 相同
+  const ROLES = [null, ['開火', 0xF0, HOLD, 0], ['瞄準', 0xF1, HOLD, 1], ['跳躍', 0x2C, HOLD, 0], ['蹲下', 0x06, HOLD, 1], ['趴下', 0x1D, HOLD, 1],
+    ['換彈', 0x15, HOLD, 0], ['互動', 0x09, HOLD, 0], ['背包', 0x2B, BAG, 0], ['地圖', 0x10, HOLD, 0], ['左探頭', 0x14, HOLD, 0], ['右探頭', 0x08, HOLD, 0],
+    ['主武器', 0x1E, HOLD, 0], ['副武器', 0x1F, HOLD, 0], ['近戰', 0x19, HOLD, 0], ['投擲物', 0x0A, HOLD, 0], ['治療', 0x0B, HOLD, 0], ['射擊模式', 0x05, HOLD, 0], ['標記', 0xF2, HOLD, 0]];
+  const roleName = k => ROLES[k.role] ? ROLES[k.role][0] : '';
+  // 圓圈下面的字，例如「互動・短按」
+  const caption = k => [roleName(k), pressOf(k) ? PRESS[pressOf(k)] : ''].filter(s => s).join('・');
+  // 加一個專用按鈕，回傳 [按鈕, 是不是新的]。預設按鍵已經有一個普通按鈕時，直接把它標成這個用途；被別的功能用掉時先不綁鍵
+  function addRole(p, role, x, y) {
+    const [, code, type, stop] = ROLES[role], had = p.nodes.filter(n => n.code === code);
+    if (had.length === 1 && !had[0].role && had[0].type === type && !comboOf(had[0]).length && !pressOf(had[0])) { had[0].role = role; return [had[0], false]; }
+    const n = node(type, uses(p, code).length || had.length ? 0 : code, x, y);
+    n.role = role; n.stopRun = !!stop;
+    p.nodes.push(n);
+    return [n, true];
+  }
+
+  // combo：要查的是組合鍵時，先按住的那些鍵。同一個主鍵、不同組合只會觸發一個，不算重複。press：短按和長按也只會觸發一個
+  function uses(p, code, combo = [], press = NOW) {
     const u = [];
     if (!code) return u;
     const dir = ['移動・上', '移動・左', '移動・下', '移動・右'], type = ['', '按住', '切換', '滑動', '多功能', '背包'];
     if (p.joyOn) p.joyCodes.forEach((c, i) => { if (c === code) u.push(dir[i]); });
     if (p.joyOn && p.sprintOn && (code === 0xE1 || code === 0xE5)) u.push('Shift 奔跑');
     if (p.toggleCode === code && !combo.length) u.push(p.cursorHold ? '按住顯示游標' : '顯示／隱藏游標');
-    for (const n of p.nodes) if (n.code === code && sameCombo(comboOf(n), combo)) u.push('按鍵（' + type[n.type] + '）');
+    for (const n of p.nodes) if (n.code === code && sameCombo(comboOf(n), combo) && !(press && pressOf(n) && press !== pressOf(n))) u.push('按鍵（' + (caption(n) || type[n.type]) + '）');
     return u;
   }
 
@@ -132,30 +176,34 @@
 
   // 寫入板子的觸發旗標，只有按住類型和背包才有
   // stopRun（按下時取消切換的奔跑）任何類型都能用
-  const flags = k => trigger(k) | (k.stopRun ? 16 : 0);   // NF_STOP_RUN
+  const flags = k => trigger(k) | (k.stopRun ? 16 : 0) | [0, 32, 64][pressOf(k)];   // NF_STOP_RUN、NF_SHORT、NF_LONG
   function trigger(k) {
+    if (pressOf(k) === SHORT) return 0;              // 短按只點一下
     if (k.type === BAG) return k.bagHold ? 1 : 0;   // NF_BAG_HOLD
     if (k.type !== HOLD) return 0;
     const f = k.mode === MODE_TAP_PRESS ? 1 : k.mode === MODE_REPEAT ? 4 : k.mode === MODE_TAP_RELEASE ? 2 : 0;
-    return k.holdMs > 0 && k.mode !== MODE_TAP_RELEASE ? f | 8 : f;
+    return k.holdMs > 0 && k.mode !== MODE_TAP_RELEASE && !pressOf(k) ? f | 8 : f;
   }
   // 輪盤隨機框會寫入板子：輪盤開著、有綁按鍵、框不是空的
   const rangeUsed = p => p.joyOn && p.joyRangeOn && p.joyCodes.some(c => c) &&
     round(F(F(p.joyRangeW) * 65535)) > 0 && round(F(F(p.joyRangeH) * 65535)) > 0;
   // 沒用到版本 3 的功能就照舊寫版本 2，舊韌體也讀得懂
-  const needsV3 = p => rangeUsed(p) || p.nodes.slice(0, MAX_NODES).some(k => flags(k) || k.radius !== RADIUS);
+  const needsV3 = p => rangeUsed(p) || p.nodes.slice(0, MAX_NODES).some(k => flags(k) || k.radius !== RADIUS || k.role);
 
   // 有組合鍵就寫版本 4，2026122902 以前的固件會整份拒絕
   const hasCombo = p => p.nodes.slice(0, MAX_NODES).some(k => comboOf(k).length);
 
-  // 映射用的那段，舊 APP、舊固件也讀得懂（有組合鍵時除外）。寫入板子和備份用 toFull
+  // 有長短按就寫版本 5，2026123101 以前的固件會整份拒絕
+  const hasPress = p => p.nodes.slice(0, MAX_NODES).some(pressOf);
+
+  // 映射用的那段，舊 APP、舊固件也讀得懂（有組合鍵、長短按時除外）。寫入板子和備份用 toFull
   function toBytes(p) {
     const o = [];
     const u8 = v => o.push(v & 0xFF);
     const u16 = v => { v = Math.max(0, Math.min(65535, v)); o.push(v & 0xFF, v >> 8); };
     const frac = v => u16(round(F(F(v) * 65535)));
-    const n = Math.min(p.nodes.length, MAX_NODES), v4 = hasCombo(p), v3 = v4 || needsV3(p);
-    u8(0x4B); u8(0x4D); u8(v4 ? 4 : v3 ? 3 : 2);
+    const n = Math.min(p.nodes.length, MAX_NODES), v5 = hasPress(p), v4 = v5 || hasCombo(p), v3 = v4 || needsV3(p);
+    u8(0x4B); u8(0x4D); u8(v5 ? 5 : v4 ? 4 : v3 ? 3 : 2);
     u8(p.rotation); u8(p.toggleCode); u8(n);
     u16(p.screenW); u16(p.screenH);
     for (const c of p.joyCodes) u8(p.joyOn ? c : 0);
@@ -179,9 +227,9 @@
         const f = flags(k);
         u8(f); u8(k.radius === RADIUS ? 0 : Math.max(1, Math.min(255, k.radius)));
         u16(f & 8 ? k.holdMs : 0); u16(f & 4 ? k.repeatMs : 0);
-        u8(0); u8(0);                                  // 預留給步驟序列
+        u8(k.role || 0); u8(0);                        // 用途（只給編輯畫面看）；預留給步驟序列
       }
-      if (v4) { const c = comboOf(k); for (let j = 0; j < COMBO_MAX; j++) u8(c[j] || 0); u8(0); }
+      if (v4) { const c = comboOf(k); for (let j = 0; j < COMBO_MAX; j++) u8(c[j] || 0); u8(pressOf(k) ? splitOf(p, k) / 10 : 0); }
     }
     return new Uint8Array(o);
   }
@@ -206,7 +254,7 @@
   // 後面有沒有接編輯資料；沒有或格式不對回傳 null
   function viewOf(b) {
     if (!b || b.length < 36) return null;
-    const n = b[5], at = b[2] === 4 ? 52 + n * 22 : b[2] === 3 ? 52 + n * 18 : (b[2] === 2 ? 44 : 36) + n * 10, x = b.subarray(at);
+    const n = b[5], at = b[2] >= 4 ? 52 + n * 22 : b[2] === 3 ? 52 + n * 18 : (b[2] === 2 ? 44 : 36) + n * 10, x = b.subarray(at);
     return x.length === VIEW_HEAD + n * VIEW_NODE && x[0] === 0x4B && x[1] === 0x58 && x[2] === 1 && x[3] === n ? x : null;
   }
 
@@ -234,8 +282,8 @@
   }
 
   function fromCore(b) {
-    if (!b || b.length < 36 || b[0] !== 0x4B || b[1] !== 0x4D || b[2] < 1 || b[2] > 4) return null;
-    const v2 = b[2] >= 2, v3 = b[2] >= 3, v4 = b[2] === 4, head = v3 ? 52 : v2 ? 44 : 36, size = v4 ? 22 : v3 ? 18 : 10, count = b[5];
+    if (!b || b.length < 36 || b[0] !== 0x4B || b[1] !== 0x4D || b[2] < 1 || b[2] > 5) return null;
+    const v2 = b[2] >= 2, v3 = b[2] >= 3, v4 = b[2] >= 4, v5 = b[2] === 5, head = v3 ? 52 : v2 ? 44 : 36, size = v4 ? 22 : v3 ? 18 : 10, count = b[5];
     const u16 = i => b[i] | b[i + 1] << 8, f = i => u16(i) / 65535;
     if (b.length < head || b[3] > 3 || count > MAX_NODES || b.length !== head + count * size || !u16(6) || !u16(8)) return null;
     if (v3 && b[43]) return null;
@@ -272,11 +320,18 @@
         if (fl & 8) k.holdMs = u16(o + 12);
         if (fl & 4) k.repeatMs = u16(o + 14);
         if (b[o + 11]) k.radius = b[o + 11];
+        if (ROLES[b[o + 16]]) k.role = b[o + 16];
       }
       if (v4) {
         k.combo = Array.from(b.subarray(o + 18, o + 18 + COMBO_MAX));
-        if (b[o + 21] || k.combo.some(c => c > 0xF4)) return null;
+        if (!v5 && b[o + 21] || k.combo.some(c => c > 0xF4)) return null;
         k.combo = comboOf(k);
+      }
+      if (v5) {
+        const f = b[o + 10] & 96;
+        if (f === 96) return null;
+        k.press = f & 32 ? SHORT : f ? LONG : NOW; k.press = pressOf(k);
+        if (k.press && b[o + 21]) k.split = b[o + 21] * 10;
       }
       p.nodes.push(k);
     }
@@ -298,13 +353,13 @@
       let best = -1, bestD = Infinity;
       old.nodes.forEach((n, i) => {
         const d = (n.x - k.x) ** 2 + (n.y - k.y) ** 2;
-        if (!used.has(i) && n.type === k.type && n.code === k.code && sameCombo(comboOf(n), comboOf(k)) && d < bestD) { best = i; bestD = d; }
+        if (!used.has(i) && n.type === k.type && n.code === k.code && sameCombo(comboOf(n), comboOf(k)) && pressOf(n) === pressOf(k) && d < bestD) { best = i; bestD = d; }
       });
       if (best >= 0) { used.add(best); k.size = old.nodes[best].size; }
     }
     return q;
   }
 
-  const api = { adopt, HOLD, TOGGLE, SWIPE, MENU, BAG, MAX_NODES, MODE_HOLD, MODE_TAP_PRESS, MODE_REPEAT, MODE_TAP_RELEASE, RADIUS, REPEAT_MIN, SIZE, KEYS, GROUPS, CODES, keyName, node, blank, defaults, defaultLook, sprintY, sprintR, setJoyR, snapCursorSens, fitRange, uses, stopRunNote, COMBO_MAX, comboOf, nodeName, comboNote, comboWarn, hasCombo, toBytes, toFull, fromBytes };
+  const api = { adopt, HOLD, TOGGLE, SWIPE, MENU, BAG, MAX_NODES, MODE_HOLD, MODE_TAP_PRESS, MODE_REPEAT, MODE_TAP_RELEASE, RADIUS, REPEAT_MIN, SIZE, KEYS, GROUPS, CODES, keyName, node, blank, defaults, defaultLook, sprintY, sprintR, setJoyR, snapCursorSens, fitRange, uses, stopRunNote, COMBO_MAX, comboOf, nodeName, comboNote, comboWarn, hasCombo, NOW, SHORT, LONG, SPLIT_MIN, SPLIT_MAX, PRESS, canPress, pressOf, splitOf, setSplit, pairOf, addPair, pressNote, hasPress, ROLES, roleName, caption, addRole, toBytes, toFull, fromBytes };
   if (typeof module !== 'undefined') module.exports = api; else root.Profile = api;
 })(this);

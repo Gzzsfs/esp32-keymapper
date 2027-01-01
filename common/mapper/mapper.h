@@ -151,8 +151,8 @@ typedef struct {
     uint8_t catchup_steps;                 // 剩餘幾步補完換手期間累積的位移
     uint8_t look_slot;                     // 目前負責視角的手指
     // mx/my：多功能鍵被鼠標拖動的距離（像素）。aim：長按成立前的位移也算進選擇（按下時沒有在轉視角）。phase/key_ms/gap_ms：有觸發旗標的按鍵（見 step_flagged）
-    // key/fire：按鍵的實際狀態、組合鍵判斷後要不要觸發（見 step_combo）
-    struct { bool pressed, latched, aim, key, fire; int8_t slot; uint8_t phase, taps; uint32_t start_ms, key_ms, gap_ms, rseed; float dx, dy, mx, my; } node[PROFILE_MAX_NODES];
+    // key/fire：按鍵的實際狀態、組合鍵和長短按判斷後要不要觸發（見 step_combo）。split：長短按進行到哪一步（SP_*），split_at：從什麼時候算起
+    struct { bool pressed, latched, aim, key, fire; int8_t slot; uint8_t split; uint32_t split_at; uint8_t phase, taps; uint32_t start_ms, key_ms, gap_ms, rseed; float dx, dy, mx, my; } node[PROFILE_MAX_NODES];
 } mapper_t;
 
 void mapper_init(mapper_t *m);

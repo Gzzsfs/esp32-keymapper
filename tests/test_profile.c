@@ -112,5 +112,22 @@ int main(int c, char **v)
     k4[19] = CODE_WHEEL_UP; assert(!profile_parse(b, n, &p)); k4[19] = 0;            // 滾輪不能當先按住的鍵
     k4[21] = 1; assert(!profile_parse(b, n, &p)); k4[21] = 0;
     b[2] = 3; assert(!profile_parse(b, n, &p)); b[2] = 4;
+    // 版本 5：長短按和用途。內容見 Dump.java 的 press
+    n = rd(v[10], b, sizeof b);
+    size_t c5 = profile_core_len(b, n);
+    assert(b[2] == 5 && c5 == PROFILE_HEADER_LEN + 13 * PROFILE_NODE_V4 && n == c5 + PROFILE_VIEW_HEAD + 13 * PROFILE_VIEW_NODE && profile_parse(b, n, &p));
+    #define FL(i) (p.nodes[i].flags & (NF_SHORT | NF_LONG))
+    assert(FL(7) == NF_SHORT && p.nodes[7].type == NODE_BAG && !(p.nodes[7].flags & NF_BAG_HOLD) && FL(8) == NF_LONG && p.nodes[7].split_ms == 180 && p.nodes[8].split_ms == 180);
+    assert(FL(9) == NF_LONG && p.nodes[9].split_ms == 400 && p.nodes[9].combo[0] == 0xE0 && (p.nodes[9].flags & NF_REPEAT));   // 組合鍵不同，分界各自算
+    assert(!FL(10) && !p.nodes[10].split_ms && !FL(11) && !p.nodes[11].split_ms);          // 滾輪、多功能鍵不能用
+    assert(FL(12) == NF_SHORT && (p.nodes[12].flags & NF_STOP_RUN) && !(p.nodes[12].flags & NF_MASK) && p.nodes[0].flags == NF_REPEAT && !p.nodes[0].split_ms);
+    uint8_t *k5 = b + PROFILE_HEADER_LEN + 7 * PROFILE_NODE_V4, *k8 = k5 + PROFILE_NODE_V4;
+    k5[21] = 50; assert(profile_parse(b, n, &p) && p.nodes[7].split_ms == 180);              // 分界不同：取小的
+    k5[21] = 0; k8[21] = 0; assert(profile_parse(b, n, &p) && p.nodes[7].split_ms == PROFILE_SPLIT_DEFAULT && p.nodes[8].split_ms == PROFILE_SPLIT_DEFAULT);
+    k5[10] = NF_SHORT | NF_BAG_HOLD; assert(profile_parse(b, n, &p) && p.nodes[7].flags == NF_SHORT);
+    k8[10] = NF_LONG | NF_HOLD_FIRST; assert(profile_parse(b, n, &p) && p.nodes[8].flags == NF_LONG);
+    k8[10] = NF_LONG | NF_SHORT; assert(!profile_parse(b, n, &p)); k8[10] = NF_LONG;
+    k8[16] = 200; assert(profile_parse(b, n, &p));                                           // 不認得的用途編號不影響
+    b[2] = 6; assert(!profile_core_len(b, n) && !profile_parse(b, n, &p)); b[2] = 5;
     puts("APP、網頁與 S3-B 格式一致（含輪盤軌跡）");
 }
