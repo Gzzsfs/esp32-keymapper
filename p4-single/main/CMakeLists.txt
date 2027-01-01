@@ -48,6 +48,6 @@ if(KM_8K)
                                "CFG_TUH_MEM_ALIGN=__attribute__((aligned(64)))")
 else()
     # HUSB 鎖在全速（husb_fullspeed.c）：驅動重設控制器後都要再設一次
-    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=usb_dwc_hal_init" "-Wl,--wrap=usb_dwc_hal_core_soft_reset"
-                          "-u __wrap_usb_dwc_hal_init")
+    target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=usb_dwc_hal_init_with_config" "-Wl,--wrap=usb_dwc_hal_core_soft_reset"
+                          "-u __wrap_usb_dwc_hal_init_with_config")
 endif()

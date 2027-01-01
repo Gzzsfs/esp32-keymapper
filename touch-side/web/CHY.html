@@ -320,6 +320,10 @@ button.row:active, label.row:active { background: var(--press); transition: none
     <p class="foot" id="snNote"></p>
   </section>
 
+  <div class="hdr">語言</div>
+  <section class="group"><div class="row col"><div class="top"><span class="tile" style="background:#5E5CE6"><svg class="i" data-i="globe"></svg></span><span class="t">介面語言</span></div>
+    <div id="lang"></div></div></section>
+
   <div class="hdr">說明</div>
   <section class="group acc" id="help"></section>
 
@@ -470,6 +474,309 @@ class Spring {
   if (CSS.supports('transition-timing-function', 'linear(0, 1)')) document.documentElement.style.setProperty('--spring', `linear(${pts.join(', ')})`);
 })();
 
+// ------------------------------------------------------------ 簡體中文
+// 介面預設繁體；有手動選擇就用選擇，否則跟隨系統語言（簡體才轉簡體），其餘一律繁體。
+const I18N_PHRASE = {
+  '行動數據':'移动数据',
+  '重新整理':'刷新',
+  '游標':'光标',
+  '螢幕':'屏幕',
+  '滑鼠':'鼠标',
+  '匯入':'导入',
+};
+const PHRASE_RE = /行動數據|重新整理|游標|螢幕|滑鼠|匯入/g;
+const I18N = {
+  '丟':'丢',
+  '並':'并',
+  '亂':'乱',
+  '來':'来',
+  '係':'系',
+  '個':'个',
+  '側':'侧',
+  '偵':'侦',
+  '備':'备',
+  '傳':'传',
+  '傷':'伤',
+  '內':'内',
+  '兩':'两',
+  '別':'别',
+  '刪':'删',
+  '則':'则',
+  '剛':'刚',
+  '動':'动',
+  '勢':'势',
+  '匯':'汇',
+  '區':'区',
+  '卻':'却',
+  '參':'参',
+  '啟':'启',
+  '單':'单',
+  '嘗':'尝',
+  '圍':'围',
+  '圓':'圆',
+  '圖':'图',
+  '報':'报',
+  '場':'场',
+  '塊':'块',
+  '塢':'坞',
+  '墊':'垫',
+  '壞':'坏',
+  '實':'实',
+  '寫':'写',
+  '對':'对',
+  '帶':'带',
+  '幀':'帧',
+  '幾':'几',
+  '庫':'库',
+  '廠':'厂',
+  '張':'张',
+  '彈':'弹',
+  '彎':'弯',
+  '後':'后',
+  '徑':'径',
+  '從':'从',
+  '復':'复',
+  '態':'态',
+  '應':'应',
+  '懸':'悬',
+  '戲':'戏',
+  '捨':'舍',
+  '捲':'卷',
+  '採':'采',
+  '換':'换',
+  '損':'损',
+  '摺':'折',
+  '撥':'拨',
+  '擇':'择',
+  '擊':'击',
+  '擋':'挡',
+  '據':'据',
+  '擬':'拟',
+  '擴':'扩',
+  '擺':'摆',
+  '攔':'拦',
+  '敗':'败',
+  '數':'数',
+  '斷':'断',
+  '於':'于',
+  '時':'时',
+  '暫':'暂',
+  '會':'会',
+  '東':'东',
+  '桿':'杆',
+  '條':'条',
+  '棄':'弃',
+  '標':'标',
+  '樣':'样',
+  '機':'机',
+  '橢':'椭',
+  '橫':'横',
+  '檔':'档',
+  '檢':'检',
+  '欄':'栏',
+  '權':'权',
+  '決':'决',
+  '沒':'没',
+  '減':'减',
+  '渦':'涡',
+  '測':'测',
+  '湊':'凑',
+  '準':'准',
+  '滾':'滚',
+  '瀏':'浏',
+  '為':'为',
+  '無':'无',
+  '熱':'热',
+  '燈':'灯',
+  '燒':'烧',
+  '爾':'尔',
+  '狀':'状',
+  '現':'现',
+  '產':'产',
+  '畫':'画',
+  '異':'异',
+  '當':'当',
+  '疊':'叠',
+  '發':'发',
+  '盤':'盘',
+  '確':'确',
+  '碼':'码',
+  '種':'种',
+  '稱':'称',
+  '穩':'稳',
+  '窮':'穷',
+  '競':'竞',
+  '筆':'笔',
+  '節':'节',
+  '範':'范',
+  '簡':'简',
+  '約':'约',
+  '純':'纯',
+  '終':'终',
+  '組':'组',
+  '結':'结',
+  '絕':'绝',
+  '給':'给',
+  '統':'统',
+  '綁':'绑',
+  '經':'经',
+  '綠':'绿',
+  '維':'维',
+  '網':'网',
+  '緊':'紧',
+  '線':'线',
+  '緣':'缘',
+  '編':'编',
+  '縮':'缩',
+  '繞':'绕',
+  '繼':'继',
+  '續':'续',
+  '脹':'胀',
+  '腦':'脑',
+  '膠':'胶',
+  '與':'与',
+  '舊':'旧',
+  '蓋':'盖',
+  '薦':'荐',
+  '藍':'蓝',
+  '蘋':'苹',
+  '處':'处',
+  '虛':'虚',
+  '號':'号',
+  '螢':'萤',
+  '補':'补',
+  '裝':'装',
+  '裡':'里',
+  '製':'制',
+  '見':'见',
+  '規':'规',
+  '視':'视',
+  '覺':'觉',
+  '覽':'览',
+  '觸':'触',
+  '計':'计',
+  '記':'记',
+  '設':'设',
+  '訴':'诉',
+  '診':'诊',
+  '試':'试',
+  '話':'话',
+  '該':'该',
+  '認':'认',
+  '誤':'误',
+  '說':'说',
+  '調':'调',
+  '請':'请',
+  '諧':'谐',
+  '識':'识',
+  '譯':'译',
+  '讀':'读',
+  '變':'变',
+  '讓':'让',
+  '貝':'贝',
+  '負':'负',
+  '貼':'贴',
+  '資':'资',
+  '跡':'迹',
+  '軌':'轨',
+  '較':'较',
+  '載':'载',
+  '輔':'辅',
+  '輕':'轻',
+  '輪':'轮',
+  '輯':'辑',
+  '輸':'输',
+  '轉':'转',
+  '迴':'回',
+  '這':'这',
+  '連':'连',
+  '進':'进',
+  '遊':'游',
+  '過':'过',
+  '遠':'远',
+  '適':'适',
+  '遲':'迟',
+  '選':'选',
+  '還':'还',
+  '邊':'边',
+  '針':'针',
+  '鈕':'钮',
+  '鉤':'钩',
+  '錄':'录',
+  '錯':'错',
+  '鍵':'键',
+  '鎖':'锁',
+  '鏡':'镜',
+  '鐘':'钟',
+  '長':'长',
+  '閃':'闪',
+  '閉':'闭',
+  '開':'开',
+  '間':'间',
+  '關':'关',
+  '陣':'阵',
+  '階':'阶',
+  '際':'际',
+  '隨':'随',
+  '隱':'隐',
+  '雙':'双',
+  '離':'离',
+  '電':'电',
+  '霧':'雾',
+  '靈':'灵',
+  '靜':'静',
+  '韌':'韧',
+  '響':'响',
+  '頁':'页',
+  '頂':'顶',
+  '項':'项',
+  '順':'顺',
+  '預':'预',
+  '頓':'顿',
+  '頭':'头',
+  '頻':'频',
+  '顏':'颜',
+  '類':'类',
+  '顯':'显',
+  '風':'风',
+  '飽':'饱',
+  '餘':'余',
+  '馬':'马',
+  '驗':'验',
+  '驟':'骤',
+  '體':'体',
+  '麼':'么',
+  '點':'点',
+};
+let i18nPref = null;
+try { i18nPref = localStorage.getItem('lang'); } catch (e) {}
+const i18nAuto = () => { const l = String((navigator.languages && navigator.languages[0]) || navigator.language || '').toLowerCase(); return /^zh[-_](cn|sg|my)$/.test(l) || l.startsWith('zh-hans') ? 'zh-Hans' : 'zh-Hant'; };
+const i18nLang = i18nPref === 'zh-Hant' || i18nPref === 'zh-Hans' ? i18nPref : i18nAuto();
+function t(s) {
+  if (i18nLang !== 'zh-Hans' || typeof s !== 'string') return s;
+  return s.replace(PHRASE_RE, m => I18N_PHRASE[m]).replace(/[\u3400-\u4DBF\u4E00-\u9FFF]/g, c => I18N[c] || c);
+}
+{   // 之後所有 .textContent 指派都自動轉簡體，涵蓋 toast/ask/tabs/狀態列等所有動態文案
+  const d = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent');
+  if (d && d.set) Object.defineProperty(Node.prototype, 'textContent', { get: d.get, set(v) { d.set.call(this, typeof v === 'string' ? t(v) : v); }, configurable: true });
+}
+function i18nApply() {
+  document.documentElement.lang = i18nLang === 'zh-Hans' ? 'zh-Hans' : 'zh-Hant';
+  if (i18nLang !== 'zh-Hans') return;
+  document.title = t(document.title);
+  const meta = document.querySelector('meta[name="apple-mobile-web-app-title"]');
+  if (meta) meta.setAttribute('content', t(meta.getAttribute('content')));
+  const walk = n => {
+    if (n.nodeType === 3) { n.nodeValue = t(n.nodeValue); return; }
+    if (n.nodeType !== 1 || n.tagName === 'SCRIPT' || n.tagName === 'STYLE') return;
+    if (n.hasAttribute('placeholder')) n.setAttribute('placeholder', t(n.getAttribute('placeholder')));
+    if (n.hasAttribute('aria-label')) n.setAttribute('aria-label', t(n.getAttribute('aria-label')));
+    for (let c = n.firstChild; c; c = c.nextSibling) walk(c);
+  };
+  walk(document.body);
+}
+i18nApply();
+
 // ------------------------------------------------------------ 小工具
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const hex = b => Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
@@ -478,7 +785,7 @@ function toast(s) { const t = $('#toast'); t.textContent = s; t.classList.add('s
 function el(tag, attrs, ...kids) {
   const e = document.createElement(tag);
   for (const k in attrs || {}) if (k === 'on') for (const ev in attrs.on) e.addEventListener(ev, attrs.on[ev]); else if (k in e) e[k] = attrs[k]; else e.setAttribute(k, attrs[k]);
-  for (const c of kids) if (c != null) e.append(c);
+  for (const c of kids) if (c != null) e.append(typeof c === 'string' ? t(c) : c);
   return e;
 }
 function ask(title, msg, ok) {                        // 霧白對話框，取代瀏覽器的 confirm
@@ -607,7 +914,7 @@ function accordion(box, items) {
   items.forEach(([title, body]) => {
     const h = el('button', { className: 'row' }, el('span', { className: 't' }, title));
     h.insertAdjacentHTML('beforeend', icon('chev', 'chev'));
-    const inner = el('div', { className: 'acc-in' }); inner.innerHTML = body;
+    const inner = el('div', { className: 'acc-in' }); inner.innerHTML = t(body);
     const b = el('div', { className: 'acc-b' }, inner);
     const sp = new Spring(.45, .86, o => {
       b.style.height = o >= .999 ? 'auto' : Math.max(0, o) * inner.offsetHeight + 'px';
@@ -675,7 +982,7 @@ function label(s, x, y, size) {
   ctx.font = `600 ${size}px -apple-system, "PingFang TC", "Noto Sans TC", sans-serif`;
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.shadowColor = 'rgba(0,0,0,.7)'; ctx.shadowBlur = 3; ctx.shadowOffsetY = .5;
-  ctx.fillStyle = '#fff'; ctx.fillText(s, x, y);
+  ctx.fillStyle = '#fff'; ctx.fillText(t(s), x, y);
   ctx.shadowColor = 'transparent';
 }
 function grip(x, y) {
@@ -1363,7 +1670,7 @@ async function poll() {
   polling = false;
   if (!document.hidden) pollTimer = setTimeout(poll, capture || test ? 100 : 400);
 }
-function node(name, ic, lit) { const n = el('div', { className: 'n' + (lit ? ' on' : '') }); n.innerHTML = `<b>${icon(ic)}</b>`; n.append(name); return n; }
+function node(name, ic, lit) { const n = el('div', { className: 'n' + (lit ? ' on' : '') }); n.innerHTML = `<b>${icon(ic)}</b>`; n.append(t(name)); return n; }
 function seg(s) { return el('div', { className: 's' + (s === 1 ? ' ok' : s === 2 ? ' bad' : '') }, el('i')); }
 // 沒偵測到鍵鼠的原因，順序同 kmlink.h 的 KMLINK_D_*，和 APP 的 UsbLink.WHY、WHY_P4 一起改
 const WHY = P4 ? ['檢查 HUSB 上的擴展塢：充電器和鍵鼠有沒有插好。', 'HUSB 上沒有偵測到任何設備。鍵盤燈不亮就是沒有電，檢查擴展塢的充電器；燈亮就換一個轉接頭或線。',
@@ -1842,6 +2149,12 @@ accordion($('#help'), [
   ['輪盤軌跡', '<p>要用手機打開這個網頁，用手指在螢幕上推，電腦的滑鼠錄不出真人的動作。</p><p>瀏覽器每秒通常只給 60 個觸點，網頁會校正觸點時間並用平滑曲線補上中間。提示「太快」時稍微慢一點推就好，遊戲裡的快慢由「推出時間」決定，錄慢不會讓輪盤變慢。</p><p>APP 2.7.4 以後不會自動蓋掉這裡錄的；更舊的 APP 若也錄過，接上 S3-B 時會寫回它自己那份。</p>'],
   ['和 APP 一起用', '<p>網頁和 APP 改的是同一份 S3-B 上的鍵位。用網頁改過後，APP 會顯示「網頁改過 S3-B 的鍵位」：按「讀回」換成網頁這份（呼出游標的鍵也一起換），按「寫入」用手機上那份蓋掉。下載的備份檔，網頁和 APP 可以互相匯入。遊戲游標的箭頭只有 APP 能顯示，網頁版沒有。</p>'],
 ]);
+
+// 介面語言：跟隨系統／繁體／简体，手動選好存 localStorage 再重新整理套用
+$('#lang').append(tabs(['跟隨系統', '繁體中文', '简体中文'], i18nPref === 'zh-Hant' ? 1 : i18nPref === 'zh-Hans' ? 2 : 0, i => {
+  try { i ? localStorage.setItem('lang', i === 1 ? 'zh-Hant' : 'zh-Hans') : localStorage.removeItem('lang'); } catch (e) {}
+  location.reload();
+}));
 
 // 手機系統：Android 用觸控螢幕；iPhone／iPad 用觸控板，手機要打開「輔助使用 → 縮放」
 const IOS_NOTE = 'iPhone／iPad 要打開「設定 → 輔助使用 → 縮放」，畫面保持 1 倍（被放大時三指點兩下回到 1 倍）。' +
